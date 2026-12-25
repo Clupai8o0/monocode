@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type {
   CommandReceipt,
   HostPhoneClue,
-  HostPhonePlace,
+  HostPhonePlace, HostPhoneRemoval,
   HostProject,
   HostSession,
   HostSessionSummary,
@@ -438,14 +438,15 @@ export class HostStore {
     return !!this.deviceOf(token);
   }
 
-  devices(): (HostDevice & { lastSeen?: number })[] {
+  devices(): (HostDevice & { lastSeen?: number; joined?: number })[] {
     return this.db
-      .prepare(`SELECT id, name, rights, last_seen FROM devices
+      .prepare(`SELECT id, name, rights, last_seen, created_at FROM devices
         LEFT JOIN phones ON phones.device=devices.id ORDER BY created_at, name`)
       .all()
       .map((row) => ({
         ...deviceFromRow(row),
         ...(row.last_seen == null ? {} : { lastSeen: Number(row.last_seen) }),
+        ...(row.created_at == null ? {} : { joined: Number(row.created_at) }),
       }));
   }
 
@@ -509,7 +510,8 @@ export class HostStore {
       const known = this.phone({ key });
       if (row.device != null) return known?.id === row.device ? known : undefined;
       if (known) {
-        this.db.prepare("UPDATE phones SET rights=? WHERE device=?").run(String(row.rights), known.id);
+        this.db.prepare("UPDATE phones SET rights=?, created_at=? WHERE device=?")
+          .run(String(row.rights), Date.now(), known.id);
         this.db.prepare("UPDATE devices SET name=? WHERE id=?").run(name, known.id);
         this.db.prepare("UPDATE phone_codes SET device=? WHERE secret=?").run(known.id, secret);
         return this.phone({ key });
@@ -551,17 +553,18 @@ export class HostStore {
         return [...own.machines, ...own.unsure];
       });
       const left = [...machines, ...unsure].filter((clue) => !kept.some((other) => sameClue(clue, other)));
-      if (left.length) this.setPhoneRemovals([...this.phoneRemovals(), ...left]);
+      const at = Date.now();
+      if (left.length) this.setPhoneRemovals([...this.phoneRemovals(), ...left.map((clue) => ({ ...clue, at }))]);
       return true;
     });
   }
 
-  phoneRemovals(): HostPhoneClue[] {
+  phoneRemovals(): HostPhoneRemoval[] {
     const row = this.db.prepare("SELECT value FROM metadata WHERE key='phoneRemovals'").get();
-    return row ? JSON.parse(String(row.value)) as HostPhoneClue[] : [];
+    return row ? JSON.parse(String(row.value)) as HostPhoneRemoval[] : [];
   }
 
-  setPhoneRemovals(clues: readonly HostPhoneClue[]): void {
+  setPhoneRemovals(clues: readonly HostPhoneRemoval[]): void {
     this.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('phoneRemovals', ?)")
       .run(JSON.stringify(clues));
   }

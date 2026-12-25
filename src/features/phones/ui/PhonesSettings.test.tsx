@@ -702,6 +702,16 @@ it("asks for no new code when the old one was just used", async () => {
   expect(sent("phones.code")).toHaveLength(1);
 });
 
+it("makes a new code when the phone that used the old one has left again", async () => {
+  await open();
+  holdUsed = true;
+  spent.set("secret-1", { id: "gone", name: "" });
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  expect(dialog()?.textContent).not.toContain("is connected.");
+  expect(sent("phones.code")).toHaveLength(2);
+});
+
 it("makes no code nobody sees when a phone joins between two quick changes", async () => {
   await open();
   holdUsed = true;

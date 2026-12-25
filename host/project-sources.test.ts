@@ -120,6 +120,8 @@ describe("clone", () => {
       "https://example.com", "https://example.com/", "https://-host/a", "https://example.com/-a",
       "https://example.com/a?x=1", "https://example.com/a#x", "ssh://-oProxyCommand=id/a", "ssh://-u@host/a",
       "ssh://u:p@host/a", "ssh://host/-a", "git@-host:a", "git@host:-a", "-git@host:a", "git@host::a",
+      "https://github.com/me//app.git", "https://github.com/me/x/../app.git", "https://github.com/me/./app",
+      "https://github.com/me/a%70p.git", "git@github.com:me//app", "git@github.com:me\\app",
       `me/${"a".repeat(1025)}`, 5, undefined,
     ];
     for (const from of refused) {
@@ -169,6 +171,14 @@ describe("clone", () => {
     await expect(one.clone("phone", { from: "me/app", folder: work }, see)).rejects.toThrow("There is already a folder called app");
     git(dest, "init", "-q");
     git(dest, "remote", "add", "origin", "git@GitHub.com:Me/App.git");
+    // A copy that broke off has the address, but no commit yet, or no files.
+    await expect(one.clone("phone", { from: "me/app", folder: work }, see)).rejects.toThrow("There is already a folder called app");
+    writeFileSync(join(dest, "note.txt"), "hello");
+    git(dest, "add", ".");
+    git(dest, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one");
+    rmSync(join(dest, ".git", "index"));
+    await expect(one.clone("phone", { from: "me/app", folder: work }, see)).rejects.toThrow("There is already a folder called app");
+    git(dest, "reset", "-q");
     for (const from of ["me/app", "https://github.com/me/app", "ssh://git@github.com/me/app.git"]) {
       expect(await one.clone("phone", { from, folder: work }, see)).toMatchObject({ state: "done", cwd: dest });
     }
@@ -251,6 +261,33 @@ printf 'Receiving objects:   7%%\\r' >&2; sleep 30`);
     expect(existsSync(join(work, "app"))).toBe(false);
     expect(one.clones("phone")).toEqual([]);
     await expect(one.stop("phone", id)).rejects.toThrow("This copy is already gone");
+  });
+
+  it("removes a copy that finished just as it was stopped", async () => {
+    fakeClone(`mkdir "$dest"; trap 'exit 0' TERM; echo $$ > "$D/pid"; sleep 30 & wait`);
+    const one = sources();
+    const { id } = await one.clone("phone", { from: "me/app", folder: work }, see);
+    await vi.waitFor(() => expect(read("pid")).not.toBe(""), { timeout: 5_000 });
+    await one.stop("phone", id);
+    expect(existsSync(join(work, "app"))).toBe(false);
+    expect(opened).toEqual([]);
+  });
+
+  it("removes a copy without its files, but no folder that someone else made", async () => {
+    const one = sources();
+    fakeClone(`mkdir "$dest"; echo "fatal: cannot create file: No space left on device
+warning: Clone succeeded, but checkout failed." >&2; exit 128`);
+    await one.clone("phone", { from: "me/app", folder: work }, see);
+    expect(await ended(one)).toMatchObject({ state: "failed", error: "This machine's disk is full" });
+    expect(existsSync(join(work, "app"))).toBe(false);
+    fakeClone(`mkdir "$dest"; kill -9 $$`);
+    await one.clone("phone", { from: "me/app", folder: work }, see);
+    expect((await ended(one)).state).toBe("failed");
+    expect(existsSync(join(work, "app"))).toBe(false);
+    fakeClone(`mkdir "$dest"; echo "fatal: destination path '$dest' already exists and is not an empty directory." >&2; exit 128`);
+    await one.clone("phone", { from: "me/app", folder: work }, see);
+    expect((await ended(one)).state).toBe("failed");
+    expect(existsSync(join(work, "app"))).toBe(true);
   });
 
   it("forces a copy that will not stop", async () => {

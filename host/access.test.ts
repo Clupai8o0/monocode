@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -142,6 +142,45 @@ it("lets a phone with full control add projects, but shows no hidden folder", as
     { id: made.id, cwd: join(work, "fresh"), origin: "cli" }, { id: opened.id, cwd: open, origin: "cli" },
   ]);
   expect((await call("projects.clones")).result).toEqual([]);
+});
+
+it("knows a hidden folder by every path that leads to it", async () => {
+  const { store, engine, folder, repo, phone, directory } = setup();
+  const secret = repo("private", "acme");
+  folder("private", "other");
+  const open = folder("open");
+  symlinkSync(secret.path, join(open, "link"));
+  store.setHiddenFolders([join(directory, "private")]);
+  const { call } = phone();
+  // For the disk ".." comes after the link, so this is private/other. As text it is open/other.
+  const paths = [`${open}/link/../other`, `${open}/../private/acme`, `${directory}//private//acme`];
+  if (process.platform === "darwin") {
+    const { dev, ino } = statSync(directory);
+    const inner = statSync(secret.path).ino;
+    paths.push(`/System/Volumes/Data${secret.path}`, `/system/volumes/data${secret.path}`,
+      `/.vol/${dev}/${ino}/private/acme`, `/.vol/${dev}/${inner}`, `//.VOL/${dev}/${inner}`);
+  }
+  const missing = { status: 400, error: "Folder not found on this machine" };
+  for (const path of paths) {
+    expect(await call("projects.browse", { path }), path).toEqual(missing);
+    expect(await call("projects.open", { cwd: path }), path).toEqual(missing);
+    expect(await call("projects.create", { folder: path, name: "new" }), path).toEqual(missing);
+    expect(await call("projects.clone", { folder: path, from: "me/app" }), path).toEqual(missing);
+  }
+  expect(engine.store.projects()).toEqual([]);
+  // What is checked is also what opens.
+  folder("open", "other");
+  expect((await call("projects.open", { cwd: `${open}/link/../other` })).result.cwd).toBe(join(open, "other"));
+  expect((await call("projects.open", { cwd: `${open}/./other/` })).result.cwd).toBe(join(open, "other"));
+
+  // A project that was opened by its second name on the Mac is still one with a hidden folder in it.
+  if (process.platform === "darwin") {
+    const around = repo("around");
+    store.setHiddenFolders([folder("around", "inside")]);
+    const { id } = await engine.openProject(`/System/Volumes/Data${around.path}`);
+    expect(engine.store.project(id).cwd).toBe(around.path);
+    expect((await call("files.list", { projectId: id })).status).toBe(403);
+  }
 });
 
 it("keeps a terminal to its phone, for as long as that one may have it", async () => {

@@ -1,8 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HostPhoneClue, HostPhones, RemoteMachine } from "../../connections/model/protocol";
+import type { HostPhoneClue, HostPhoneRight, HostPhones, RemoteMachine } from "../../connections/model/protocol";
 import { inTurn, showsCode } from "./codeTurns";
-import { PhoneMachines } from "./phoneMachines";
+import { allowOnOthers, PhoneMachines } from "./phoneMachines";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -38,7 +38,9 @@ async function ask<T>(id: string, method: string, params: object): Promise<T> {
   calls.push(`${id} ${method}`);
   const own = engines[id];
   if (down.has(id)) throw new Error("No answer");
-  const given = params as Record<string, string> & { clue: HostPhoneClue; lasts: number; guess?: true };
+  const given = params as Record<string, string> & {
+    clue: HostPhoneClue; lasts: number; guess?: true; allow: HostPhoneRight[];
+  };
   const made = codes[id] ??= [];
   switch (method) {
     case "environment.describe":
@@ -62,6 +64,7 @@ async function ask<T>(id: string, method: string, params: object): Promise<T> {
     case "phones.offer": {
       const target = own.phones.find(item => item.id === given.id);
       if (!target) throw new Error("This phone is already gone");
+      if (String(target.rights) !== String(given.allow)) throw new Error("This phone may do something else now");
       offers.push({ id: given.id, link: given.link });
       const room = Object.values(engines).find(other => given.link.startsWith(other.room!.replace("-room", "")))!.room!;
       target.unsure = [...target.unsure ?? [], { room, code: given.link, until: Date.now() + given.lasts }];
@@ -78,6 +81,12 @@ async function ask<T>(id: string, method: string, params: object): Promise<T> {
         target.machines = [...target.machines?.filter(place => place !== known) ?? [],
           { room: given.clue.room, device: given.device, ...guess }];
       }
+      break;
+    }
+    case "phones.allow": {
+      const target = own.phones.find(item => item.id === given.id);
+      if (!target) throw new Error("This phone is already gone");
+      target.rights = given.allow;
       break;
     }
     case "phones.remove":
@@ -451,6 +460,71 @@ it("stops the code again when it could not be passed on", async () => {
   await round();
   expect(asked("phones.cancel")).toEqual(["pi phones.cancel"]);
   expect(codes.pi).toEqual([]);
+});
+
+it("passes no code on with rights that were just taken away", async () => {
+  looks = new PhoneMachines(async (id, method, params) => {
+    const answer = await ask(id, method, params);
+    if (method === "phones.code") iphone().rights = [];
+    return answer as never;
+  });
+  await round();
+  expect(offers).toEqual([]);
+  expect(codes.pi).toEqual([]);
+});
+
+it("leaves a phone that was added there by hand after it was removed here", async () => {
+  here().phones = [];
+  const at = Date.now() - 60_000;
+  here().removals = [
+    { room: "pi-room", device: "before", at }, { room: "pi-room", device: "after", at }, { room: "pi-room", device: "old" },
+    { room: "pi-room", device: "odd", at }, { room: "pi-room", code: "pi-code-1", until: 0, at },
+  ] as HostPhones["removals"] & {};
+  codes.pi = [{ secret: "pi-code-1", used: "passed-on" }];
+  engines.pi.phones = [
+    { ...phone("before"), age: 61_000 }, { ...phone("after"), age: 59_000 }, { ...phone("old"), age: 1 },
+    // Its clock was set back since, so nothing is known.
+    { ...phone("odd"), age: -5 },
+    { ...phone("passed-on"), age: 1 },
+  ];
+  await round();
+  expect(ids("pi")).toEqual(["after"]);
+  expect(here().removals).toEqual([]);
+});
+
+it("changes what a phone may do on the other computers, also where it is only on its way", async () => {
+  const change = async (allow: HostPhoneRight[], others = [pi, cloud]) => await allowOnOthers(ask, others, iphone(), allow);
+  expect(await change(["chat", "full"])).toEqual([]);
+  expect(calls).toEqual([]);
+
+  // A code that waits is stopped, so the phone gets one with its new rights.
+  await round();
+  expect(iphone().unsure).toHaveLength(1);
+  iphone().rights = ["chat", "files"];
+  expect(await change(["chat", "files"])).toEqual([]);
+  expect(codes.pi).toEqual([]);
+  expect(iphone().unsure).toEqual([]);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  await round();
+  expect(offers).toHaveLength(2);
+
+  // It used that one, and nobody has looked yet.
+  join("pi", "on-pi", null);
+  expect(await change(["full"])).toEqual([]);
+  expect(engines.pi.phones).toMatchObject([{ id: "on-pi", rights: ["full"] }]);
+
+  // One that is off is named, as long as the phone may be on it.
+  down.add("cloud");
+  expect(await change(["chat"])).toEqual([]);
+  iphone().machines = [{ room: "cloud-room", device: "x" }];
+  expect(await change(["chat"])).toEqual(["cloud"]);
+  expect(engines.pi.phones).toMatchObject([{ id: "on-pi", rights: ["chat"] }]);
+  down = new Set();
+  engines.cloud = engine("cloud-room", [phone("x")]);
+  expect(await allowOnOthers(async (id, method, params) => {
+    if (method === "phones.allow") throw new Error("Broken");
+    return await ask(id, method, params);
+  }, [cloud, pi], iphone(), ["full"])).toEqual(expect.arrayContaining(["cloud"]));
 });
 
 it("asks nobody when there is no other computer", async () => {

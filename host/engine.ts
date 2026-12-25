@@ -438,9 +438,9 @@ export class HostEngine {
   async openProject(path: string, origin?: HostProject["origin"]) {
     if (!isAbsolute(path) || path.includes("\0"))
       throw new Error("Choose an absolute directory path on the host");
-    const cwd = await realpath(path).catch(() => {
+    const cwd = real(await realpath(path).catch(() => {
       throw new Error("Folder not found on this machine");
-    });
+    }));
     if (!(await stat(cwd)).isDirectory())
       throw new Error("Project path is not a directory");
     const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin);

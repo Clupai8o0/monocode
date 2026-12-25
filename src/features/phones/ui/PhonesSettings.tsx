@@ -12,6 +12,7 @@ import {
   type RemoteMachine,
 } from "../../connections/model/protocol";
 import { configurePhoneHub, readPhoneHubConfig, usePhoneHubConfig } from "../../phoneHub/model/settings";
+import { allowOnOthers } from "../model/phoneMachines";
 import { DEFAULT_RELAY } from "../model/relay";
 import { phonesChanged, setConnectsAll, useConnectsAll } from "../model/usePhoneMachines";
 import { ConnectPhoneDialog } from "./ConnectPhoneDialog";
@@ -300,14 +301,12 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     setBusy(true);
     setActionError("");
     try {
-      await change(machineId, "phones.allow", { id: phone.id, allow });
-      const missed = unheardFrom(phone);
-      await Promise.all(placesOf(phone).map(async ({ item, device }) => {
-        await remoteRequest<HostPhones>(item.id, "phones.allow", { id: device, allow }).catch(reason => {
-          console.warn("[phones] Could not change the phone on", item.name, reason);
-          missed.push(item.name);
-        });
-      }));
+      const next = await change(machineId, "phones.allow", { id: phone.id, allow });
+      const changed = next.phones.find(({ id }) => id === phone.id);
+      const missed = changed && fromHere
+        ? await allowOnOthers(remoteRequest, others.filter(item => !onOldEngine(item) && answers.get(item.id) !== false),
+          changed, allow)
+        : [];
       if (missed.length && current(machineId)) {
         setActionError(`Couldn't change it on ${listed(missed)}. Try again when ${missed.length > 1 ? "they are" : "it is"} on.`);
       }
@@ -354,12 +353,6 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
       room === there?.room && there.phones.some(({ id }) => id === device));
     return place ? [{ item, device: place.device }] : [];
   });
-  /** The computers a phone may be on that haven't said what they call it. */
-  const unheardFrom = (phone: HostPhones["phones"][number]) =>
-    fromHere && phone.machines?.some(({ room }) => !others.some(item => elsewhere.get(item.id)?.room === room))
-      ? others.filter(item => !onOldEngine(item) && !elsewhere.has(item.id) && answers.get(item.id) !== false)
-        .map(item => item.name)
-      : [];
   /** A join key is never passed on, so the person has to give it to these. */
   const keyless = phones?.join ? others.filter(item => elsewhere.get(item.id)?.relay === undefined && elsewhere.has(item.id))
     .map(item => item.name) : [];

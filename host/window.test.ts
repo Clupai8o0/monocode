@@ -256,7 +256,7 @@ it("manages phones for the window", async () => {
   expect((await window("environment.describe")).capabilities).toContain("phones");
   expect((await phone("environment.describe")).capabilities).not.toContain("phones");
   expect(await window("phones.get")).toEqual({
-    state: "off", hidden: [], removals: [], phones: [{ id, name, rights: ["chat", "files"], online: false }],
+    state: "off", hidden: [], removals: [], phones: [{ id, name, rights: ["chat", "files"], online: false, age: expect.any(Number) }],
   });
   await expect(window("phones.code", { allow: ["chat"] })).rejects.toThrow("switched off");
   await expect(window("phones.setup", { relay: "http://example.com" })).rejects.toThrow("https://");
@@ -300,11 +300,13 @@ it("passes the codes of other machines on to a phone, once", async () => {
   expect(before).not.toHaveProperty("offers");
 
   for (const bad of ["https://example.com", link("short"), link(room).replace("https", "http"), link(room).replace("v=1", "v=2"), 4]) {
-    await expect(window("phones.offer", { id, link: bad, lasts: 1_000 })).rejects.toThrow();
+    await expect(window("phones.offer", { id, link: bad, lasts: 1_000, allow: ["chat", "files"] })).rejects.toThrow(/Invalid code|https/);
   }
-  await expect(window("phones.offer", { id, link: link(room), lasts: 86_400_000 })).rejects.toThrow("Invalid time");
-  await expect(window("phones.offer", { id: "gone", link: link(room), lasts: 1_000 })).rejects.toThrow("already gone");
-  await window("phones.offer", { id, link: link(room), lasts: 60_000 });
+  await expect(window("phones.offer", { id, link: link(room), lasts: 86_400_000, allow: ["chat", "files"] })).rejects.toThrow("Invalid time");
+  await expect(window("phones.offer", { id: "gone", link: link(room), lasts: 1_000, allow: [] })).rejects.toThrow("already gone");
+  // A code with rights the phone has had until just now.
+  await expect(window("phones.offer", { id, link: link(room), lasts: 60_000, allow: ["full"] })).rejects.toThrow("something else now");
+  await window("phones.offer", { id, link: link(room), lasts: 60_000, allow: ["files", "chat"] });
 
   // The list moved, so a phone that is waiting for news looks again.
   const after = await phone("chats.list");
@@ -332,8 +334,8 @@ it("passes the codes of other machines on to a phone, once", async () => {
   expect((await phone("chats.list")).offers).toBe(true);
 
   // Removed before the window knew who used the code: the code itself leads there.
-  await window("phones.offer", { id: other.id, link: link(elsewhere), lasts: 1_000 });
-  expect((await window("phones.remove", { id: other.id })).removals).toEqual([{ ...code, room: elsewhere }]);
+  await window("phones.offer", { id: other.id, link: link(elsewhere), lasts: 1_000, allow: ["chat"] });
+  expect((await window("phones.remove", { id: other.id })).removals).toEqual([{ ...code, room: elsewhere, at: expect.any(Number) }]);
   await window("phones.checked", { id: other.id, clue: { room: elsewhere, code: secret }, device });
   expect((await window("phones.removed", { clue: { room, code: secret } })).removals).toHaveLength(1);
   expect((await window("phones.removed", { clue: { room: elsewhere, code: secret } })).removals).toEqual([]);
@@ -345,7 +347,7 @@ it("passes the codes of other machines on to a phone, once", async () => {
   await window("phones.checked", { id, clue: { room, code: secret }, device: truth });
   expect(await mine()).toMatchObject({ machines: [{ room, device: truth }] });
   expect(await mine()).not.toHaveProperty("unsure");
-  expect((await window("phones.remove", { id })).removals).toEqual([{ room, device: truth }]);
+  expect((await window("phones.remove", { id })).removals).toEqual([{ room, device: truth, at: expect.any(Number) }]);
 });
 
 it("stops passing on a code whose time is over, and still hears who used it", async () => {
@@ -354,7 +356,7 @@ it("stops passing on a code whose time is over, and still hears who used it", as
   const room = "r".repeat(43);
   vi.useFakeTimers({ toFake: ["Date"] });
   await window("phones.offer", {
-    id, lasts: 1_000, link: `monocode://connect?v=1&r=https://relay.example&i=${room}&m=${room}&s=${room}`,
+    id, lasts: 1_000, allow: ["chat", "files"], link: `monocode://connect?v=1&r=https://relay.example&i=${room}&m=${room}&s=${room}`,
   });
   vi.setSystemTime(Date.now() + 1_001);
   expect(await phone("chats.list")).not.toHaveProperty("offers");
@@ -417,8 +419,8 @@ it("keeps a machine for a phone that was connected here twice", async () => {
   const place = { room: "r".repeat(43), device: "11111111-1111-4111-8111-111111111111" };
   store.setPhonePlaces(id, { machines: [place, { ...place, room: "old" }], unsure: [] });
   store.setPhonePlaces(again.id, { machines: [], unsure: [place] });
-  expect((await window("phones.remove", { id })).removals).toEqual([{ ...place, room: "old" }]);
-  expect((await window("phones.remove", { id: again.id })).removals).toEqual([{ ...place, room: "old" }, place]);
+  expect((await window("phones.remove", { id })).removals).toEqual([{ ...place, room: "old", at: expect.any(Number) }]);
+  expect((await window("phones.remove", { id: again.id })).removals).toMatchObject([{ ...place, room: "old" }, place]);
 });
 
 it("lists a window chat's waiting approval for a phone, not for a computer", async () => {

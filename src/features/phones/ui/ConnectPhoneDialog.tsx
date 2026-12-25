@@ -110,7 +110,8 @@ export function ConnectPhoneDialog({
     cancel(machineId, secret).then(use => {
       // A code that could not be stopped is still live, so it is tried again.
       if (use !== undefined && live.current === secret) live.current = null;
-      if (use) found(use);
+      // Without a name it is a phone that has already left again.
+      if (use?.name) found(use);
       return use;
     });
 
@@ -153,7 +154,7 @@ export function ConnectPhoneDialog({
       if (live.current) {
         const use = await drop(live.current);
         // A phone may have used the old code just now. Then no new one is needed.
-        if (use) return;
+        if (use?.name) return;
         // It may have, with the old rights: a new code would hide that.
         if (use === undefined) {
           void retry(live.current);

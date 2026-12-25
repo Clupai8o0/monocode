@@ -1,7 +1,7 @@
 /** Codes of the person's other machines, on their way to a phone that is
  * connected here: the phone then connects to those too, without another scan. */
 import type { HostPhoneClue, HostPhonePlace } from "../../src/features/connections/model/protocol";
-import { sameClue, type HostStore, type PhonePlaces } from "../store";
+import { sameClue, type HostStore, type PhonePlaces, type PhoneRight } from "../store";
 import { relayAddress } from "./config";
 
 type Offer = { code: string; link: string; until: number };
@@ -36,8 +36,11 @@ export class PhoneOffers {
 
   constructor(private readonly store: HostStore) {}
 
-  add(phone: string, link: unknown, lasts: unknown): void {
-    if (!this.store.phone({ id: phone })) throw new Error("This phone is already gone");
+  /** `allow` is what the code lets the phone do there. */
+  add(phone: string, link: unknown, lasts: unknown, allow: readonly PhoneRight[]): void {
+    const known = this.store.phone({ id: phone });
+    if (!known) throw new Error("This phone is already gone");
+    if (known.rights?.join() !== allow.join()) throw new Error("This phone may do something else now");
     if (typeof lasts !== "number" || !(lasts > 0 && lasts <= MAX_LASTS)) throw new Error("Invalid time");
     const { room, code } = read(link);
     const until = Date.now() + lasts;

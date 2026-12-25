@@ -1,5 +1,6 @@
 import type {
-  HostDescriptor, HostPhoneClue, HostPhoneCode, HostPhones, HostPhoneUse, RemoteMachine,
+  HostDescriptor, HostPhoneClue, HostPhoneCode, HostPhoneRemoval, HostPhoneRight, HostPhones, HostPhoneUse,
+  RemoteMachine,
 } from "../../connections/model/protocol";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import { onOldEngine } from "../../connections/model/protocol";
@@ -135,7 +136,7 @@ export class PhoneMachines {
     for (const clue of here.removals ?? []) {
       if (clue.room !== room) continue;
       const device = "code" in clue ? await usedBy(clue.code) : clue.device;
-      if (device && isThere(device)) {
+      if (device && isThere(device) && !cameBack(there, clue)) {
         there = await this.ask<HostPhones>(id, "phones.remove", { id: device });
       }
       await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.removed", { clue });
@@ -163,7 +164,8 @@ export class PhoneMachines {
     if (!phone) return;
     const code = await this.ask<HostPhoneCode>(id, "phones.code", { allow: phone.rights });
     try {
-      await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.offer", { id: phone.id, link: code.link, lasts: code.lasts });
+      await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.offer",
+        { id: phone.id, link: code.link, lasts: code.lasts, allow: phone.rights });
     } catch (reason) {
       await this.ask(id, "phones.cancel", { secret: code.secret });
       throw reason;
@@ -172,6 +174,63 @@ export class PhoneMachines {
     const until = Date.now() + Math.min(LONGEST, code.lasts * 2 ** (tries - 1));
     this.tried.set(`${id}\0${phone.id}`, { times: tries, until });
   }
+}
+
+/**
+ * What a phone may do goes with the phone, so it changes on the person's other computers too. A code it was given there
+ * still has the old rights, so that one is stopped. Answers the names of those where it couldn't be changed.
+ */
+export async function allowOnOthers(
+  ask: Ask, others: readonly RemoteMachine[], phone: Phone, allow: readonly HostPhoneRight[],
+): Promise<string[]> {
+  const clues = [...phone.machines ?? [], ...phone.unsure ?? []];
+  if (!clues.length) return [];
+  const heard = new Set<string>();
+  const silent: string[] = [];
+  const failed: string[] = [];
+  await Promise.all(others.map(async ({ id, name }) => {
+    let there: HostPhones;
+    try {
+      there = await ask<HostPhones>(id, "phones.get", {});
+    } catch (reason) {
+      console.warn("[phones] No answer from", name, reason);
+      silent.push(name);
+      return;
+    }
+    const { room } = there;
+    if (!room) return;
+    heard.add(room);
+    try {
+      const devices = new Set<string>();
+      for (const clue of clues.filter(clue => clue.room === room)) {
+        if (!("code" in clue)) {
+          devices.add(clue.device);
+          continue;
+        }
+        const use = await ask<HostPhoneUse>(id, "phones.cancel", { secret: clue.code });
+        // It may have joined with its code just now.
+        there = await ask<HostPhones>(id, "phones.get", {});
+        if (use) devices.add(use.id);
+        else await ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue });
+      }
+      for (const device of devices) {
+        if (there.phones.some(other => other.id === device)) await ask(id, "phones.allow", { id: device, allow });
+      }
+    } catch (reason) {
+      console.warn("[phones] Could not change the phone on", name, reason);
+      failed.push(name);
+    }
+  }));
+  // Which of these it is on, only they could say.
+  return clues.some(({ room }) => !heard.has(room)) ? [...failed, ...silent] : failed;
+}
+
+/** Joined there by hand after it was removed here, so the person wants it there. A code passed on from here doesn't
+ * count: that one has to go. */
+function cameBack(there: HostPhones, clue: HostPhoneRemoval) {
+  if ("code" in clue || clue.at === undefined) return false;
+  const age = there.phones.find(phone => phone.id === clue.device)?.age;
+  return age !== undefined && age >= 0 && age < Date.now() - clue.at;
 }
 
 const lives = (phone: Phone, room: string) => !!phone.machines?.some(place => place.room === room && !place.guess);

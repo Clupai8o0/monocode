@@ -12,11 +12,12 @@ function describe(store: HostStore, link: RelayLink): HostPhones {
   const { phones: online, ...status } = link.status();
   return {
     ...status,
-    phones: store.devices().flatMap(({ id, name, rights, lastSeen }) => {
+    phones: store.devices().flatMap(({ id, name, rights, lastSeen, joined }) => {
       if (!rights) return [];
       const { machines, unsure } = store.phonePlaces(id);
       return [{
         id, name, rights: [...rights], online: online.includes(id), ...(lastSeen ? { lastSeen } : {}),
+        ...(joined ? { age: Date.now() - joined } : {}),
         ...(machines.length ? { machines } : {}), ...(unsure.length ? { unsure } : {}),
       }];
     }),
@@ -99,7 +100,8 @@ export function answerPhones(
       break;
     }
     case "phones.offer":
-      link.offers.add(String(params.id), params.link, params.lasts);
+      if (!Array.isArray(params.allow)) throw new Error("Invalid rights");
+      link.offers.add(String(params.id), params.link, params.lasts, parseRights(params.allow.join(",")));
       break;
     case "phones.checked":
       link.offers.checked(String(params.id), clueIn(params.clue), text(params.device, "device"),

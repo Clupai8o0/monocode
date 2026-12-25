@@ -73,8 +73,10 @@ function link(from: unknown): Link {
     const found = from.match(new RegExp(`^${user}@${host}:([^:].*)$`));
     if (found) parts = { host: found[1], path: found[2] };
   }
-  const path = parts?.path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
-  if (!parts || !path || path.startsWith("-")) throw bad();
+  const path = parts?.path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  // A server would find the same repository, but what is hidden from phones is looked up by its plain name.
+  if (!parts || !path || path.startsWith("-") || /[%\\]/.test(path) ||
+    path.split("/").some((part) => /^\.{0,2}$/.test(part))) throw bad();
   return { url: from, host: parts.host, path };
 }
 
@@ -94,14 +96,15 @@ function sameRepository(address: string, wanted: Link): boolean {
 
 function place(folder: unknown, limits: SourceLimits): string {
   if (typeof folder !== "string" || !isAbsolute(folder) || folder.includes("\0")) throw new Error(NO_FOLDER);
+  const path = resolve(folder);
   let there = false;
   try {
-    there = statSync(folder).isDirectory();
+    there = statSync(path).isDirectory();
   } catch {
     // Not there.
   }
-  if (!there || limits.hides(folder)) throw new Error(NO_FOLDER);
-  return real(resolve(folder));
+  if (!there || limits.hides(path)) throw new Error(NO_FOLDER);
+  return real(path);
 }
 
 function folderName(name: unknown): string {
@@ -324,12 +327,16 @@ export class ProjectSources {
     }
   }
 
-  /** Whether the folder is already a copy of this repository. */
+  /** Whether the folder is already a whole copy of this repository. */
   private async holds(dest: string, wanted: Link): Promise<boolean> {
     // Without its own `.git`, git would answer for a repository around it.
     if (!existsSync(join(dest, ".git"))) return false;
     const { error, out } = await this.run("git", ["config", "--get", "remote.origin.url"], dest);
-    return !error && sameRepository(out.trim(), wanted);
+    if (error || !sameRepository(out.trim(), wanted)) return false;
+    // Git writes the address first and the list of files last, so a copy that broke off has no such list.
+    const head = await this.run("git", ["rev-parse", "--verify", "--quiet", "HEAD"], dest);
+    const files = await this.run("git", ["rev-parse", "--git-path", "index"], dest);
+    return !head.error && !files.error && existsSync(resolve(dest, files.out.trim()));
   }
 
   private async copy(job: Job, from: Link): Promise<void> {
@@ -382,7 +389,12 @@ export class ProjectSources {
     });
     clearTimeout(timer);
     await stalled;
-    if (code !== 0 && (stalled || job.stopping)) await rm(dest, { recursive: true, force: true });
+    // Git removes a copy that failed itself, unless it was killed or only the files are missing. A folder that
+    // someone else made just before is not ours.
+    const broken = code === null ? child.pid !== undefined : /checkout failed/.test(said);
+    if (((code !== 0 && stalled) || job.stopping || broken) && !/already exists and is not an empty/.test(said)) {
+      await rm(dest, { recursive: true, force: true });
+    }
     if (job.stopping) return;
     if (code !== 0) return this.finish(job, stalled ? "The server stopped answering" : reason(said));
     job.info.projectId = (await this.open(dest)).id;

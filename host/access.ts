@@ -1,6 +1,6 @@
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isClientPath, projectKey } from "../src/features/sync/model/projectKeys";
 import { checkWatch } from "./session-watch";
 import type { HostChats, HostDirectory, SessionWatchResult } from "../src/features/connections/model/protocol";
@@ -109,6 +109,8 @@ export class NotAllowed extends Error {}
 
 /** As long as the engine takes a folder. Looking up a longer one takes very long. */
 const MAX_PATH = 4096;
+/** A Mac also takes the disk's number for a folder. Its path then says nothing about where it is. */
+const BY_NUMBER = /^\/+\.vol(?:\/|$)/i;
 const FOLDS_CASE = process.platform === "darwin" || process.platform === "win32";
 
 /** One spelling per folder, without a trailing slash ("/" becomes ""). */
@@ -126,10 +128,23 @@ export function fromHome(path: string): string {
   return path.replace(/^~(?=\/|$)/, homedir());
 }
 
+/** The disk's own number for a file or folder: the same one however its path is written. */
+function identity(path: string): string | undefined {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The real path, also for a folder that is gone but whose parent is a link. */
 export function real(path: string): string {
   try {
-    return realpathSync.native(path);
+    const actual = realpathSync.native(path);
+    // A Mac shows the same folders here a second time, and not as a link.
+    const plain = process.platform === "darwin" && actual.replace(/^\/System\/Volumes\/Data(?=\/)/i, "");
+    return plain && plain !== actual && identity(plain) === identity(actual) ? plain : actual;
   } catch {
     const parent = dirname(path);
     return parent === path ? path : join(real(parent), basename(path));
@@ -193,7 +208,10 @@ export class PhoneAccess {
   private readonly roots: string[];
   /** Hidden folders inside a repository. Every checkout of it has the same one. */
   private readonly parts: { shared: string; inside: string }[] = [];
+  /** The hidden folders by identity, for a path that leads to one in a way not thought of here. */
+  private readonly identities = new Set<string>();
   private readonly known = new Map<string, boolean>();
+  private readonly seen = new Map<string, boolean>();
 
   constructor(
     private readonly store: HostStore,
@@ -203,6 +221,8 @@ export class PhoneAccess {
     this.roots = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()];
     this.folders = this.roots.flatMap((folder) => {
       const actual = real(folder);
+      const own = identity(actual);
+      if (own) this.identities.add(own);
       const around = checkout(actual);
       const inside = around && spelling(relative(around.root, actual));
       if (around?.shared && inside) this.parts.push({ shared: around.shared, inside });
@@ -218,11 +238,26 @@ export class PhoneAccess {
       const around = checkout(actual);
       const inside = around && spelling(relative(around.root, actual));
       hidden = [path, actual, ...(around?.home ? [around.home] : [])].some((place) =>
-        isClientPath(place) || this.folders.some((hiding) => within(spelling(place), hiding))) ||
-        this.parts.some((part) => part.shared === around?.shared && within(inside!, part.inside));
+        isClientPath(place) || BY_NUMBER.test(place) || this.leadsToHidden(place) ||
+        this.folders.some((hiding) => within(spelling(place), hiding))) ||
+        this.parts.some((part) => part.shared === around?.shared && within(inside!, part.inside)) ||
+        // ".." after a link leads elsewhere for the disk than for whoever only reads the text.
+        (isAbsolute(path) && resolve(path) !== path && this.hides(resolve(path)));
       this.known.set(folder, hidden);
     }
     return hidden;
+  }
+
+  /** Whether this or a folder around it is a hidden one, whatever its path says. */
+  private leadsToHidden(path: string): boolean {
+    let leads = this.seen.get(path);
+    if (leads === undefined) {
+      const own = identity(path);
+      const parent = dirname(path);
+      leads = (own !== undefined && this.identities.has(own)) || (parent !== path && this.leadsToHidden(parent));
+      this.seen.set(path, leads);
+    }
+    return leads;
   }
 
   /** Whether a repository, as "owner/name", is one of those kept in a hidden folder. */
@@ -292,7 +327,9 @@ export class PhoneAccess {
     if (method === "projects.open" || method === "projects.browse") {
       const place = method === "projects.open" ? folder : params.path;
       if (typeof place === "string" && this.hides(resolve(place))) throw new Error(NO_FOLDER);
-      return method === "projects.open" ? { cwd: place, origin: "cli" } : { path: place };
+      // What was checked, and not another way to write it.
+      const path = typeof place === "string" ? resolve(place) : place;
+      return method === "projects.open" ? { cwd: path, origin: "cli" } : { path };
     }
     if (typeof projectId === "string" && folder != null && (readsFolder || method === "terminal.open")) params.cwd = folder;
     if (typeof projectId === "string" && worktreeCwd != null && method === "commands.dispatch") params.worktreeCwd = worktreeCwd;

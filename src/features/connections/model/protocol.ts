@@ -99,8 +99,7 @@ export const SESSION_WATCH_MAX_MS = 25_000;
 /** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
 export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
 
-/** What a phone connected through a relay may do besides reading. */
-/** `full`: also add projects and use the terminal. */
+/** What a phone connected through a relay may do besides reading. `full`: also add projects and use the terminal. */
 export type HostPhoneRight = "chat" | "files" | "edit" | "full";
 /** A phone on another machine: that machine's room (relay/PROTOCOL.md) and the id the phone has there. `guess`: a code
  * led there, but the phone hasn't said it arrived. */
@@ -108,6 +107,8 @@ export type HostPhonePlace = { room: string; device: string; guess?: true };
 /** What may lead to a phone on another machine: a code of that machine that was passed on, until it stops working, or
  * a place the phone named itself. Only that machine knows. */
 export type HostPhoneClue = HostPhonePlace | { room: string; code: string; until: number };
+/** Where a phone removed here still has to go, and since when (this machine's clock). */
+export type HostPhoneRemoval = HostPhoneClue & { at?: number };
 /** Answers `phones.get`, `phones.setup`, `phones.allow`, `phones.offer`, `phones.checked`, `phones.remove`, `phones.removed` and
  * `phones.hide`. */
 export type HostPhones = {
@@ -128,13 +129,15 @@ export type HostPhones = {
     rights: HostPhoneRight[];
     online: boolean;
     lastSeen?: number;
+    /** Milliseconds since it last joined with a code: two computers' clocks differ, so not when. */
+    age?: number;
     /** The other machines it was connected to from here, also after it left one. */
     machines?: HostPhonePlace[];
     /** What a window still has to check on the other machine. */
     unsure?: HostPhoneClue[];
   }[];
   /** Phones removed here that other machines still have to remove. */
-  removals?: HostPhoneClue[];
+  removals?: HostPhoneRemoval[];
   /** Folders no phone may see. */
   hidden: string[];
 };
