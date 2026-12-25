@@ -8,6 +8,8 @@ import {
   setExternalTitleTabDrop,
   titleTabDropFromPoint,
 } from "../../features/workspace/model/paneDrop";
+import { useMovableControls } from "../../features/needsYou/ui/MovableControls";
+import { NeedsYouControl } from "../../features/needsYou/ui/NeedsYouControl";
 import { TitleBar, type Tab } from "./TitleBar";
 
 vi.mock("./WindowControls", () => ({ WindowControls: () => null }));
@@ -108,6 +110,45 @@ describe("title tab pane drops", () => {
 
     act(() => nav.querySelector<HTMLButtonElement>('[aria-label^="Back"]')!.click());
     expect(onGoBack).toHaveBeenCalledOnce();
+  });
+
+  it("closes the bell's list when the inset sidebar opens or closes", () => {
+    const bellProps = {
+      items: [],
+      count: 0,
+      doneIds: new Set<string>(),
+      lookup: () => undefined,
+      onOpenSession: vi.fn(),
+    };
+    function Shell({ sidebar }: { sidebar: boolean }) {
+      const { slot, mount } = useMovableControls();
+      return createElement("div", null,
+        mount(createElement(NeedsYouControl, bellProps)),
+        createElement(TitleBar, {
+          tabs: [tab("first")],
+          activeId: "first",
+          cwd: "/project",
+          inset: true,
+          sessionSidebarOpen: sidebar,
+          needsControls: slot,
+          onToggleSidebar: vi.fn(),
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+          onCloseMany: vi.fn(),
+          onReorder: vi.fn(),
+        }));
+    }
+    const show = (sidebar: boolean) =>
+      act(() => root.render(createElement(Shell, { sidebar })));
+    const bell = () =>
+      container.querySelector<HTMLElement>("[data-needs-you-button]")!;
+    show(true);
+    for (const sidebar of [false, true]) {
+      act(() => bell().click());
+      expect(bell().getAttribute("aria-expanded")).toBe("true");
+      show(sidebar);
+      expect(bell().getAttribute("aria-expanded")).toBe("false");
+    }
   });
 
   it("keeps the current tab visible and places the dragged tab on a pane edge", () => {

@@ -71,6 +71,7 @@ it.each(["b", "none"] as const)("closes the bell's list when the bell goes to %s
     show("a");
     expect(expanded()).toBe("true");
     show(to);
+    if (to === "b") expect(expanded()).toBe("false");
     show("a");
     expect(expanded()).toBe("false");
   } finally {

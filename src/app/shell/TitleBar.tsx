@@ -1232,7 +1232,11 @@ function TitleBarComponent({
           {/* History sits at the rail's far edge and follows it as the
               sidebar resizes. */}
           <div className="flex-1" />
-          <NeedsControlsSlot>{needsControls}</NeedsControlsSlot>
+          {/* Opening or closing the sidebar slides the bell, so it counts as
+              leaving and closes the bell's list. */}
+          <NeedsControlsSlot key={sessionSidebarOpen ? "open" : "closed"}>
+            {needsControls}
+          </NeedsControlsSlot>
           <TabVisitNav
             canGoBack={canGoBack}
             canGoForward={canGoForward}
