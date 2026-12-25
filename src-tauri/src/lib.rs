@@ -807,7 +807,7 @@ pub fn run() {
         .build(context)
         .expect("error while building MonoCode");
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     if smoke::stays_in_background(app.handle()) {
         if let Err(error) = macos_background::never_activate() {
             eprintln!("[monocode] smoke run may come to the front: {error}");

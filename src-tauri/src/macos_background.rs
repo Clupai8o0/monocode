@@ -118,12 +118,56 @@ fn guarded<T>(object: &AnyObject, run: impl FnOnce() -> T) -> Result<T, String> 
 /// For smoke runs on a Mac someone is using: the app never comes to the front by
 /// itself for the rest of the process. Tao and Wry both activate at launch, so
 /// call this on the main thread after the app is built and before it runs.
+///
+/// AppKit activates at launch too, without the two public methods above, and
+/// gets its way whenever nobody has just typed or clicked. Every activation the
+/// app asks for ends in `_activateWithInfo:`. It is private, so this is for
+/// debug builds only.
+#[cfg(debug_assertions)]
 pub fn never_activate() -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("The app must be set up on the main thread.")?;
     let app = NSApplication::sharedApplication(mtm);
     install_guard(app.as_ref())?;
     SUPPRESS.with(|depth| depth.set(depth.get() + 1));
-    Ok(())
+    refuse_activation(app.as_ref())
+}
+
+#[cfg(debug_assertions)]
+extern "C-unwind" fn stay_back(_: &AnyObject, _: Sel, _: *mut AnyObject) {}
+
+#[cfg(debug_assertions)]
+fn refuse_activation(app: &AnyObject) -> Result<(), String> {
+    let class = app.class();
+    let selector = sel!(_activateWithInfo:);
+    let types = c"v@:@";
+    let known = class.instance_method(selector).is_some_and(|method| {
+        // SAFETY: a live method; the runtime owns the returned string. Digits
+        // are stack offsets, which differ between processors.
+        let encoding = unsafe { std::ffi::CStr::from_ptr(ffi::method_getTypeEncoding(method)) };
+        let mut shape = encoding.to_bytes().to_vec();
+        shape.retain(|byte| !byte.is_ascii_digit());
+        shape == types.to_bytes()
+    });
+    if !known {
+        return Err("This macOS brings new apps forward in a way this build does not know.".into());
+    }
+    // SAFETY: a registered class, on the main thread, and the function has the
+    // signature just checked.
+    let added = unsafe {
+        ffi::class_addMethod(
+            (class as *const AnyClass).cast_mut(),
+            selector,
+            std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject), Imp>(
+                stay_back,
+            ),
+            types.as_ptr(),
+        )
+    };
+    if added.as_bool() {
+        Ok(())
+    } else {
+        Err("The application class already overrides activation.".into())
+    }
 }
 
 /// Call only on the main thread and keep the closure synchronous. The original
