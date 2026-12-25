@@ -270,6 +270,27 @@ const sessions = Array.from({ length: 6 }, (_, index) => {
     worktreeCwd: `${worktreeRoot}/${index}`,
   };
 });
+// `?otherProject` adds a second project to the rail with one session of its
+// own, for checks of a turn ending in a project that is not the open one.
+const otherProjectRoot = "/fixture/other";
+if (params.has("otherProject")) {
+  localStorage.setItem(
+    "monocode.recentProjects",
+    JSON.stringify(
+      [projectRoot, otherProjectRoot].map((path, index) => ({
+        path,
+        openedAt: Date.now() - index,
+      })),
+    ),
+  );
+  sessions.push({
+    ...newSession("claude", otherProjectRoot),
+    id: "workspace-session-other",
+    title: "Other project session",
+    blocks: [],
+    worktreeCwd: `${worktreeRoot}/other`,
+  });
+}
 const tabs = sessions.map((session) => newTab(session.id));
 const commits: { duration: number; at: number }[] = [];
 Object.assign(window, {
@@ -412,6 +433,17 @@ const finishStreams = () => {
     ),
   );
 };
+// Ends one chat's turn and leaves the others working.
+const finishStream = (sessionId: string) => {
+  queue.enqueue(sessionId, { type: "message.completed" });
+  queue.enqueue(sessionId, { type: "session.ended", code: 0 });
+  queue.flush();
+  store?.update((current) =>
+    current.map((session) =>
+      session.id === sessionId ? { ...session, busy: false } : session,
+    ),
+  );
+};
 let frame = 0;
 let lastFrame = 0;
 const frames: number[] = [];
@@ -464,6 +496,7 @@ const startLoad = async () => {
 Object.assign(window, {
   workspaceBeginStreams: beginStreams,
   workspaceFinishStreams: finishStreams,
+  workspaceFinishStream: finishStream,
   workspaceResetMetrics: resetMetrics,
   workspaceMetrics: metrics,
   workspaceHasStore: () => !!store,
