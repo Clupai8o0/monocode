@@ -46,13 +46,17 @@ type PhoneAtt = {
   connection: number;
   joined: boolean;
   handled: boolean;
+  // The machine sent it something, which it only does for a phone it knows.
+  answered: boolean;
 };
 
 type Att = MachineAtt | PhoneAtt;
 
 export class Room extends DurableObject<Env> {
   // Lost on hibernation. That only lets a socket burst again, which is fine.
-  private readonly buckets = new WeakMap<WebSocket, Bucket>();
+  private readonly sent = new WeakMap<WebSocket, Bucket>();
+  // What the machine sends counts for the phone it is for, so a busy phone only loses its own connection.
+  private readonly received = new WeakMap<WebSocket, Bucket>();
 
   fetch(request: Request): Response {
     const path = new URL(request.url).pathname;
@@ -85,16 +89,12 @@ export class Room extends DurableObject<Env> {
     if (att.handled || (att.role === "machine" && att.replaced)) {
       return;
     }
-    if (!this.allow(ws)) {
-      if (att.role === "machine") {
-        this.dropMachine(ws, CLOSE_BUSY);
-      } else {
-        closeSocket(ws, CLOSE_BUSY);
-      }
-      return;
-    }
     if (att.role === "machine") {
       this.onMachine(ws, message);
+      return;
+    }
+    if (!allow(this.sent, ws)) {
+      closeSocket(ws, CLOSE_BUSY);
       return;
     }
     this.onPhone(ws, att, message);
@@ -142,7 +142,7 @@ export class Room extends DurableObject<Env> {
       this.rejectPhone(server, CLOSE_NO_MACHINE, last === null ? "" : String(last));
       return;
     }
-    if (this.phoneCount() >= MAX_PHONES) {
+    if (!this.makePlace()) {
       this.rejectPhone(server, CLOSE_BUSY, "");
       return;
     }
@@ -157,6 +157,7 @@ export class Room extends DurableObject<Env> {
       connection,
       joined: true,
       handled: false,
+      answered: false,
     } satisfies PhoneAtt);
     this.ctx.acceptWebSocket(server, ["phone", String(connection)]);
     if (!send(machine, encodeFrame(TYPE_OPEN, connection, EMPTY))) {
@@ -181,14 +182,28 @@ export class Room extends DurableObject<Env> {
       this.dropMachine(ws, CLOSE_BROKEN);
       return;
     }
-    if (frame.type === TYPE_DATA) {
-      if (frame.payload.byteLength < 1 || frame.payload.byteLength > MAX_RECORD_BYTES) {
-        this.dropMachine(ws, CLOSE_BROKEN);
+    if (frame.type === TYPE_DATA && (frame.payload.byteLength < 1 || frame.payload.byteLength > MAX_RECORD_BYTES)) {
+      this.dropMachine(ws, CLOSE_BROKEN);
+      return;
+    }
+    const phone = this.findPhone(frame.connection);
+    if (phone === null || frame.type === TYPE_CLOSE) {
+      if (!allow(this.sent, ws)) {
+        this.dropMachine(ws, CLOSE_BUSY);
         return;
       }
-      const phone = this.findPhone(frame.connection);
+    }
+    if (frame.type === TYPE_DATA) {
       if (phone === null) {
         return;
+      }
+      if (!allow(this.received, phone)) {
+        this.forgetPhone(phone, CLOSE_BUSY);
+        return;
+      }
+      const att = readAtt(phone);
+      if (att !== null && att.role === "phone" && !att.answered) {
+        phone.serializeAttachment({ ...att, answered: true });
       }
       if (!send(phone, frame.payload)) {
         this.forgetPhone(phone, CLOSE_BROKEN);
@@ -205,11 +220,9 @@ export class Room extends DurableObject<Env> {
         this.dropMachine(ws, CLOSE_BROKEN);
         return;
       }
-      const phone = this.findPhone(frame.connection);
-      if (phone === null) {
-        return;
+      if (phone !== null) {
+        closeSocket(phone, code);
       }
-      closeSocket(phone, code);
       return;
     }
     this.dropMachine(ws, CLOSE_BROKEN);
@@ -290,6 +303,7 @@ export class Room extends DurableObject<Env> {
       connection: 0,
       joined: false,
       handled: true,
+      answered: false,
     } satisfies PhoneAtt);
     this.ctx.acceptWebSocket(server);
     closeSocket(server, code, reason);
@@ -360,14 +374,31 @@ export class Room extends DurableObject<Env> {
     return null;
   }
 
-  private phoneCount(): number {
+  // False when the room is full. A phone the machine never answered gives its place to the next one, oldest first:
+  // anybody who has seen the room's name can open sockets here.
+  private makePlace(): boolean {
     let count = 0;
+    let idle: WebSocket | null = null;
+    let oldest = Infinity;
     for (const ws of this.ctx.getWebSockets("phone")) {
-      if (this.livePhone(ws)) {
-        count += 1;
+      if (!this.livePhone(ws)) {
+        continue;
+      }
+      count += 1;
+      const att = readAtt(ws);
+      if (att !== null && att.role === "phone" && !att.answered && att.connection < oldest) {
+        idle = ws;
+        oldest = att.connection;
       }
     }
-    return count;
+    if (count < MAX_PHONES) {
+      return true;
+    }
+    if (idle === null) {
+      return false;
+    }
+    this.forgetPhone(idle, CLOSE_BUSY);
+    return true;
   }
 
   private livePhone(ws: WebSocket, connection?: number): boolean {
@@ -405,24 +436,24 @@ export class Room extends DurableObject<Env> {
       ws.serializeAttachment({ ...att, handled });
     }
   }
+}
 
-  private allow(ws: WebSocket): boolean {
-    const now = Date.now();
-    let bucket = this.buckets.get(ws);
-    if (bucket === undefined) {
-      bucket = { tokens: BURST, at: now };
-      this.buckets.set(ws, bucket);
-    } else if (now > bucket.at) {
-      const added = ((now - bucket.at) * PER_SECOND) / 1000;
-      bucket.tokens = Math.min(BURST, bucket.tokens + added);
-      bucket.at = now;
-    }
-    if (bucket.tokens < 1) {
-      return false;
-    }
-    bucket.tokens -= 1;
-    return true;
+function allow(buckets: WeakMap<WebSocket, Bucket>, ws: WebSocket): boolean {
+  const now = Date.now();
+  let bucket = buckets.get(ws);
+  if (bucket === undefined) {
+    bucket = { tokens: BURST, at: now };
+    buckets.set(ws, bucket);
+  } else if (now > bucket.at) {
+    const added = ((now - bucket.at) * PER_SECOND) / 1000;
+    bucket.tokens = Math.min(BURST, bucket.tokens + added);
+    bucket.at = now;
   }
+  if (bucket.tokens < 1) {
+    return false;
+  }
+  bucket.tokens -= 1;
+  return true;
 }
 
 function readAtt(ws: WebSocket): Att | null {
@@ -451,6 +482,7 @@ function readAtt(ws: WebSocket): Att | null {
       connection: rec.connection,
       joined: rec.joined === true,
       handled: rec.handled === true,
+      answered: rec.answered === true,
     };
   }
   return null;

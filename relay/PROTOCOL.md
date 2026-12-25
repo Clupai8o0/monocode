@@ -71,8 +71,9 @@ A frame for a connection that is already gone is ignored, not an error: the two 
 
 Between relay and phone each binary message is one record, nothing added.
 
-Limits in the relay: 16 phones in a room; records up to 32,800 bytes; each socket may send a burst of 4,000 messages and then
-400 a second. Order is kept. The relay never answers for the other side, and never logs records, room secrets or join keys.
+Limits in the relay: 16 phones in a room; records up to 32,800 bytes; each phone may send, and get, a burst of 4,000 messages
+and then 400 a second. A phone that goes over loses only its own connection (4429). In a full room, the oldest phone the machine
+never sent anything makes way for a new one. Order is kept. The relay never answers for the other side, and never logs records, room secrets or join keys.
 
 Both sides send WebSocket pings (every 25 s) to notice a dead connection. The relay doesn't act on pings.
 
@@ -130,6 +131,8 @@ A record's plaintext is `kind (1) | stream (4) | payload`, payload up to 32,768 
   The small window keeps an approval from queueing behind a long chat on a slow connection.
 - Limits: 32 open requests, 8 MiB for a request, 16 MiB for all half-received requests together, 32 MiB for a response. Going
   over any of them ends the connection.
+- The machine answers 503 instead of asking the engine when more than 64 requests are still being worked on, cancelled ones
+  included, or when 64 MiB of answers wait for this phone.
 - After CANCEL the machine may still finish a part it was sending. The phone ignores answers for streams it doesn't have.
 - The machine closes a connection that sent nothing for 90 s (4408), so a connected phone sends a PING when it was silent for a
   while. A WebSocket ping can't tell it whether the machine is awake: the relay answers that one itself.

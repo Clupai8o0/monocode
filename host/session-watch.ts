@@ -4,7 +4,8 @@ import {
   type SessionWatchResult,
 } from "../src/features/connections/model/protocol";
 
-function validate(params: SessionWatchParams): number {
+export function checkWatch(input: unknown): SessionWatchParams {
+  const params = input as SessionWatchParams;
   if (!params || typeof params !== "object" || Array.isArray(params) ||
     !params.known || typeof params.known !== "object" || Array.isArray(params.known)) {
     throw new Error("Invalid known session revisions");
@@ -24,7 +25,7 @@ function validate(params: SessionWatchParams): number {
   if (params.timeoutMs !== undefined && (typeof params.timeoutMs !== "number" || !Number.isFinite(params.timeoutMs))) {
     throw new Error("Invalid watch timeout");
   }
-  return Math.max(0, Math.min(SESSION_WATCH_MAX_MS, params.timeoutMs ?? SESSION_WATCH_MAX_MS));
+  return params;
 }
 
 /** Each waiter owns one timer and abort listener, released on every exit path. */
@@ -41,7 +42,8 @@ export class SessionWatches {
     signal: AbortSignal,
     current: () => SessionWatchResult,
   ): Promise<SessionWatchResult> {
-    const timeoutMs = validate(params);
+    checkWatch(params);
+    const timeoutMs = Math.max(0, Math.min(SESSION_WATCH_MAX_MS, params.timeoutMs ?? SESSION_WATCH_MAX_MS));
     if (this.closed) {
       throw new Error("Host is stopping");
     }

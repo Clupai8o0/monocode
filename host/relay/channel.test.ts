@@ -215,6 +215,61 @@ it("answers nonsense without ending, and ends a phone that asks too much", async
   expect(big.closed).toEqual([Close.tooLarge]);
 });
 
+it("counts work the phone gave up until it is really over", async () => {
+  let started = 0;
+  const finish: (() => void)[] = [];
+  const { known } = machine(() => {
+    started++;
+    return new Promise((resolve) => finish.push(() => resolve({ status: 200, body: "{}" })));
+  });
+  const { phone, closed } = known();
+  phone.start();
+  for (let i = 0; i < 100; i++) phone.send({ method: "slow" }).cancel();
+  expect(started).toBe(64);
+  expect(await phone.call("next")).toMatchObject({ status: 503, error: "The computer is busy. Try again" });
+  for (const done of finish.splice(0)) done();
+  await tick();
+  const next = phone.call("next");
+  finish[0]();
+  expect((await next).status).toBe(200);
+  expect(closed).toEqual([]);
+});
+
+it("holds only so much for a phone that doesn't take it", async () => {
+  const body = JSON.stringify({ result: "x".repeat(20 * 1024 * 1024) });
+  const { known } = machine(async () => ({ status: 200, body }));
+  const { phone, closed } = known();
+  phone.start();
+  phone.silent = true;
+  const long = [1, 2, 3].map(() => phone.send({ method: "long" }));
+  await tick();
+  const refused = phone.send({ method: "long" });
+  await tick();
+  for (const { cancel } of long) cancel();
+  phone.silent = false;
+  phone.acknowledge();
+  expect(await refused.answer).toMatchObject({ status: 503 });
+  expect((await phone.call("long")).status).toBe(200);
+  expect(closed).toEqual([]);
+});
+
+it("keeps going when the time a phone was seen can't be saved", async () => {
+  const { store, known } = machine();
+  const { phone, channel, closed } = known();
+  phone.start();
+  vi.spyOn(store, "phoneSeen").mockImplementation(() => {
+    throw new Error("database or disk is full");
+  });
+  expect((await phone.call("one")).status).toBe(200);
+  const lookup = vi.spyOn(store, "phone").mockImplementation(() => {
+    throw new Error("disk I/O error");
+  });
+  channel.checkDevice();
+  lookup.mockRestore();
+  expect(closed).toEqual([]);
+  channel.end();
+});
+
 it("says goodbye under the seal when the phone is removed", async () => {
   const { store, known } = machine();
   const { phone, channel, closed } = known();

@@ -212,14 +212,20 @@ const restored = new DatabaseSync(staged);
 restored.exec("PRAGMA journal_mode=DELETE");
 try {
   restored.prepare("ATTACH DATABASE ? AS failed").run(db);
-  const holdsPhones = (database) => restored.prepare("SELECT 1 FROM " + database + ".sqlite_master WHERE name = ?").get("phones");
-  const phones = holdsPhones("main") && holdsPhones("failed");
+  const holds = (database, table) => restored.prepare("SELECT 1 FROM " + database + ".sqlite_master WHERE name = ?").get(table);
+  const phones = holds("main", "phones") && holds("failed", "phones");
   restored.exec("BEGIN; DELETE FROM main.devices; INSERT INTO main.devices (id, name, hash) SELECT id, name, hash FROM failed.devices");
   if (phones) {
     restored.exec("DELETE FROM main.phones; INSERT INTO main.phones (device, key, rights, created_at, last_seen) SELECT device, key, rights, created_at, last_seen FROM failed.phones");
   } else {
     // An engine from before phones would list them as full devices.
     restored.prepare("DELETE FROM main.devices WHERE hash LIKE ?").run("phone:%");
+  }
+  // A code used since the copy was made would work again.
+  if (holds("main", "phone_codes")) restored.exec("DELETE FROM main.phone_codes");
+  // A folder hidden from phones meanwhile stays hidden.
+  if (holds("main", "metadata") && holds("failed", "metadata")) {
+    restored.prepare("INSERT OR REPLACE INTO main.metadata (key, value) SELECT key, value FROM failed.metadata WHERE key = ?").run("phoneHidden");
   }
   restored.exec("COMMIT");
 } catch (error) {

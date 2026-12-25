@@ -6,6 +6,7 @@ import {
   CLOSE_NO_MACHINE,
   CLOSE_REPLACED,
   MAX_PHONES,
+  TYPE_CLOSE,
   TYPE_DATA,
   TYPE_OPEN,
   decodeFrame,
@@ -152,7 +153,7 @@ test("replacing the machine closes the old one with 4409 and phones with 4410", 
   expect(await nextBinary(next)).toEqual(Uint8Array.of(7));
 });
 
-test("the 17th phone is 4429 and the first 16 stay", async () => {
+test("the 17th phone is 4429 while the machine talks to the first 16", async () => {
   const secret = randomSecret();
   const room = await roomId(secret);
   const machine = await connect(wsUrl(relay.url, "/v1/machine"), auth(secret));
@@ -161,6 +162,8 @@ test("the 17th phone is 4429 and the first 16 stay", async () => {
     phones.push(await connect(wsUrl(relay.url, `/v1/phone/${room}`)));
     const open = decodeFrame(await nextBinary(machine));
     expect(open?.type).toBe(TYPE_OPEN);
+    machine.send(encodeFrame(TYPE_DATA, open?.connection ?? 0, Uint8Array.of(1)));
+    await nextBinary(phones[i]);
   }
   const extra = await connectClose(wsUrl(relay.url, `/v1/phone/${room}`));
   expect(extra.code).toBe(CLOSE_BUSY);
@@ -168,6 +171,50 @@ test("the 17th phone is 4429 and the first 16 stay", async () => {
   const up = decodeFrame(await nextBinary(machine));
   expect(up?.type).toBe(TYPE_DATA);
   expect(up?.payload).toEqual(Uint8Array.of(3));
+});
+
+test("phones the machine never answered make way for new ones", async () => {
+  const secret = randomSecret();
+  const room = await roomId(secret);
+  const machine = await connect(wsUrl(relay.url, "/v1/machine"), auth(secret));
+  const phones = [];
+  const connections: number[] = [];
+  for (let i = 0; i < MAX_PHONES; i++) {
+    phones.push(await connect(wsUrl(relay.url, `/v1/phone/${room}`)));
+    connections.push(decodeFrame(await nextBinary(machine))?.connection ?? 0);
+  }
+  machine.send(encodeFrame(TYPE_DATA, connections[0], Uint8Array.of(1)));
+  await nextBinary(phones[0]);
+  const end = closed(phones[1]);
+  await connect(wsUrl(relay.url, `/v1/phone/${room}`));
+  expect((await end).code).toBe(CLOSE_BUSY);
+  const gone = decodeFrame(await nextBinary(machine));
+  expect(gone).toMatchObject({ type: TYPE_CLOSE, connection: connections[1] });
+  expect(decodeFrame(await nextBinary(machine))?.type).toBe(TYPE_OPEN);
+});
+
+test("a phone that gets too much loses only its own connection", async () => {
+  const secret = randomSecret();
+  const room = await roomId(secret);
+  const machine = await connect(wsUrl(relay.url, "/v1/machine"), auth(secret));
+  const busy = await connect(wsUrl(relay.url, `/v1/phone/${room}`));
+  const first = decodeFrame(await nextBinary(machine))?.connection ?? 0;
+  const calm = await connect(wsUrl(relay.url, `/v1/phone/${room}`));
+  const second = decodeFrame(await nextBinary(machine))?.connection ?? 0;
+  const end = closed(busy, 15_000);
+  let over = false;
+  void end.then(() => {
+    over = true;
+  });
+  while (!over) {
+    for (let i = 0; i < 500; i++) {
+      machine.send(encodeFrame(TYPE_DATA, first, Uint8Array.of(9)));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  expect((await end).code).toBe(CLOSE_BUSY);
+  machine.send(encodeFrame(TYPE_DATA, second, Uint8Array.of(7)));
+  expect(await nextBinary(calm)).toEqual(Uint8Array.of(7));
 });
 
 test("a missing or wrong join key is 401 and the right key connects", async () => {

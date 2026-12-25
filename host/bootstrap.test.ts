@@ -172,6 +172,8 @@ db.prepare("INSERT INTO devices VALUES (?, ?, ?)").run("added", "Added", "h-adde
 db.prepare("INSERT INTO devices VALUES (?, ?, ?)").run("handset", "Handset", "phone:handset");
 db.exec("CREATE TABLE IF NOT EXISTS phones (device TEXT, key TEXT, rights TEXT, created_at INTEGER, last_seen INTEGER)");
 db.prepare("INSERT INTO phones VALUES (?, ?, ?, ?, ?)").run("handset", "k", "[]", 1, null);
+db.exec("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)");
+db.prepare("INSERT OR REPLACE INTO metadata VALUES (?, ?)").run("phoneHidden", "[\\"/secret\\"]");
 if (process.argv[2] === "drops") db.exec("DROP TABLE devices");
 process.exit(0);
 `,
@@ -318,19 +320,27 @@ unix(
   },
 );
 
-unix("carries phones over when the previous engine knows them too", () => {
+unix("carries phones and hidden folders over when the previous engine knows them too", () => {
   const { base, payload, run } = migratedFixture();
   const file = join(base, "host.db");
   const before = new DatabaseSync(file);
   before.exec(`
     CREATE TABLE phones (device TEXT REFERENCES devices(id) ON DELETE CASCADE, key TEXT, rights TEXT, created_at INTEGER, last_seen INTEGER);
     INSERT INTO phones VALUES ('gone', 'old', '[]', 1, NULL);
+    CREATE TABLE phone_codes (secret TEXT PRIMARY KEY, rights TEXT, expires_at INTEGER, device TEXT);
+    INSERT INTO phone_codes VALUES ('code', '[]', 9e15, NULL);
+    CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO metadata VALUES ('phoneHidden', '[]'), ('other', 'kept');
   `);
   before.close();
-  expect(run(payload("migrates"), true).status).toBe(1);
+  const failed = run(payload("migrates"), true);
+  expect(failed.stderr).not.toContain("could not be carried over");
   expect(describeDb(file)).toBe("v1 added,handset,keep");
   const after = new DatabaseSync(file);
   expect(after.prepare("SELECT device FROM phones").all()).toEqual([{ device: "handset" }]);
+  expect(after.prepare("SELECT secret FROM phone_codes").all()).toEqual([]);
+  expect(after.prepare("SELECT key, value FROM metadata ORDER BY key").all())
+    .toEqual([{ key: "other", value: "kept" }, { key: "phoneHidden", value: '["/secret"]' }]);
   after.close();
 });
 

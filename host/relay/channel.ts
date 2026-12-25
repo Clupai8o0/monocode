@@ -19,9 +19,13 @@ export const WINDOW_BYTES = 256 * 1024;
 export const ACK_BYTES = 64 * 1024;
 const HEAD_BYTES = 5;
 const MAX_OPEN = 32;
+/** Requests the engine still works on, with the ones the phone gave up. */
+const MAX_WORKING = 64;
 const MAX_REQUEST = 8 * 1024 * 1024;
 const MAX_HALF = 16 * 1024 * 1024;
 const MAX_RESPONSE = 32 * 1024 * 1024;
+/** All answers that wait for the phone together. */
+const MAX_WAITING = 64 * 1024 * 1024;
 const FIRST_MESSAGE_MS = 10_000;
 const SILENT_MS = 90_000;
 const MAX_NAME = 64;
@@ -53,6 +57,10 @@ class Ended extends Error {
   }
 }
 
+function failure(status: number, error: string): { status: number; body: string } {
+  return { status, body: JSON.stringify({ error }) };
+}
+
 type Incoming = { parts: Buffer[]; size: number };
 type Outgoing = { stream: number; body: Buffer; sent: number };
 
@@ -67,7 +75,9 @@ export class PhoneChannel {
   private incoming = new Map<number, Incoming>();
   private half = 0;
   private running = new Map<number, AbortController>();
+  private working = 0;
   private outgoing: Outgoing[] = [];
+  private waiting = 0;
   private unacknowledged = 0;
   private received = 0;
 
@@ -102,7 +112,17 @@ export class PhoneChannel {
     this.running.clear();
     this.incoming.clear();
     this.outgoing = [];
-    if (this.proven && this.device) this.options.store.phoneSeen(this.device.id);
+    this.waiting = 0;
+    if (this.proven) this.seen();
+  }
+
+  /** For the list of devices only: a full disk must not cost the connection. */
+  private seen(): void {
+    try {
+      this.options.store.phoneSeen(this.device!.id);
+    } catch {
+      // The list shows an older time.
+    }
   }
 
   /** Says why under the seal, so the phone can believe it, then closes. */
@@ -114,7 +134,13 @@ export class PhoneChannel {
 
   /** Ends the connection of a phone that was removed. */
   checkDevice(): void {
-    if (this.device && !this.ended && !this.options.store.phone({ id: this.device.id })) this.bye("revoked");
+    if (!this.device || this.ended) return;
+    try {
+      if (this.options.store.phone({ id: this.device.id })) return;
+    } catch {
+      return; // Every request looks this up too, and refuses when it can't.
+    }
+    this.bye("revoked");
   }
 
   private finish(code: number): void {
@@ -176,7 +202,7 @@ export class PhoneChannel {
     if (plain.length < HEAD_BYTES || plain.length > HEAD_BYTES + PART_BYTES) throw new Ended(Close.badRecord);
     if (!this.proven) {
       this.proven = true;
-      this.options.store.phoneSeen(this.device!.id);
+      this.seen();
     }
     this.stayAlive();
     const kind = plain[0];
@@ -227,31 +253,40 @@ export class PhoneChannel {
   private async answer(stream: number, body: Buffer): Promise<void> {
     const controller = new AbortController();
     this.running.set(stream, controller);
-    const { id } = this.device!;
-    const { store, rpc } = this.options;
-    let status = 400;
-    let text = JSON.stringify({ error: "Invalid request" });
-    try {
-      const input: unknown = JSON.parse(body.toString("utf8"));
-      if (input && typeof input === "object" && !Array.isArray(input)) {
-        ({ status, body: text } = await rpc(
-          input as Record<string, unknown>, { device: () => store.phone({ id }) }, controller.signal));
-      }
-    } catch {
-      // Not JSON: the answer above says so. `rpc` itself never throws.
-    }
+    this.working++;
+    let answer = await this.ask(body, controller.signal);
+    this.working--;
     // Cancelled, or the connection ended.
     if (this.running.get(stream) !== controller) return;
     this.running.delete(stream);
-    let answer = Buffer.from(text);
-    if (answer.length > MAX_RESPONSE - 2) {
-      status = 500;
-      answer = Buffer.from(JSON.stringify({ error: "This answer is too large to send to a phone" }));
+    const size = Buffer.byteLength(answer.body);
+    if (size > MAX_RESPONSE - 2) {
+      answer = failure(500, "This answer is too large to send to a phone");
+    } else if (this.waiting + size > MAX_WAITING) {
+      answer = failure(503, "Too much is on its way to this phone. Try again");
     }
     const head = Buffer.alloc(2);
-    head.writeUInt16BE(status);
-    this.outgoing.push({ stream, body: Buffer.concat([head, answer]), sent: 0 });
+    head.writeUInt16BE(answer.status);
+    const whole = Buffer.concat([head, Buffer.from(answer.body)]);
+    this.outgoing.push({ stream, body: whole, sent: 0 });
+    this.waiting += whole.length;
     this.pump();
+  }
+
+  private async ask(body: Buffer, signal: AbortSignal): Promise<{ status: number; body: string }> {
+    // A request that was given up can run on for a while, so those count too.
+    if (this.working > MAX_WORKING) return failure(503, "The computer is busy. Try again");
+    const { id } = this.device!;
+    const { store, rpc } = this.options;
+    try {
+      const input: unknown = JSON.parse(body.toString("utf8"));
+      if (input && typeof input === "object" && !Array.isArray(input)) {
+        return await rpc(input as Record<string, unknown>, { device: () => store.phone({ id }) }, signal);
+      }
+    } catch {
+      // Not JSON, or the store can't be read.
+    }
+    return failure(400, "Invalid request");
   }
 
   private forget(stream: number): void {
@@ -262,7 +297,11 @@ export class PhoneChannel {
     }
     this.running.get(stream)?.abort();
     this.running.delete(stream);
-    this.outgoing = this.outgoing.filter((response) => response.stream !== stream);
+    const gone = this.outgoing.find((response) => response.stream === stream);
+    if (gone) {
+      this.waiting -= gone.body.length - gone.sent;
+      this.outgoing = this.outgoing.filter((response) => response !== gone);
+    }
   }
 
   /** Sends what the window allows, one part of each answer in turn, so a short
@@ -275,6 +314,7 @@ export class PhoneChannel {
       if (this.unacknowledged + part.length > WINDOW_BYTES) return;
       this.outgoing.shift();
       this.unacknowledged += part.length;
+      this.waiting -= part.length;
       next.sent += part.length;
       const last = next.sent >= next.body.length;
       if (!last) this.outgoing.push(next);

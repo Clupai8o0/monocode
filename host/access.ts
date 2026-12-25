@@ -1,7 +1,9 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
+import { checkWatch } from "./session-watch";
+import type { SessionWatchResult } from "../src/features/connections/model/protocol";
 import type { HostStore, PhoneRight } from "./store";
 
 type Params = Record<string, unknown>;
@@ -95,18 +97,40 @@ function real(path: string): string {
   }
 }
 
-/** The folder with `.git` around a path, and the repository a worktree belongs to. */
-function repository(path: string): { root: string; home?: string } | undefined {
+type Checkout = {
+  root: string;
+  /** Where git keeps this checkout's own files. */
+  home?: string;
+  /** The same for every checkout of one repository. */
+  shared?: string;
+};
+
+/** The checkout a path is in: the folder with `.git` around it. */
+function checkout(path: string): Checkout | undefined {
   for (let folder = path; ; folder = dirname(folder)) {
     const git = join(folder, ".git");
     try {
-      const home = readFileSync(git, "utf8").match(/^gitdir: (.+)$/m)?.[1];
-      return { root: folder, home: home && real(resolve(folder, home.trim())) };
+      const link = readFileSync(git, "utf8").match(/^gitdir: (.+)$/m)?.[1];
+      if (!link) return { root: folder };
+      const home = real(resolve(folder, link.trim()));
+      return { root: folder, home, shared: sharedBy(home) };
     } catch (error) {
       // A folder: an ordinary repository, or a link to one kept elsewhere.
-      if ((error as NodeJS.ErrnoException).code === "EISDIR") return { root: folder, home: real(git) };
+      if ((error as NodeJS.ErrnoException).code === "EISDIR") {
+        const home = real(git);
+        return { root: folder, home, shared: home };
+      }
     }
     if (dirname(folder) === folder) return undefined;
+  }
+}
+
+/** A worktree's own folder says where the repository's is. */
+function sharedBy(home: string): string {
+  try {
+    return real(resolve(home, readFileSync(join(home, "commondir"), "utf8").trim()));
+  } catch {
+    return home;
   }
 }
 
@@ -115,20 +139,29 @@ function repository(path: string): { root: string; home?: string } | undefined {
  * agent that a phone may talk to can still read whatever this user can. */
 export class PhoneAccess {
   private readonly folders: string[];
+  /** Hidden folders inside a repository. Every checkout of it has the same one. */
+  private readonly parts: { shared: string; inside: string }[] = [];
   private readonly known = new Map<string, boolean>();
 
   constructor(private readonly store: HostStore, private readonly rights: readonly PhoneRight[]) {
-    this.folders = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()]
-      .flatMap((folder) => [spelling(folder), spelling(real(folder))]);
+    this.folders = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()].flatMap((folder) => {
+      const actual = real(folder);
+      const around = checkout(actual);
+      const inside = around && spelling(relative(around.root, actual));
+      if (around?.shared && inside) this.parts.push({ shared: around.shared, inside });
+      return [spelling(folder), spelling(actual)];
+    });
   }
 
   hides(path: string): boolean {
     let hidden = this.known.get(path);
     if (hidden === undefined) {
       const actual = real(path);
-      const home = repository(actual)?.home;
-      hidden = [path, actual, ...(home ? [home] : [])].some((place) =>
-        isClientPath(place) || this.folders.some((folder) => within(spelling(place), folder)));
+      const around = checkout(actual);
+      const inside = around && spelling(relative(around.root, actual));
+      hidden = [path, actual, ...(around?.home ? [around.home] : [])].some((place) =>
+        isClientPath(place) || this.folders.some((folder) => within(spelling(place), folder))) ||
+        this.parts.some((part) => part.shared === around?.shared && within(inside!, part.inside));
       this.known.set(path, hidden);
     }
     return hidden;
@@ -137,12 +170,15 @@ export class PhoneAccess {
   /** Git and search look at the whole repository, so a hidden folder anywhere in it counts. */
   private holdsHidden(path: string): boolean {
     const actual = real(path);
-    const root = spelling(repository(actual)?.root ?? actual);
-    return this.folders.some((folder) => within(folder, root));
+    const around = checkout(actual);
+    const root = spelling(around?.root ?? actual);
+    return this.folders.some((folder) => within(folder, root)) ||
+      this.parts.some((part) => part.shared === around?.shared);
   }
 
-  /** Throws unless this phone may make the request. */
-  check(method: unknown, params: Params): void {
+  /** Throws unless this phone may make the request, and returns what to ask the
+   * engine. A hidden chat or project gets the answer one that isn't there gets. */
+  check(method: unknown, params: Params): Params {
     const need = typeof method === "string" && Object.hasOwn(PHONE_NEEDS, method) ? PHONE_NEEDS[method] : "never";
     if (need === "never" || (method === "commands.dispatch" && params.type === "retire")) {
       throw new NotAllowed("This can only be done on the computer");
@@ -160,30 +196,46 @@ export class PhoneAccess {
       if (value != null && typeof value !== "string") throw new Error("Invalid request");
     }
     // Another machine's projects arrive without its client folders (node-mirror.ts).
+    const places = [params.cwd, params.worktreeCwd].filter((cwd): cwd is string => typeof cwd === "string" && !!cwd);
     if (typeof projectId === "string" && !projectId.startsWith("node:")) {
       const { cwd } = this.store.project(projectId);
       if (this.hides(cwd)) throw new Error("Project is not registered on this machine");
-      if (/^(?:files|git)\./.test(String(method)) && this.holdsHidden(cwd)) {
+      if (places.some((place) => this.hides(place))) throw new Error("Choose an available worktree of this project");
+      if (/^(?:files|git)\./.test(String(method)) && [cwd, ...places].some((place) => this.holdsHidden(place))) {
         throw new NotAllowed("This project has a hidden folder in it, so its files stay on the computer");
       }
-    }
-    if (typeof sessionId === "string" && this.hidesSession(sessionId)) {
-      throw new Error("Session not found on this machine");
-    }
-    if ([params.cwd, params.worktreeCwd].some((cwd) => typeof cwd === "string" && cwd && this.hides(cwd))) {
+    } else if (places.some((place) => this.hides(place))) {
       throw new Error("Choose an available worktree of this project");
     }
-    if (method === "sessions.watch" && params.known && typeof params.known === "object") {
-      for (const id of Object.keys(params.known)) {
-        if (this.hidesSession(id)) throw new Error("Session not found on this machine");
-      }
+    if (typeof sessionId === "string" && this.hidesSession(sessionId)) {
+      throw new Error(method === "sessions.syncChunk"
+        ? "Session transfer expired; reload the session"
+        : "Session not found on this machine");
     }
+    if (method !== "sessions.watch") return params;
+    const { known } = checkWatch(params);
+    return {
+      ...params,
+      known: Object.fromEntries(Object.entries(known).flatMap(([id, revision]) => {
+        if (!this.hidesSession(id)) return [[id, revision]];
+        // -1 is "not there". Any other number has to come back as changed, at once.
+        return revision === -1 ? [] : [[id, -2]];
+      })),
+    };
   }
 
   private hidesSession(id: string): boolean {
     if (id.startsWith("node:")) return false;
     const place = this.store.sessionPlace(id);
     return !!place && place.some((cwd) => this.hides(cwd));
+  }
+
+  /** Git names other checkouts in its errors. */
+  trimError(message: string): string {
+    const text = spelling(message);
+    return isClientPath(message) || this.folders.some((folder) => text.includes(folder))
+      ? "This didn't work. The computer can show why"
+      : message;
   }
 
   /** Takes out of an answer what the phone may not see. */
@@ -203,6 +255,13 @@ export class PhoneAccess {
       case "sessions.list":
         return (result as { id: string; cwd?: string }[])
           .filter((session) => session.id.startsWith("node:") || !session.cwd || !this.hides(session.cwd));
+      case "sessions.watch": {
+        const news = result as SessionWatchResult;
+        return {
+          ...news,
+          changed: news.changed.map((entry) => this.hidesSession(entry.id) ? { ...entry, revision: -1 } : entry),
+        };
+      }
       case "git.worktrees": {
         const list = result as { worktrees: { path: string }[] };
         return { ...list, worktrees: list.worktrees.filter((tree) => !this.hides(tree.path)) };

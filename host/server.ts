@@ -799,6 +799,7 @@ export function createHostRpc(
     const refused = { status: 401, body: JSON.stringify({ error: "Device credential is invalid or revoked" }) };
     const device = caller.device();
     if (!device) return refused;
+    let access: PhoneAccess | undefined;
     try {
       if (input.version !== HOST_PROTOCOL_VERSION)
         throw new Error("Incompatible protocol version");
@@ -809,14 +810,16 @@ export function createHostRpc(
         throw new Error(
           "Host identity changed; reconnect this machine explicitly",
         );
-      const params =
+      let params =
         input.params &&
         typeof input.params === "object" &&
         !Array.isArray(input.params)
           ? (input.params as Record<string, unknown>)
           : {};
-      const access = device.rights && new PhoneAccess(engine.store, device.rights);
-      access?.check(input.method, params);
+      if (device.rights) {
+        access = new PhoneAccess(engine.store, device.rights);
+        params = access.check(input.method, params);
+      }
       let result = await dispatch(input.method, params, device, caller, signal);
       if (access) {
         // A phone can be removed while its request runs, for 25 seconds in a watch.
@@ -825,9 +828,10 @@ export function createHostRpc(
       }
       return { status: 200, body: JSON.stringify({ result }) };
     } catch (error) {
+      const message = error instanceof Error ? error.message : "Host request failed";
       return {
         status: error instanceof NotAllowed ? 403 : 400,
-        body: JSON.stringify({ error: error instanceof Error ? error.message : "Host request failed" }),
+        body: JSON.stringify({ error: access ? access.trimError(message) : message }),
       };
     }
   };

@@ -170,16 +170,17 @@ export class RelayLink {
 
   private lost(error: string, wait?: number): void {
     const socket = this.socket;
-    this.drop();
-    socket?.terminate();
     this.error = error;
     if (this.openedAt && Date.now() - this.openedAt >= STEADY_MS) this.wait = FIRST_RETRY_MS;
     this.openedAt = 0;
     const delay = wait ?? this.wait * (0.75 + Math.random() / 2);
     this.wait = Math.min(LAST_RETRY_MS, this.wait * 2);
     clearTimeout(this.retry);
+    // First of all: whatever goes wrong below, it will try again.
     this.retry = setTimeout(() => this.connect(), delay);
     this.retry.unref();
+    this.drop();
+    socket?.terminate();
   }
 
   private tick(): void {

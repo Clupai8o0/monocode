@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { PHONE_NEEDS } from "./access";
 import { HostEngine } from "./engine";
 import { createHostRpc } from "./server";
@@ -132,11 +132,10 @@ it("never shows a hidden folder, however it is reached", async () => {
     }
   }
   for (const sessionId of chats) {
-    for (const method of ["sessions.get", "sessions.sync", "sessions.syncChunk", "events.read", "attachments.read", "commands.dispatch", "sessions.update"]) {
+    for (const method of ["sessions.get", "sessions.sync", "events.read", "attachments.read", "commands.dispatch", "sessions.update"]) {
       expect(await call(method, { sessionId, type: "send", commandId: "x", text: "hi" }), method)
         .toMatchObject({ status: 400, error: "Session not found on this machine" });
     }
-    expect((await call("sessions.watch", { known: { [sessionId]: 0 }, timeoutMs: 0 })).status).toBe(400);
   }
   // A list with one id turns into that id when a method makes it text.
   expect(await call("sessions.get", { sessionId: [chats[0]] })).toMatchObject({ status: 400, error: "Invalid request" });
@@ -181,6 +180,82 @@ it("keeps the files of a project that has a hidden folder in it", async () => {
     expect((await call("git.diff", { projectId: project.id })).status).toBe(403);
     expect((await call("sessions.list", { projectId: project.id })).status).toBe(200);
   }
+});
+
+it("finds a hidden folder in every checkout of a repository", async () => {
+  const { store, engine, repo, phone, directory, folder } = setup();
+  const all = repo("all");
+  folder("all", "private", "deep");
+  folder("all", "part");
+  writeFileSync(join(all.path, "private", "secret.txt"), "secret");
+  writeFileSync(join(all.path, "part", "note.txt"), "note");
+  all.git("add", ".");
+  all.git("commit", "-qm", "second");
+  const copy = join(directory, "copy");
+  all.git("worktree", "add", "-q", copy);
+  const main = await engine.openProject(all.path);
+  const other = await engine.openProject(copy);
+  const inside = await engine.openProject(join(copy, "private"));
+  const part = await engine.openProject(join(copy, "part"));
+  const { call } = phone();
+  const read = (projectId: string, cwd?: string) => call("files.read", { projectId, cwd, path: "private/secret.txt" });
+  for (const answer of [await read(main.id, copy), await read(other.id, all.path)]) expect(answer.status).toBe(200);
+
+  for (const hidden of [join(all.path, "private"), join(copy, "private")]) {
+    store.setHiddenFolders([hidden]);
+    for (const [projectId, cwd] of [[main.id], [other.id], [main.id, copy], [other.id, all.path], [part.id]] as const) {
+      expect((await read(projectId, cwd)).status, `${hidden} from ${cwd ?? projectId}`).toBe(403);
+      expect((await call("files.write", { projectId, cwd, path: "private/secret.txt", expected: "secret", content: "x" })).status).toBe(403);
+    }
+    const ids = (await call("projects.list")).result.map((project: { id: string }) => project.id);
+    expect(ids.sort()).toEqual([main.id, other.id, part.id].sort());
+    expect((await read(inside.id)).error).toBe("Project is not registered on this machine");
+  }
+  // One hidden checkout says nothing about the others.
+  store.setHiddenFolders([copy]);
+  expect((await read(main.id)).status).toBe(200);
+  expect((await read(main.id, copy)).error).toBe("Choose an available worktree of this project");
+});
+
+it("answers a watch for a hidden chat like one that isn't there", async () => {
+  const { store, engine, folder, phone, chat, directory } = setup();
+  const shown = await chat((await engine.openProject(folder("a"))).id);
+  const hidden = await chat((await engine.openProject(folder("b"))).id);
+  const { call } = phone();
+  const watch = (known: Record<string, number>, more = {}) => call("sessions.watch", { known, timeoutMs: 0, ...more });
+  const revisions = Object.fromEntries((await watch({ [shown]: -9, [hidden]: -9 })).result.changed
+    .map((entry: { id: string; revision: number }) => [entry.id, entry.revision]));
+  const { bootId, listRevision } = (await watch({})).result;
+  store.setHiddenFolders([join(directory, "b")]);
+  for (const revision of [revisions[hidden], 0, 7]) {
+    const { result } = await watch({ ...revisions, [hidden]: revision, gone: revision });
+    expect(result.changed).toEqual([{ id: hidden, revision: -1 }, { id: "gone", revision: -1 }]);
+  }
+  const quiet = await watch({ [shown]: revisions[shown], [hidden]: -1, gone: -1 }, { bootId, listRevision });
+  expect(quiet.result).toMatchObject({ changed: [], timedOut: true });
+  for (const sessionId of [hidden, "gone"]) {
+    expect((await call("sessions.syncChunk", { sessionId, transfer: "x", offset: 0 })).error)
+      .toBe("Session transfer expired; reload the session");
+  }
+  const many = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`id${i}`, 0]));
+  const place = vi.spyOn(store, "sessionPlace");
+  for (const known of [many, { ["long".repeat(40)]: 0 }, { a: "x" }, [], null, "text"]) {
+    expect((await call("sessions.watch", { known })).error).toBe("Invalid known session revisions");
+  }
+  expect(place).not.toHaveBeenCalled();
+});
+
+it("doesn't let git name a hidden checkout", async () => {
+  const { store, engine, repo, phone, directory, folder } = setup();
+  const open = repo("open");
+  folder("private");
+  open.git("worktree", "add", "-q", "-b", "taken", join(directory, "private", "copy"));
+  const project = await engine.openProject(open.path);
+  const { call } = phone();
+  const change = () => call("git.switch", { projectId: project.id, branch: "taken" });
+  expect((await change()).error).toContain(join(directory, "private"));
+  store.setHiddenFolders([join(directory, "private")]);
+  expect(await change()).toMatchObject({ status: 400, error: "This didn't work. The computer can show why" });
 });
 
 it("lets a code add one phone, and that phone again while the code lasts", () => {
