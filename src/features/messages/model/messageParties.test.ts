@@ -24,15 +24,18 @@ describe("nameParties", () => {
   });
 
   it("does not guess between two chats with one title, but counts a repeated id once", () => {
-    const twin = to({ name: "Fix login" }, [open, { ...open, id: "c", cwd: "/clients/x" }]);
+    const twin = to({ name: "Fix login" }, [{ ...open, id: "d" }, { ...open, id: "c", cwd: "/clients/x" }]);
     expect(twin.sessionId).toBeUndefined();
     expect(twin.maybe).toEqual(["/work/tempo", "/clients/x"]);
-    expect(to({ name: "Fix login" }, [open, open]).sessionId).toBe("a");
+    const other = { ...open, id: "d" };
+    expect(to({ name: "Fix login" }, [other, other]).sessionId).toBe("d");
   });
 
   it("matches a direct message to Claude chats only", () => {
     const other: KnownSession = { ...open, id: "x", title: "codex · Fix login", harness: "codex" };
-    expect(to({ name: "Fix login" }, [other, open]).sessionId).toBe("a");
+    expect(to({ name: "Fix login" }, [other, { ...open, id: "d" }]).sessionId).toBe("d");
+    // "a" sent it, so an outside session with the same title got it.
+    expect(to({ name: "Fix login" }, [open]).sessionId).toBeUndefined();
     expect(to({ name: "Fix login" }, [other]).sessionId).toBeUndefined();
   });
 

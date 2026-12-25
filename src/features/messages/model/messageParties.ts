@@ -74,12 +74,13 @@ export function nameParties(entries: readonly MessageEntry[], sessions: readonly
   }
   const titles = byTitle(byId.values());
 
-  const resolve = (party: MessageParty, kind: MessageEntry["kind"]): NamedParty => {
+  const resolve = (party: MessageParty, kind: MessageEntry["kind"], senderId?: string): NamedParty => {
     // An address like uds:/tmp/cc-socks/123.sock means nothing to a reader.
     const address = !!party.name && /^[a-z]+:\//.test(party.name);
     const stored = party.name && !address ? fromTitle(party.name) : undefined;
     // Several chats fitted when it was sent: one of them missing now doesn't settle which it was.
-    const found = !party.sessionId && !party.maybe && stored ? named(titles, stored.name, kind) : [];
+    const found = !party.sessionId && !party.maybe && stored 
+      ? named(titles, stored.name, kind).filter(({ id }) => id !== senderId) : [];
     const known = party.sessionId ? byId.get(party.sessionId) : found.length === 1 ? found[0] : undefined;
     return {
       sessionId: party.sessionId ?? known?.id,
@@ -93,6 +94,6 @@ export function nameParties(entries: readonly MessageEntry[], sessions: readonly
   return entries.map((entry) => ({
     ...entry,
     from: entry.kind === "all" ? entry.from : resolve(entry.from, entry.kind),
-    to: resolve(entry.to, entry.kind),
+    to: resolve(entry.to, entry.kind, entry.from.sessionId),
   }));
 }
