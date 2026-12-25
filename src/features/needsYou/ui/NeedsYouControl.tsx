@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
@@ -6,6 +6,7 @@ import {
 } from "../../sessions/model/session";
 import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 import type { NeedsItem } from "../model/needsYou";
+import { watchControlsLeave } from "./MovableControls";
 import { NeedsYouButton } from "./NeedsYouButton";
 import { NeedsYouList, type NeedsListRow } from "./NeedsYouList";
 
@@ -63,6 +64,12 @@ export const NeedsYouControl = memo(function NeedsYouControl({
 }: Props) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const open = anchor !== null;
+  // The list hangs off the bell, so it closes when the bell changes place.
+  useEffect(
+    () =>
+      anchor ? watchControlsLeave(anchor, () => setAnchor(null)) : undefined,
+    [anchor],
+  );
   const rows = useMemo(() => {
     if (!open) return [];
     const out: NeedsListRow[] = [];
