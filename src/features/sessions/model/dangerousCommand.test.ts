@@ -508,6 +508,52 @@ describe("commands a full-access Mono still asks about", () => {
     expect(performance.now() - start).toBeLessThan(300);
   });
 
+  it.each([
+    "mkdir /tmp/x || cd /tmp/x && rm -rf src",
+    "true | cd /tmp/x && rm -rf src",
+    "cd /tmp/x && builtin cd /Users/x/work/proj && rm -rf src",
+    "cd /tmp/x && command cd /Users/x/work/proj && rm -rf src",
+    "cd /tmp/x && eval 'cd /Users/x/work/proj' && rm -rf src",
+    "cd /tmp/x && pushd /Users/x/work/proj && rm -rf src",
+    "cd /tmp/x && popd && rm -rf src",
+    "cd /tmp/x && source ./env.sh && rm -rf src",
+    "cd /tmp/x && . ./env.sh && rm -rf src",
+    'X=/tmp/a; ls | while IFS= read -r X; do rm -rf "$X"; done',
+    "X=/tmp/a; select X in *; do rm -rf $X; done",
+    "X=/tmp/a; for X in src lib; do rm -rf $X; done",
+    "X=/tmp/a; declare X=/Users/x/work; rm -rf $X",
+    "X=/tmp/a; local X=$HOME; rm -rf $X",
+    "X=/tmp/a; printf -v X %s /Users/x; rm -rf $X",
+    "X=/tmp/a; mapfile X; rm -rf $X",
+    "(X=/tmp/a); rm -rf $X/src",
+    "echo | X=/tmp/a; rm -rf $X/src",
+    "rm -rf /Users/x/Documents//build",
+    "rm -rf /Users/x/Documents/./build",
+    "rm -rf ~/Documents//build",
+    "rsync -a --delete --exclude -n src/ docs/",
+    "cd /tmp/x && rm -rf /Users/x/work/proj/src",
+  ])("asks after the second review: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).not.toBeNull();
+  });
+
+  it.each([
+    "rm -rf ~/app/node_modules",
+    "rm -rf ~/code/dist",
+    "rsync -avn --delete --exclude node_modules src/ /Volumes/backup/src/",
+    "rsync --dry-run -a --delete src/ host:/srv/",
+    "rm -rf /Users/x/work/proj/dist",
+    "(X=/tmp/a; rm -rf $X)",
+  ])("runs after the second review: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
+  });
+
+  it("stays fast with many temp variables", () => {
+    const line = Array.from({ length: 20_000 }, (_, i) => `A${i}=/tmp/a; `).join("");
+    const start = performance.now();
+    dangerReason(line);
+    expect(performance.now() - start).toBeLessThan(300);
+  });
+
   it("never throws on odd input", () => {
     for (const input of [
       "echo 'open",

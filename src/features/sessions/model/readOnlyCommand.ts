@@ -6,7 +6,7 @@
  */
 
 const READERS = new Set([
-  "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "grep", "egrep",
+  "ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "egrep",
   "fgrep", "rg", "fd", "tree", "stat", "file", "du", "df", "which", "type",
   "whoami", "date", "uname", "printenv", "sort", "uniq", "cut", "tr", "jq",
   "diff", "cmp", "basename", "dirname", "realpath", "readlink", "test", "[",
@@ -39,28 +39,22 @@ function stages(command: string): string[][] | null {
       else word += ch;
       continue;
     }
-    if (ch === "`" || (ch === "$" && command[i + 1] === "(")) return null;
+    // Outside single quotes the shell rewrites these before the command
+    // sees them (a variable can hold an option, a backslash can join two
+    // lines), so what is written here is not what would run.
+    if (ch === "`" || ch === "$" || ch === "\\") return null;
     if (quote === '"') {
       if (ch === '"') quote = null;
-      else if (ch === "\\" && i + 1 < command.length) word += command[++i];
       else word += ch;
       continue;
     }
     if (ch === "'" || ch === '"') {
-      // `$'...'` has its own escapes; not worth reading here.
-      if (ch === "'" && command[i - 1] === "$") return null;
       quote = ch;
       started = true;
       continue;
     }
     // A comment runs to the end of the line whatever quotes it holds.
     if (ch === "#" && !started) return null;
-    if (ch === "\\") {
-      if (i + 1 >= command.length) return null;
-      word += command[++i];
-      started = true;
-      continue;
-    }
     if (ch === "\n" || ch === ";" || ch === "|" || ch === "&") {
       if (ch === "&" && command[i - 1] === ">") return null;
       end();
@@ -104,16 +98,13 @@ function readOnlyGit(words: string[]): boolean {
   const sub = words[i];
   const rest = words.slice(i + 1);
   if (sub === undefined) return false;
-  if (rest.some((arg) => arg === "--output" || arg.startsWith("--output=") || arg === "-o")) {
+  // Options that write a file or run a program. Git takes any unique start
+  // of a long option, so these match by their first letters.
+  if (rest.some((arg) => arg === "-o" || /^--(ou|op|ex|textc)/.test(arg))) {
     return false;
   }
   // `git grep -O` opens matches in a program of the caller's choosing.
-  if (sub === "grep" && rest.some((arg) => /^-[^-]*O/.test(arg) || arg.startsWith("--open-files-in-pager"))) {
-    return false;
-  }
-  if (rest.some((arg) => arg.startsWith("--ext-diff") || arg.startsWith("--textconv"))) {
-    return false;
-  }
+  if (sub === "grep" && rest.some((arg) => /^-[^-]*O/.test(arg))) return false;
   if (GIT_READERS.has(sub)) return true;
   if (sub === "branch") {
     return rest.every((arg) => /^(-a|-r|-v|-vv|--all|--remotes|--list|--show-current|--verbose)$/.test(arg));
@@ -146,17 +137,17 @@ function readOnlyStage(words: string[]): boolean {
       .every((arg) => !arg.startsWith("-") || /^-([bdfghinrRuVMzs]+|k[\w.,]+|t.)$/.test(arg));
   }
   if (name === "fd") {
-    return !words.some((arg) => /^-[^-]*[xX]/.test(arg) || arg.startsWith("--exec"));
+    return !words.some((arg) => /^-[^-]*[xX]/.test(arg) || arg.startsWith("--ex"));
   }
   if (name === "rg") {
     return !words.some((arg) => arg.startsWith("--pre") || arg.startsWith("--hostname-bin"));
   }
-  if (name === "date") return words.slice(1).every((arg) => arg.startsWith("+") || arg.startsWith("-"));
+  if (name === "date") return words.slice(1).every((arg) => arg.startsWith("+") || arg === "-u");
   if (name === "hostname") return words.length === 1;
   if (name === "tree") {
-    return !words.some((arg) => /^-[^-]*o/.test(arg) || arg.startsWith("--output"));
+    return !words.some((arg) => /^-[^-]*o/.test(arg) || arg.startsWith("--o"));
   }
-  if (name === "file") return !words.some((arg) => /^-[^-]*C/.test(arg) || arg === "--compile");
+  if (name === "file") return !words.some((arg) => /^-[^-]*C/.test(arg) || arg.startsWith("--c"));
   // `uniq in out` writes its second file, and `-` can stand for the first.
   if (name === "uniq") {
     const rest = words.slice(1);

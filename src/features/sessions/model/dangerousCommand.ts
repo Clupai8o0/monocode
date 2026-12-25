@@ -35,6 +35,13 @@ function normalize(path: string): string {
   return `/${out.join("/")}${path.endsWith("/") && out.length ? "/" : ""}`;
 }
 
+/** A path without `//` and `/./`, so folder rules see its real parts. URLs
+ * are left as they are. */
+function tidy(word: string): string {
+  if (word.includes("://")) return word;
+  return word.replace(/\/{2,}/g, "/").replace(/\/(\.\/)+/g, "/");
+}
+
 function relative(path: string, cwd: string): string {
   if (!cwd || !path.startsWith("/")) return path;
   const full = normalize(path);
@@ -74,6 +81,8 @@ type Command = {
   breaks: boolean;
   /** Runs only if the command before it worked (`&&`). */
   and: boolean;
+  /** Which `( ... )` it is in; 0 for none. */
+  group: number;
 };
 
 /** What a command reads: documents, text `echo`ed into its pipe, and whether
@@ -112,8 +121,15 @@ function scan(line: string, depth: number, state: State, input: Input): string |
   if (depth > MAX_DEPTH) return null;
   const { commands, nested } = parse(line);
   let upstream: Input = NO_INPUT;
+  // What a `( ... )` sets is gone after it.
+  const outer = state.temps;
+  let group = 0;
   for (let n = 0; n < commands.length; n++) {
     const command = commands[n];
+    if (command.group !== group) {
+      group = command.group;
+      state.temps = group ? new Set(outer) : outer;
+    }
     if (!command.piped) upstream = NO_INPUT;
     // A `cd` to a temp folder may fail: only what `&&` joins to it is there.
     if (command.breaks || (state.where === "temp" && !command.and)) state.where = undefined;
@@ -126,8 +142,9 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       judgeEmptied(command, state) ??
       judge(command.words, { depth, state, input: reads, procs: command.procs, xargs: false });
     if (reason) return reason;
-    trackTemps(command.words, state.temps);
-    if (!command.piped && !commands[n + 1]?.piped) trackCd(command.words, state);
+    const piped = command.piped || !!commands[n + 1]?.piped;
+    trackTemps(command.words, state.temps, !piped);
+    if (!piped) trackCd(command.words, state, !command.breaks);
     const texts = command.words.map((word) => word.text);
     const start = command.words.findIndex((word) => !assignment(word) && !WRAPPERS.has(base(word.text)));
     const name = base(texts[start] ?? "");
@@ -147,6 +164,7 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       remote,
     };
   }
+  state.temps = outer;
   for (const inner of nested) {
     const reason = scan(inner, depth + 1, copy(state), NO_INPUT);
     if (reason) return reason;
@@ -185,17 +203,22 @@ function judgeEmptied(command: Command, state: State): string | null {
 
 const HOME = /^(~|\$HOME|\$\{HOME\}|\/(Users|home)\/[^/]+)?\/?$/;
 
-/** Notes a `cd` into a temp folder, or to home or `/`. */
-function trackCd(words: Token[], state: State) {
-  const at = words.findIndex((word) => !KEYWORDS.has(word.text));
-  const name = words[at]?.text;
+/** Notes a `cd` into a temp folder, or to home or `/`. `certain` says the
+ * command is not one that may be skipped or run off to the side. */
+function trackCd(words: Token[], state: State, certain: boolean) {
+  const at = words.findIndex(
+    (word) => !KEYWORDS.has(word.text) && !/^(builtin|command|time|-.*)$/.test(word.text) && !assignment(word),
+  );
+  const name = words[at]?.text ?? "";
   if (name === "pushd" || name === "popd") state.where = undefined;
+  // These may move elsewhere in ways not read here.
+  if (/^(eval|source|\.)$/.test(name) && state.where === "temp") state.where = undefined;
   if (name !== "cd") return;
-  const to = words[at + 1]?.text ?? "";
+  const to = tidy(words[at + 1]?.text ?? "");
   const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(to);
   const inside = !to.split("/").includes("..");
   if (HOME.test(to)) state.where = "home";
-  else if (at === 0 && inside && (TEMP_ROOT.test(to) || (variable && state.temps.has(variable[1] ?? variable[2])))) {
+  else if (certain && at === 0 && inside &&(TEMP_ROOT.test(to) || (variable && state.temps.has(variable[1] ?? variable[2])))) {
     state.where = "temp";
   } else if (!(state.where === "temp" && inside && !/^[/~$-]/.test(to))) {
     state.where = undefined;
@@ -220,7 +243,10 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     truncates: [],
     breaks: false,
     and: false,
+    group: 0,
   });
+  const groups: number[] = [];
+  let opened = 0;
   let current = fresh(false);
   let heredocs: Heredoc[] = [];
   let redirect = "";
@@ -261,6 +287,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       current.writes.length > 0 ||
       heredocs.some((doc) => doc.command === current);
     if (used) {
+      current.group = groups[groups.length - 1] ?? 0;
       commands.push(current);
       current = fresh(piped ?? false);
     } else if (piped !== undefined) {
@@ -364,7 +391,12 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       }
     } else if (ch === "(" || ch === ")") {
       endCommand();
-      if (ch === ")") current.breaks = true;
+      if (ch === "(") {
+        groups.push(++opened);
+      } else {
+        groups.pop();
+        current.breaks = true;
+      }
     } else if (ch === "{" || ch === "}") {
       // `{}` and `${x}` are words; a lone brace opens or closes a group.
       const lone =
@@ -517,20 +549,20 @@ function assignment(word: Token): RegExpExecArray | null {
 }
 
 /** Remembers which variables hold a folder `mktemp` just made. */
-function trackTemps(all: Token[], temps: Set<string>) {
+function trackTemps(all: Token[], temps: Set<string>, stays: boolean) {
   const from = all.findIndex((word) => !KEYWORDS.has(word.text) && word.text !== "builtin" && word.text !== "command");
   const words = from < 0 ? [] : all.slice(from);
-  const first = words[0]?.text ?? "";
+  // `IFS= read X` runs `read`.
+  const first = words.find((word) => !assignment(word))?.text ?? "";
   // These can set variables in ways not read here.
   if (/^(eval|source|\.|let)$/.test(first)) temps.clear();
-  const changes = /^(unset|read|for|mapfile|readarray|getopts|printf|export|local|declare|readonly|typeset)$/;
-  for (const name of temps) {
-    const changed = words.some(
-      (word) => word.text.startsWith(`${name}+=`) || (changes.test(first) && word.text.split(/[=[]/)[0] === name),
-    );
-    if (changed) temps.delete(name);
+  const changes = /^(unset|read|for|select|mapfile|readarray|getopts|printf|export|local|declare|readonly|typeset)$/;
+  for (const word of words) {
+    const appended = /^(\w+)\+=/.exec(word.text);
+    if (appended) temps.delete(appended[1]);
+    else if (changes.test(first)) temps.delete(word.text.split(/[=[]/)[0]);
   }
-  if (/^(unset|read|for)$/.test(first)) return;
+  if (/^(unset|read|for|select)$/.test(first)) return;
   const rest = /^(export|local|declare|readonly|typeset)$/.test(first ?? "") ? words.slice(1) : words;
   const found = rest.map((word) => ({ word, match: assignment(word) }));
   // `X=1 command` only sets X for that command.
@@ -541,7 +573,8 @@ function trackTemps(all: Token[], temps: Set<string>) {
     const temp =
       /^\$\(\s*mktemp\b[^;&|]*\)$/.test(value) ||
       (TEMP_ROOT.test(value) && value.replace(TEMP_ROOT, "") !== "" && !/\.\.|\$.*\$|[*?\s]/.test(value));
-    if (temp) temps.add(match[1]);
+    // Capped: each `( ... )` and `$( ... )` takes a copy.
+    if (temp && stays && temps.size < MAX_CARRIED) temps.add(match[1]);
     else temps.delete(match[1]);
   }
 }
@@ -655,10 +688,11 @@ function judge(words: Token[], ctx: Context): string | null {
       break;
     }
   }
-  const argv = words.slice(at).map((token) => relative(token.text, ctx.state.cwd));
+  const paths = words.slice(at).map((token) => tidy(token.text));
+  const argv = paths.map((path) => relative(path, ctx.state.cwd));
   if (argv.length === 0) return null;
   // A path into the project stays one, wherever a `cd` went before it.
-  if (ctx.state.where === "temp" && words.slice(at).some((token, i) => token.text !== argv[i])) {
+  if (ctx.state.where === "temp" && paths.some((path, i) => path !== argv[i])) {
     ctx = { ...ctx, state: { ...ctx.state, where: undefined } };
   }
   const name = tool(argv[0]);
@@ -889,8 +923,8 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
   if (parts.some((part) => part.startsWith(".") && /[*?]/.test(part))) return false;
   const name = base(clean);
   const comesBack = REBUILDABLE.has(name) || LOCKFILES.has(name) || /(^|\/)\.git\/index\.lock$/.test(clean);
-  // `/Users/<name>/` and then at least three parts.
-  if (fromHome && parts.length < 6) return false;
+  // `/Users/<name>/` and then at least two parts.
+  if (fromHome && parts.length < 5) return false;
   if (comesBack && deepEnough(clean)) return !inPersonalFolder(parts, parts.length - 1);
   return !/[~$]/.test(name) && insideBuild(parts);
 }
@@ -1080,6 +1114,8 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
     case "rsync": {
       if (!rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg))) return null;
       // An option not listed may take a value or write files of its own.
+      // A dry run said up front cannot be taken for another option's value.
+      if (rest[0] === "--dry-run" || (RSYNC_PLAIN.test(rest[0]) && /^-[a-zA-Z]*n/.test(rest[0]))) return null;
       if (!rest.every((arg) => !arg.startsWith("-") || RSYNC_PLAIN.test(arg))) return DELETES;
       if (short.has("n") || long.has("dry-run")) return null;
       const paths = rest.filter((arg) => !arg.startsWith("-"));
