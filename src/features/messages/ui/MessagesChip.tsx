@@ -48,7 +48,7 @@ function EnabledChip({ variant = "footer", project, sendToAll, sessions }: Messa
   // check: a receiver known only by name may turn out to be in a client project.
   const log = useMemo(() => nameParties(stored, sessions?.() ?? []), [stored, open]);
   // Every folder the feed could show, checked at its real location (Send to all checks its own).
-  const paths = useMemo(() => [project, ...log.flatMap(({ from, to }) => [from.cwd, to.cwd])]
+  const paths = useMemo(() => [project, ...log.flatMap(({ from, to }) => [from, to].flatMap(({ cwd, maybe = [] }) => [cwd, ...maybe]))]
     .filter((path): path is string => !!path), [log, project]);
   // A custom client folder could be anywhere. Wait for policy before showing names or counts.
   const isClient = useClientCheck(paths);

@@ -275,3 +275,32 @@ describe("the sender's project", () => {
     expect(log.visibleMessages(log.messageLog(), "/Users/x/Documents/projects/mine", isClient)).toHaveLength(0);
   });
 });
+
+describe("a receiver known by name", () => {
+  const isClient = (path: string) => path.startsWith("/clients/");
+  const send = (toName: string, at: number) =>
+    recordPeerSend({ from: { sessionId: "p", cwd: "/work" }, toName, body: "same", ok: true, at });
+
+  beforeEach(async () => {
+    const chats: Record<string, string> = { A: "/work", B: "/clients/b" };
+    (await import("./messageLog")).setMessageReceiverResolver((name) =>
+      chats[name] ? { sessionId: name, cwd: chats[name] } : undefined);
+  });
+  afterEach(async () => (await import("./messageLog")).setMessageReceiverResolver(() => undefined));
+
+  it("is noted when sent, so a client chat stays hidden after it is renamed or closed", async () => {
+    send("B", 100);
+    expect(messageLog()[0].to).toEqual({ name: "B", sessionId: "B", cwd: "/clients/b" });
+    expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
+    expect(send("Elsewhere", 200).to).toEqual({ name: "Elsewhere" });
+  });
+
+  it("pairs a receipt with the send to that chat, not a newer one with the same text", () => {
+    const first = send("B", 100);
+    const second = send("A", 200);
+    recordPeerReceive({ to: { sessionId: "B", cwd: "/clients/b" }, fromName: "P", fromSessionId: "p", body: "same", at: 300 });
+    expect(messageLog()).toHaveLength(2);
+    expect(messageLog().find(({ id }) => id === first.id)?.status).toBe("delivered");
+    expect(messageLog().find(({ id }) => id === second.id)?.status).toBe("sent");
+  });
+});

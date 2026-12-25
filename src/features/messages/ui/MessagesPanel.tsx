@@ -1,6 +1,6 @@
 import { useClientCheck } from "../hooks/useClientCheck";
 import { useMemo, useState, type ReactNode } from "react";
-import type { HarnessId } from "../../sessions/model/session";
+import { HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import { useTabGroupLogos } from "../../projects/hooks/useTabGroupLogos";
 import { ProjectIcon } from "../../projects/ui/CurrentProjectIcon";
@@ -32,8 +32,9 @@ function Party({ project, harness, name }: {
   project?: { label: string; icon: ReactNode }; harness?: HarnessId; name: string;
 })
 {
+  const title = (project ? `${project.label} / ${name}` : name) + (harness ? ` (${HARNESS_TITLE[harness]})` : "");
   return (
-    <span className="flex min-w-0 items-center" title={project ? `${project.label} / ${name}` : name}>
+    <span className="flex min-w-0 items-center" title={title}>
       {project ? (
         <>
           {/* Chat titles are usually long: they give way first, so the project stays readable up to its cap. */}
@@ -43,7 +44,9 @@ function Party({ project, harness, name }: {
         </>
       ) : null}
       {harness ? (
-        <span data-message-harness={harness} className="mr-1 shrink-0"><HarnessIcon harness={harness} className="size-3" /></span>
+        <span data-message-harness={harness} role="img" aria-label={HARNESS_TITLE[harness]} className="mr-1 shrink-0">
+          <HarnessIcon harness={harness} className="size-3" />
+        </span>
       ) : null}
       <span className="truncate">{name}</span>
     </span>

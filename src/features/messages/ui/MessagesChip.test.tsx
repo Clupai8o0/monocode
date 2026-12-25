@@ -30,6 +30,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 const known = [
   { id: "w", title: "claude · New title", cwd: "/home", harness: "claude" as const },
   { id: "c", title: "claude · Client chat", cwd: "/clients/one", harness: "claude" as const },
+  { id: "t1", title: "claude · Twin", cwd: "/clients/one", harness: "claude" as const },
+  { id: "t2", title: "claude · Twin", cwd: "/work/yap", harness: "claude" as const },
   { id: "p", title: "codex · Peer", cwd: "/work/yap", harness: "codex" as const },
 ];
 const settle = () => act(async () => {});
@@ -188,11 +190,14 @@ describe("Messages", () => {
     const icons = (row: Element) =>
       Array.from(row.querySelectorAll<HTMLElement>("[data-message-harness]"), (el) => el.dataset.messageHarness);
     expect(icons(rows()[1])).toEqual(["claude", "codex"]);
+    expect(rows()[1].querySelector('[role="img"][aria-label="Codex"]')).not.toBeNull();
     expect(rows()[3].querySelectorAll("[data-message-project]")).toHaveLength(0);
   });
 
   it("hides a message sent by name to a chat in a client project", async () => {
     recordMessage({ ...app, to: { name: "Client chat" }, text: "private" });
+    // One of two chats with this title is a client's, so it could be that one.
+    recordMessage({ ...app, to: { name: "Twin" }, text: "private too" });
     recordMessage(app);
     render();
     click(chip());

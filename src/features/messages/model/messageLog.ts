@@ -2,7 +2,13 @@ import { sameProjectPath } from "../../projects/model/recents";
 
 export type MessageKind = "peer" | "app" | "handback" | "all";
 export type MessageStatus = "delivered" | "sent" | "failed";
-export type MessageParty = { sessionId?: string; name?: string; cwd?: string };
+export type MessageParty = {
+  sessionId?: string;
+  name?: string;
+  cwd?: string;
+  /** Projects of every chat this name could mean, when it fits several. Worked out for the feed, never stored. */
+  maybe?: string[];
+};
 export type MessageEntry = {
   id: string;
   kind: MessageKind;
@@ -198,6 +204,27 @@ export function messageProject(sessionId: string, fallback: string): string
   }
 }
 
+type Receiver = { sessionId: string; cwd: string };
+let receiverOf: (name: string) => Receiver | undefined = () => undefined;
+
+/** How the log finds the running chat a message was sent to by name. */
+export function setMessageReceiverResolver(resolve: (name: string) => Receiver | undefined): void
+{
+  receiverOf = resolve;
+}
+
+function receiver(name: string, sessionId: string | undefined): MessageParty
+{
+  if (sessionId) {
+    return { name, sessionId, cwd: messageProject(sessionId, "") || undefined };
+  }
+  try {
+    return { name, ...receiverOf(name) };
+  } catch {
+    return { name };
+  }
+}
+
 export function messageLog(): readonly MessageEntry[]
 {
   if (!entries) {
@@ -291,7 +318,7 @@ function peerKey(body: string): string
 
 function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): MessageEntry | undefined
 {
-  const { kind, key, paired, status, at, from } = incoming;
+  const { kind, key, paired, status, at, from, to } = incoming;
   if (kind !== "peer" || key === undefined || status === "failed" || !!paired?.send === !!paired?.receive) {
     return;
   }
@@ -299,9 +326,9 @@ function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): Messag
     if (row.kind !== "peer" || row.key !== key || row.status === "failed" || Math.abs(row.at - at) > PAIR_WINDOW) {
       return false;
     }
-    // Two known, different senders are never the same message.
-    const sameSender = !row.from.sessionId || !from.sessionId || row.from.sessionId === from.sessionId;
-    return sameSender && (paired?.receive
+    // Two known, different senders or receivers are never the same message.
+    const same = (a: MessageParty, b: MessageParty) => !a.sessionId || !b.sessionId || a.sessionId === b.sessionId;
+    return same(row.from, from) && same(row.to, to) && (paired?.receive
       ? row.paired?.send && !row.paired.receive
       : row.paired?.receive && !row.paired.send);
   });
@@ -345,10 +372,8 @@ export function recordPeerSend(input: {
   const { from, toName, toSessionId, body, ok, error, at = Date.now() } = input;
   return save({
     id: crypto.randomUUID(), kind: "peer", at, updatedAt: at, key: peerKey(body), text: body,
-    // An address only leads to a chat while that chat runs, so note which one it was.
-    from, to: toSessionId
-      ? { name: toName, sessionId: toSessionId, cwd: messageProject(toSessionId, "") || undefined }
-      : { name: toName },
+    // A name or address only leads to a chat while it runs under that name, so note which one it was.
+    from, to: receiver(toName, toSessionId),
     paired: { send: true }, status: ok ? "sent" : "failed", error,
   });
 }
@@ -359,7 +384,7 @@ export function visibleMessages<Entry extends MessageEntry>(
 {
   const client = viewer !== undefined && isClient(viewer);
   return entries.filter(({ from, to }) => {
-    const paths = [from.cwd, to.cwd].filter((path): path is string => !!path);
+    const paths = [from, to].flatMap(({ cwd, maybe = [] }) => [cwd, ...maybe]).filter((path): path is string => !!path);
     return client
       ? paths.length > 0 && paths.every((path) => sameProjectPath(path, viewer))
       : !paths.some(isClient);

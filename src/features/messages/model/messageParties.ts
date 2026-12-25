@@ -16,37 +16,74 @@ function fromTitle(name: string): { name: string; harness?: HarnessId }
   return match ? { name: sessionDisplayTitle(name, match[0]), harness: match[0] } : { name };
 }
 
+type Titles = ReadonlyMap<string, readonly KnownSession[]>;
+
+/** Chats by title. `sessions` may repeat an id: the first one wins. */
+function byTitle(sessions: Iterable<KnownSession>): Titles
+{
+  const ids = new Set<string>();
+  const titles = new Map<string, KnownSession[]>();
+  for (const session of sessions) {
+    if (ids.has(session.id)) {
+      continue;
+    }
+    ids.add(session.id);
+    const title = sessionDisplayTitle(session.title, session.harness);
+    const same = titles.get(title);
+    if (same) {
+      same.push(session);
+    } else {
+      titles.set(title, [session]);
+    }
+  }
+  return titles;
+}
+
+function named(titles: Titles, name: string, kind: MessageEntry["kind"]): readonly KnownSession[]
+{
+  // Only Claude sessions message each other directly.
+  const find = (title: string) =>
+    (titles.get(title) ?? []).filter(({ harness }) => kind !== "peer" || harness === "claude");
+  const exact = find(name);
+  // Agents may add the session's " [ref]" to its name.
+  return exact.length ? exact : find(name.replace(/ \[[0-9a-f]+\]$/, ""));
+}
+
+/** The one Claude chat a message sent to `name` can mean, if there is just one. */
+export function peerNamed(sessions: Iterable<KnownSession>, name: string): KnownSession | undefined
+{
+  const found = named(byTitle(sessions), fromTitle(name).name, "peer");
+  return found.length === 1 ? found[0] : undefined;
+}
+
 /**
  * Fills in each side's chat title, project and provider. A message sent by name
- * is matched to the one chat with that title; two with the same title match neither.
- * `sessions` may repeat an id: the first one wins, so pass open chats before saved ones.
+ * is matched to the one chat with that title. When several share it none is
+ * picked, but their projects are kept so the client check can see them.
+ * Pass open chats before saved ones.
  */
 export function nameParties(entries: readonly MessageEntry[], sessions: readonly KnownSession[]): NamedEntry[]
 {
   const byId = new Map<string, KnownSession>();
-  const byTitle = new Map<string, KnownSession | null>();
   for (const session of sessions) {
-    if (byId.has(session.id)) {
-      continue;
+    if (!byId.has(session.id)) {
+      byId.set(session.id, session);
     }
-    byId.set(session.id, session);
-    const title = sessionDisplayTitle(session.title, session.harness);
-    byTitle.set(title, byTitle.has(title) ? null : session);
   }
+  const titles = byTitle(byId.values());
 
   const resolve = (party: MessageParty, kind: MessageEntry["kind"]): NamedParty => {
     // An address like uds:/tmp/cc-socks/123.sock means nothing to a reader.
     const address = !!party.name && /^[a-z]+:\//.test(party.name);
     const stored = party.name && !address ? fromTitle(party.name) : undefined;
-    // Agents may add the session's " [ref]" to its name.
-    const title = stored?.name.replace(/ \[[^\]]+\]$/, "");
-    const known = party.sessionId ? byId.get(party.sessionId) : title ? byTitle.get(title) ?? undefined : undefined;
+    const found = !party.sessionId && stored ? named(titles, stored.name, kind) : [];
+    const known = party.sessionId ? byId.get(party.sessionId) : found.length === 1 ? found[0] : undefined;
     return {
       sessionId: party.sessionId ?? known?.id,
       cwd: party.cwd ?? known?.cwd,
       name: known ? sessionDisplayTitle(known.title, known.harness) : stored?.name,
-      // Only Claude sessions message each other directly.
       harness: known?.harness ?? stored?.harness ?? (kind === "peer" ? "claude" : undefined),
+      ...(found.length > 1 ? { maybe: found.map(({ cwd }) => cwd) } : {}),
     };
   };
 

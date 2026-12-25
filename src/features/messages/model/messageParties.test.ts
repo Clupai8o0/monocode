@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageEntry, MessageParty } from "./messageLog";
-import { nameParties, type KnownSession } from "./messageParties";
+import { nameParties, peerNamed, type KnownSession } from "./messageParties";
 
 const open: KnownSession = { id: "a", title: "claude · Fix login", cwd: "/work/tempo", harness: "claude" };
 const saved: KnownSession = { id: "b", title: "codex · API review", cwd: "/work/yap", harness: "codex" };
@@ -19,13 +19,29 @@ describe("nameParties", () => {
 
   it("matches a receiver known only by name, with or without its ref", () => {
     for (const name of ["API review", "API review [dda107]"]) {
-      expect(to({ name })).toEqual({ sessionId: "b", name: "API review", cwd: "/work/yap", harness: "codex" });
+      expect(to({ name }, undefined, "app")).toEqual({ sessionId: "b", name: "API review", cwd: "/work/yap", harness: "codex" });
     }
   });
 
   it("does not guess between two chats with one title, but counts a repeated id once", () => {
-    expect(to({ name: "API review" }, [saved, { ...saved, id: "c", cwd: "/work/x" }]).sessionId).toBeUndefined();
-    expect(to({ name: "API review" }, [saved, saved]).sessionId).toBe("b");
+    const twin = to({ name: "Fix login" }, [open, { ...open, id: "c", cwd: "/clients/x" }]);
+    expect(twin.sessionId).toBeUndefined();
+    expect(twin.maybe).toEqual(["/work/tempo", "/clients/x"]);
+    expect(to({ name: "Fix login" }, [open, open]).sessionId).toBe("a");
+  });
+
+  it("matches a direct message to Claude chats only", () => {
+    const other: KnownSession = { ...open, id: "x", title: "codex · Fix login", harness: "codex" };
+    expect(to({ name: "Fix login" }, [other, open]).sessionId).toBe("a");
+    expect(to({ name: "Fix login" }, [other]).sessionId).toBeUndefined();
+    expect(peerNamed([other, open], "Fix login [dda107]")?.id).toBe("a");
+    expect(peerNamed([open, { ...open, id: "c" }], "Fix login")).toBeUndefined();
+  });
+
+  it("keeps a title that ends in brackets apart from the one without", () => {
+    const urgent = { ...open, id: "u", title: "claude · Fix login [urgent]" };
+    expect(to({ name: "Fix login [urgent]" }, [open, urgent]).sessionId).toBe("u");
+    expect(to({ name: "Fix login [urgent]" }, [open]).sessionId).toBeUndefined();
   });
 
   it("keeps the stored project and reads the provider of a chat that is gone", () => {
