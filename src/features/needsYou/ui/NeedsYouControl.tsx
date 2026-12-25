@@ -53,7 +53,7 @@ function needsRowPreview(
   return block ? toolCallLabel(block, session.cwd) : undefined;
 }
 
-/** Slot 5: the sidebar header's bell and its list of what waits on the user. */
+/** Slot 5: the top strip's bell and its list of what waits on the user. */
 export const NeedsYouControl = memo(function NeedsYouControl({
   items,
   count,

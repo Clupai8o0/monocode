@@ -126,6 +126,8 @@ type Props = {
   cwd: string;
   /** Slot 5: sessions that need the user; leads the window title. */
   needsCount?: number;
+  /** Slot 5: the bell and Tidy, beside the visit arrows this bar holds. */
+  needsControls?: ReactNode;
   /**
    * The Mono filling the main area. It takes the tabs' place, and nothing
    * project-scoped belongs beside it.
@@ -649,6 +651,22 @@ export function DevModeSlot() {
   );
 }
 
+/**
+ * The bell and Tidy, just before the visit arrows. While the rail is dragged
+ * narrower they give way, so the arrows and the toggle keep their place.
+ */
+export function NeedsControlsSlot({ children }: { children?: ReactNode }) {
+  if (!children) return null;
+  return (
+    <div
+      data-needs-controls
+      className="flex h-full min-w-0 items-center gap-1 overflow-hidden px-0.5"
+    >
+      {children}
+    </div>
+  );
+}
+
 export function TabVisitNav({
   canGoBack = false,
   canGoForward = false,
@@ -770,6 +788,7 @@ function TitleBarComponent({
   activeId,
   cwd,
   needsCount = 0,
+  needsControls,
   mono,
   content,
   onToggleMonoOverview,
@@ -1213,6 +1232,7 @@ function TitleBarComponent({
           {/* History sits at the rail's far edge and follows it as the
               sidebar resizes. */}
           <div className="flex-1" />
+          <NeedsControlsSlot>{needsControls}</NeedsControlsSlot>
           <TabVisitNav
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -1228,6 +1248,7 @@ function TitleBarComponent({
             trafficLightsVisible ? (mono ? "pl-[22px]" : "pl-[70px]") : "pl-1.5"
           }`}
         >
+          <NeedsControlsSlot>{needsControls}</NeedsControlsSlot>
           <TabVisitNav
             canGoBack={canGoBack}
             canGoForward={canGoForward}

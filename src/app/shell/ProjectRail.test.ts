@@ -2,7 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { saveSidebarDensity } from "../../features/settings/model/appearance";
+import {
+  saveProjectRailWidth,
+  saveSidebarDensity,
+} from "../../features/settings/model/appearance";
+import { IS_MAC } from "../../platform/tauri/platform";
 import { saveProjectRailSort } from "../../features/settings/model/settings";
 import { Gamepad, GraduationCap } from "../../shared/ui/icons";
 import {
@@ -447,6 +451,35 @@ it("keeps imported pins and order when Settings remounts a stale rail before rel
     expect(loadProjectRailOrder()).toEqual([...imported, "/tmp/here"]);
   } finally {
     act(() => root.unmount());
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows the bell and Tidy once, in the strip or by Search when that is too narrow", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const show = async (width: number, props: { visible?: boolean; headerless?: boolean } = {}) => {
+    saveProjectRailWidth(width);
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(ProjectRail, {
+      cwd: "/repo", recents: [], onOpenProject: vi.fn(), onSelectProject: vi.fn(),
+      needsControls: createElement("i", { id: "bell" }), ...props,
+    })));
+    const bells = container.querySelectorAll("#bell");
+    const place = bells[0]?.closest("[data-needs-controls]") ? "strip"
+      : bells[0]?.parentElement?.querySelector('[aria-label^="Search"]') ? "search" : "none";
+    act(() => root.unmount());
+    return [bells.length, place];
+  };
+  try {
+    expect(await show(236)).toEqual([1, "strip"]);
+    // The traffic lights take 78px of the strip on a Mac window.
+    expect(await show(200)).toEqual([1, IS_MAC ? "search" : "strip"]);
+    // Another header holds them while the rail is hidden or has no strip.
+    expect(await show(240, { visible: false })).toEqual([0, "none"]);
+    expect(await show(240, { headerless: true })).toEqual([0, "none"]);
+  } finally {
     localStorage.clear();
     vi.unstubAllGlobals();
   }

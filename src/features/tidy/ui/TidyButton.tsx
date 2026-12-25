@@ -4,7 +4,7 @@ export function tidyButtonLabel(ready: number): string {
   return `Tidy sessions: ${ready} ready to close`;
 }
 
-/** The sidebar header's tidy button, with how many sessions said they can close. */
+/** The top strip's tidy button, with how many sessions said they can close. */
 export function TidyButton({
   ready,
   onClick,

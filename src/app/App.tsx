@@ -17403,9 +17403,86 @@ function Workspace({
     if (monoViewIdRef.current) closeMonoView();
     onNew();
   };
+  // Slot 5: the top strip's bell and Tidy. Kept stable through streaming so
+  // the memoized sidebar and title bar still skip text-only batches.
+  const lookupSession = useCallback(
+    (sessionId: string) =>
+      sessionsRef.current.find((session) => session.id === sessionId),
+    [],
+  );
+  // Slot 13b: project home's sections (under a new chat's composer and in
+  // the dialog) open sessions and start chats through these.
+  useEffect(
+    () =>
+      registerProjectHomeActions({
+        openSession: onOpenApprovalSession,
+        newChat: onNewChatWithPrompt,
+        lookupSession,
+      }),
+    [lookupSession, onNewChatWithPrompt, onOpenApprovalSession],
+  );
+  useEffect(() => {
+    notifyProjectHomeSessionsChanged();
+  }, [sessions]);
+  const needsSessionIds = useMemo(
+    () => new Set(needs.bySession.keys()),
+    [needs.bySession],
+  );
+  const tidyProjectPaths = useMemo(
+    () => recents.map((recent) => recent.path),
+    [recents],
+  );
+  const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
+  const needsControls = useMemo(
+    () => (
+      <>
+        <NeedsYouControl
+          items={needs.items}
+          count={needs.count}
+          doneIds={unseenFinishedIds}
+          lookup={lookupSession}
+          onOpenSession={onOpenApprovalSession}
+        />
+        <TidyControl
+          projectPaths={tidyProjectPaths}
+          activeSessionId={activeSessionId}
+          busySessionIds={busySessionIds}
+          needsSessionIds={needsSessionIds}
+          openSessionIds={tidyOpenIds}
+          checkFolderUse={(path, exceptId, ids) => {
+            checkOpenWorktreeFiles(path);
+            if (ids?.some((id) => openingSessionIds.current.has(id)) ||
+                sessionsRef.current.some((s) => s.id !== exceptId && !s.worktreeRemoved &&
+                isEqualOrInside(sessionWorkCwd(s), path)) ||
+                [...switchingWorktrees.current.values()].some((cwd) => isEqualOrInside(cwd, path))) {
+              throw new Error("another open chat uses it");
+            }
+          }}
+          onArchive={onArchiveHistorySession}
+          onOpenSession={onOpenApprovalSession}
+        />
+      </>
+    ),
+    [
+      needs.items,
+      needs.count,
+      unseenFinishedIds,
+      lookupSession,
+      onOpenApprovalSession,
+      tidyProjectPaths,
+      activeSessionId,
+      busySessionIds,
+      needsSessionIds,
+      tidyOpenIds,
+      checkOpenWorktreeFiles,
+      onArchiveHistorySession,
+    ],
+  );
+
   const workspaceTitleBar = (
     <TitleBar
       needsCount={needs.count}
+      needsControls={needsControls}
       onTogglePlayDock={gamesFeatureOn ? togglePlayDock : undefined}
       playDockOpen={playDockOpen}
       agentsBusy={gamesFeatureOn && busySessionIds.size > 0}
@@ -17482,82 +17559,6 @@ function Workspace({
       recents={recents}
       onSelectProject={onSelectProject}
     />
-  );
-
-  // Slot 5: the sidebar header's bell and Tidy. Kept stable through
-  // streaming so the memoized sidebar still skips text-only batches.
-  const lookupSession = useCallback(
-    (sessionId: string) =>
-      sessionsRef.current.find((session) => session.id === sessionId),
-    [],
-  );
-  // Slot 13b: project home's sections (under a new chat's composer and in
-  // the dialog) open sessions and start chats through these.
-  useEffect(
-    () =>
-      registerProjectHomeActions({
-        openSession: onOpenApprovalSession,
-        newChat: onNewChatWithPrompt,
-        lookupSession,
-      }),
-    [lookupSession, onNewChatWithPrompt, onOpenApprovalSession],
-  );
-  useEffect(() => {
-    notifyProjectHomeSessionsChanged();
-  }, [sessions]);
-  const needsSessionIds = useMemo(
-    () => new Set(needs.bySession.keys()),
-    [needs.bySession],
-  );
-  const tidyProjectPaths = useMemo(
-    () => recents.map((recent) => recent.path),
-    [recents],
-  );
-  const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
-  const needsControls = useMemo(
-    () => (
-      <>
-        <NeedsYouControl
-          items={needs.items}
-          count={needs.count}
-          doneIds={unseenFinishedIds}
-          lookup={lookupSession}
-          onOpenSession={onOpenApprovalSession}
-        />
-        <TidyControl
-          projectPaths={tidyProjectPaths}
-          activeSessionId={activeSessionId}
-          busySessionIds={busySessionIds}
-          needsSessionIds={needsSessionIds}
-          openSessionIds={tidyOpenIds}
-          checkFolderUse={(path, exceptId, ids) => {
-            checkOpenWorktreeFiles(path);
-            if (ids?.some((id) => openingSessionIds.current.has(id)) ||
-                sessionsRef.current.some((s) => s.id !== exceptId && !s.worktreeRemoved &&
-                isEqualOrInside(sessionWorkCwd(s), path)) ||
-                [...switchingWorktrees.current.values()].some((cwd) => isEqualOrInside(cwd, path))) {
-              throw new Error("another open chat uses it");
-            }
-          }}
-          onArchive={onArchiveHistorySession}
-          onOpenSession={onOpenApprovalSession}
-        />
-      </>
-    ),
-    [
-      needs.items,
-      needs.count,
-      unseenFinishedIds,
-      lookupSession,
-      onOpenApprovalSession,
-      tidyProjectPaths,
-      activeSessionId,
-      busySessionIds,
-      needsSessionIds,
-      tidyOpenIds,
-      checkOpenWorktreeFiles,
-      onArchiveHistorySession,
-    ],
   );
 
   const SessionSidebar = learnFeatureOn ? LearnSidebar : Sidebar;

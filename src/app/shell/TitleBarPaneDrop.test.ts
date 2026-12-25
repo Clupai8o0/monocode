@@ -78,6 +78,7 @@ describe("title tab pane drops", () => {
           cwd: "/project",
           projectRailOpen: false,
           compactRail: true,
+          needsControls: createElement("button", { "aria-label": "Bell" }),
           canGoBack: true,
           canGoForward: true,
           onGoBack,
@@ -100,12 +101,12 @@ describe("title tab pane drops", () => {
       Array.from(nav.querySelectorAll("button"), (button) =>
         button.getAttribute("aria-label")?.replace(/ \(.+\)$/, ""),
       ),
-    ).toEqual(["Back", "Forward"]);
+    ).toEqual(["Bell", "Back", "Forward"]);
     expect(nav.nextElementSibling?.querySelector("[data-title-tab-strip]")).not
       .toBeNull;
     expect(container.textContent).not.toContain("Development");
 
-    act(() => nav.querySelector<HTMLButtonElement>("button")!.click());
+    act(() => nav.querySelector<HTMLButtonElement>('[aria-label^="Back"]')!.click());
     expect(onGoBack).toHaveBeenCalledOnce();
   });
 
