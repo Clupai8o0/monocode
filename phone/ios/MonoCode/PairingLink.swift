@@ -52,12 +52,34 @@ extension PhoneModel {
         return true
     }
 
-    private func permitsPlainHTTP(_ host: String) -> Bool
-    {
-        if host.first == "[", host.last == "]" {
-            return IPv6Address(String(host.dropFirst().dropLast())) != nil
+}
+
+/// Plain http is only for addresses that stay close: an IP address from a private range or the range private
+/// networks between devices use (100.64 to 100.127), a name without a dot, or a `.local` name, as on Android.
+func permitsPlainHTTP(_ host: String) -> Bool
+{
+    if host.first == "[", host.last == "]" {
+        guard let address = IPv6Address(String(host.dropFirst().dropLast())) else {
+            return false
         }
-        let dns = host.last == "." ? String(host.dropLast()) : host
-        return IPv4Address(host) != nil || !dns.contains(".") || dns.lowercased().hasSuffix(".local")
+        return address.isLoopback || address.isLinkLocal || address.isUniqueLocal
     }
+    if let address = IPv4Address(host) {
+        let part = [UInt8](address.rawValue)
+        switch part[0] {
+        case 10, 127: return true
+        case 172: return (16...31).contains(part[1])
+        case 192: return part[1] == 168
+        case 169: return part[1] == 254
+        case 100: return (64...127).contains(part[1])
+        default: return false
+        }
+    }
+    let dns = (host.last == "." ? String(host.dropLast()) : host).lowercased()
+    // A bare number can be read as an address written another way, so it is no name.
+    let digits = dns.hasPrefix("0x") ? dns.dropFirst(2) : Substring(dns)
+    if digits.allSatisfy({ $0.isASCII && (dns.hasPrefix("0x") ? $0.isHexDigit : $0.isNumber) }) {
+        return false
+    }
+    return !dns.contains(".") || dns.hasSuffix(".local")
 }
