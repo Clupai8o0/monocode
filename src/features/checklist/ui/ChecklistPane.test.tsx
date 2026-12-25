@@ -240,12 +240,15 @@ describe("ChecklistPane", () => {
     act(() => foldButton().click());
     act(() => root.render(null));
     show();
-    expect(
-      container
-        .querySelector("[data-checklist-pane]")!
-        .hasAttribute("data-collapsed"),
-    ).toBe(true);
+    const pane = () => container.querySelector("[data-checklist-pane]")!;
+    expect(pane().hasAttribute("data-collapsed")).toBe(true);
+    // Another window then saves its own choice while no pane is showing:
+    // that is newer, so it wins.
     blocked.mockRestore();
+    act(() => root.render(null));
+    localStorage.setItem("monocode.checklistCollapsed", "0");
+    show();
+    expect(pane().hasAttribute("data-collapsed")).toBe(false);
   });
 
   it("shows the user's steps apart from the agent's, under their headings", () => {

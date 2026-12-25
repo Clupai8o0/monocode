@@ -13,6 +13,17 @@ let collapsed: boolean | undefined;
 /** False while the last fold could not be saved: memory is then the truth. */
 let saved = true;
 
+/** What storage held when that save failed; `undefined` when unreadable. */
+let heldWhenUnsaved: string | null | undefined;
+
+function stored(): string | null | undefined {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY);
+  } catch {
+    return undefined;
+  }
+}
+
 export function loadChecklistCollapsed(): boolean {
   if (collapsed === undefined) {
     try {
@@ -33,6 +44,7 @@ export function saveChecklistCollapsed(next: boolean): void {
   } catch {
     // Storage blocked: the pane just won't remember across restarts.
     saved = false;
+    heldWhenUnsaved = stored();
   }
   for (const listener of [...listeners]) listener();
 }
@@ -63,7 +75,10 @@ export function subscribeChecklistCollapsed(onChange: () => void): () => void {
     window.addEventListener("storage", onStorage);
     // Nothing was listening, so a fold made in another window meanwhile was
     // missed: catch up. React reads the value again right after subscribing.
-    if (saved && collapsed !== undefined) readSaved();
+    // An unsaved fold stays, unless another window has saved one since.
+    if (collapsed !== undefined && (saved || stored() !== heldWhenUnsaved)) {
+      readSaved();
+    }
   }
   listeners.add(onChange);
   return () => {
@@ -78,4 +93,5 @@ export function subscribeChecklistCollapsed(onChange: () => void): () => void {
 export function resetChecklistCollapsedForTest(): void {
   collapsed = undefined;
   saved = true;
+  heldWhenUnsaved = undefined;
 }

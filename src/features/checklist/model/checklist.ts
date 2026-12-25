@@ -87,8 +87,15 @@ function groupName(raw: unknown): string {
  * heading would then show twice.
  */
 export function clipChecklistHeading(raw: string): string {
-  return clipChecklistText(raw.trim(), MAX_CHECKLIST_GROUP).trimEnd();
+  return clipChecklistText(
+    raw.replace(HALF_EMOJI, "").trim(),
+    MAX_CHECKLIST_GROUP,
+  ).trimEnd();
 }
+
+/** Half of a two-part character with no other half beside it. */
+const HALF_EMOJI =
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
 function wholeNumber(raw: unknown): number | undefined {
   if (typeof raw === "number" && Number.isInteger(raw)) return raw;

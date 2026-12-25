@@ -257,6 +257,20 @@ describe("groups", () => {
     expect(again.items[0]).toEqual({ text: "A", done: false, group: "x".repeat(79), rank: 0 });
   });
 
+  it("drops half characters from a heading, so it can always be saved", () => {
+    for (const heading of ["\ud83d\ud83d", `${"x".repeat(78)}\ud83d\ud83d`, "Ship \udc00it", "\ud83d"]) {
+      const list = fold({ action: "set", items: [{ text: "A", group: heading }] });
+      const kept = list.items[0].group ?? "";
+      expect(() => encodeURIComponent(kept)).not.toThrow();
+      // Cutting again changes nothing: the saved copy restores the same heading.
+      const again = fold({ action: "set", items: [{ text: "A", group: kept }] });
+      expect(again.items[0].group ?? "").toBe(kept);
+    }
+    expect(fold({ action: "set", items: [{ text: "A", group: "\ud83d" }] }).items[0]).toEqual({ text: "A", done: false });
+    // Whole emoji are kept.
+    expect(fold({ action: "set", items: [{ text: "A", group: "Ship 🚀" }] }).items[0].group).toBe("Ship 🚀");
+  });
+
   it("drops a heading call whose heading is not text", () => {
     expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: 5 })).toBeUndefined();
     expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: ["Ship"] })).toBeUndefined();

@@ -210,7 +210,7 @@ function restoreChecklist(value: unknown): Checklist | undefined {
         done: item.done === true,
         ...(typeof item.who === "string" && item.who ? { who: clipChecklistText(item.who, 40) } : {}),
         ...(typeof item.by === "string" && item.by ? { by: clipChecklistText(item.by, 40) } : {}),
-        ...(typeof item.group === "string" && item.group.trim()
+        ...(typeof item.group === "string" && clipChecklistHeading(item.group)
           ? { group: clipChecklistHeading(item.group) }
           : {}),
         ...(typeof item.rank === "number" && Number.isInteger(item.rank) && item.rank >= 0 && item.rank < 200

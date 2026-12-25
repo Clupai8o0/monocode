@@ -758,6 +758,8 @@ describe("sanitizeSessionForPersist", () => {
             // A cut that would land inside an emoji drops the whole emoji.
             { text: "Three", group: `${"g".repeat(79)}🚀` },
             { text: "Four", group: `${"g".repeat(79)} yz` },
+            // Nothing left once the half character is dropped: no heading.
+            { text: "Five", group: "\ud83d" },
           ],
         },
       },
@@ -769,6 +771,7 @@ describe("sanitizeSessionForPersist", () => {
       { text: "Two", done: false },
       { text: "Three", done: false, group: "g".repeat(79) },
       { text: "Four", done: false, group: "g".repeat(79) },
+      { text: "Five", done: false },
     ]);
   });
 
