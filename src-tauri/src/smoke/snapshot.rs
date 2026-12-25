@@ -1,5 +1,6 @@
 use block2::RcBlock;
-use objc2::{AnyThread, MainThreadMarker};
+use objc2::runtime::NSObjectProtocol;
+use objc2::{msg_send, sel, AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_foundation::{NSDictionary, NSError};
 use objc2_web_kit::WKWebView;
@@ -31,6 +32,20 @@ fn png(image: *mut NSImage, error: *mut NSError) -> Result<Vec<u8>, String> {
     }
     .ok_or_else(|| "smoke snapshot PNG conversion failed".to_string())?;
     Ok(data.to_vec())
+}
+
+/// Debug builds only: this WebKit switch is private.
+pub(super) fn ignore_occlusion(platform_webview: &tauri::webview::PlatformWebview) {
+    // SAFETY: with_webview provides a live WKWebView on its main thread, and the
+    // setter is only sent when this WebKit has it.
+    unsafe {
+        let webview = &*platform_webview.inner().cast::<WKWebView>();
+        if webview.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+            let _: () = msg_send![webview, _setWindowOcclusionDetectionEnabled: false];
+        } else {
+            eprintln!("[monocode] this WebKit stops drawing covered smoke windows");
+        }
+    }
 }
 
 pub(super) async fn capture(window: &tauri::WebviewWindow) -> Result<Vec<u8>, String> {

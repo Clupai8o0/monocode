@@ -76,6 +76,27 @@ pub fn is_enabled(app: &tauri::AppHandle) -> bool {
         .is_some_and(|state| state.active().is_ok())
 }
 
+/// Smoke runs share the Mac with whoever is using it, so they stay behind other
+/// apps. `MONOCODE_SMOKE_FRONT=1` is for a check that needs the real front.
+#[cfg(target_os = "macos")]
+pub fn stays_in_background(app: &tauri::AppHandle) -> bool {
+    is_enabled(app) && std::env::var_os("MONOCODE_SMOKE_FRONT").is_none_or(|value| value != "1")
+}
+
+/// A covered window counts as hidden to WebKit, which stops its frames. Smoke
+/// windows are normally covered, so they keep drawing as if they were in view.
+#[cfg(target_os = "macos")]
+pub fn keep_drawing_when_covered(webview: &tauri::Webview) {
+    #[cfg(debug_assertions)]
+    if stays_in_background(webview.app_handle()) {
+        if let Err(error) = webview.with_webview(|platform| snapshot::ignore_occlusion(&platform)) {
+            eprintln!("[monocode] keep the smoke window drawing: {error}");
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = webview;
+}
+
 fn validate_name(name: &str, allow_dots: bool) -> Result<(), String> {
     let valid = !name.is_empty()
         && name.len() <= 64

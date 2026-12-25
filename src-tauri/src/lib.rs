@@ -332,6 +332,12 @@ pub fn run() {
         .manage(learn_exercise::LearnRuns::default())
         .manage(window_transfer::WindowTransferState::new())
         .manage(smoke)
+        .on_page_load(|webview, _| {
+            #[cfg(target_os = "macos")]
+            smoke::keep_drawing_when_covered(webview);
+            #[cfg(not(target_os = "macos"))]
+            let _ = webview;
+        })
         .setup(|app| {
             // Losing the error log must never stop the app from starting.
             if let Err(error) = error_log::init(app.handle()) {
@@ -800,6 +806,13 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while building MonoCode");
+
+    #[cfg(target_os = "macos")]
+    if smoke::stays_in_background(app.handle()) {
+        if let Err(error) = macos_background::never_activate() {
+            eprintln!("[monocode] smoke run may come to the front: {error}");
+        }
+    }
 
     app.run(|handle, event| match event {
         #[cfg(target_os = "macos")]

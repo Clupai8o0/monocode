@@ -14,6 +14,10 @@ Options:
 - `--no-build` — reuse an existing debug bundle
 - `--keep-data` — skip deleting smoke app support dirs (second script on same profile)
 
+The app stays behind your other windows for the whole run and never takes the keyboard, so you can keep
+using the Mac. Its window keeps drawing while it is covered, so pictures and timings still work. For a check
+that needs the real front, set `MONOCODE_SMOKE_FRONT=1`, and only when nobody is using the Mac.
+
 ## Step verbs
 
 | `do` | Purpose |
