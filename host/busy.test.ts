@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { orchestrationFixture } from "./orchestration.testkit";
 import { TERMINALS_WORK } from "./terminals";
@@ -76,7 +77,10 @@ it.runIf(TERMINALS_WORK)("leaves a phone's open terminal running, and opens none
 it("counts a worker's check between turns as work", async () => {
   const f = await orchestrationFixture();
   cleanups.push(() => f.close());
-  writeFileSync(f.policyPath, JSON.stringify({ version: 1, projects: { [f.cwd]: { verifyCommand: "sleep 2" } } }));
+  // The check waits for this file, so the test decides when it ends.
+  const gate = join(f.directory, "check-may-end");
+  const verifyCommand = `while [ ! -f '${gate}' ]; do sleep 0.1; done`;
+  writeFileSync(f.policyPath, JSON.stringify({ version: 1, projects: { [f.cwd]: { verifyCommand } } }));
   const lead = f.create(true);
   f.send(lead, "[[fake:hang]] coordinate");
   await f.running(lead);
@@ -90,6 +94,8 @@ it("counts a worker's check between turns as work", async () => {
     expect(f.engine.control.orchestrator.working).toBe(true);
     expect(f.engine.busyCount).toBe(2);
   }, { timeout: 10_000, interval: 20 });
+  expect(f.engine.closeIfIdle()).toBe(false);
+  writeFileSync(gate, "");
   await vi.waitFor(() => expect(task().status).toBe("completed"), { timeout: 15_000 });
   await vi.waitFor(() => expect(f.engine.busyCount).toBe(1), { timeout: 5_000 });
   await f.engine.stopSession(lead);

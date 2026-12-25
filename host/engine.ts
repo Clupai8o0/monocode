@@ -1186,21 +1186,29 @@ export class HostEngine {
           // A title/branch request may finish after the conversation was deleted.
           const currentBeforeRename = this.store.session(id);
           if (currentBeforeRename.autoWorktreeBranch !== temporary) return;
-          const project = this.store.project(value.projectId);
-          await renameHostWorktreeBranch(project.cwd, cwd, temporary, branch,
-            () => this.store.session(id).autoWorktreeBranch === temporary);
-          this.flush(id);
-          const current = this.store.session(id);
-          const saved = this.save(
-            {
-              ...current,
-              autoWorktreeBranch: undefined,
-              session: { ...current.session, branch },
-            },
-            { type: "session.generatedBranch", branch },
-          );
-          const live = this.live.get(id);
-          if (live) live.value = saved;
+          // A stop between the rename and the save would leave the chat with
+          // the old name, so the two count as work, and neither starts late.
+          if (this.closing) return;
+          this.steps++;
+          try {
+            const project = this.store.project(value.projectId);
+            await renameHostWorktreeBranch(project.cwd, cwd, temporary, branch,
+              () => this.store.session(id).autoWorktreeBranch === temporary);
+            this.flush(id);
+            const current = this.store.session(id);
+            const saved = this.save(
+              {
+                ...current,
+                autoWorktreeBranch: undefined,
+                session: { ...current.session, branch },
+              },
+              { type: "session.generatedBranch", branch },
+            );
+            const live = this.live.get(id);
+            if (live) live.value = saved;
+          } finally {
+            this.steps--;
+          }
         })
         .catch((error) =>
           console.debug("[monocode] remote worktree branch", error),

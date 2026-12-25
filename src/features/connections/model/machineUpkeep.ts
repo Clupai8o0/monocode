@@ -55,9 +55,9 @@ export function engineAge(
 /** What a machine's row says while it is being looked after. */
 export type UpkeepNote =
   | { kind: "updating" }
-  /** Chats are running on it, so the update waits for them. */
+  /** Chats or other work run on it, so the update waits for them. */
   | { kind: "waiting" }
-  /** Its engine cannot say whether chats are running, so it is left alone. */
+  /** Its engine cannot say whether work is running, so it is left alone. */
   | { kind: "unsure" }
   | { kind: "starting" }
   /** Gave up on this build; the person's own Update button is the way on. */
@@ -428,9 +428,9 @@ export function upkeepLine(note: UpkeepNote | undefined): string | undefined {
     case "updating":
       return "Updating by itself…";
     case "waiting":
-      return "Chats are running on it · it updates by itself when they finish";
+      return "Work is running on it · it updates by itself when that is done";
     case "unsure":
-      return "Can't tell if chats are running on it · press Update when it is free";
+      return "Can't tell if work is running on it · press Update when it is free";
     case "starting":
       return "Not answering · starting MonoCode on it again…";
     case "stuck":

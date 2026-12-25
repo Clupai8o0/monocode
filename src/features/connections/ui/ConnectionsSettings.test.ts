@@ -386,13 +386,13 @@ it("says what is being done to a machine by itself and leaves a person's own but
   expect(button("Update all (1)")).toBeUndefined();
   await act(async () => setUpkeepNote("machine", { kind: "unsure" }));
   expect(container.textContent).toContain(
-    "Can't tell if chats are running on it · press Update when it is free",
+    "Can't tell if work is running on it · press Update when it is free",
   );
   expect(button("Update Host").disabled).toBe(false);
   // Waiting for chats to end is no reason to keep a person from updating now.
   await act(async () => setUpkeepNote("machine", { kind: "waiting" }));
   expect(container.textContent).toContain(
-    "Chats are running on it · it updates by itself when they finish",
+    "Work is running on it · it updates by itself when that is done",
   );
   expect(button("Update Host").disabled).toBe(false);
   expect(button("Update all (1)")).toBeTruthy();
