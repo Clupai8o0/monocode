@@ -8,6 +8,7 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -192,7 +193,8 @@ internal class RelayConnection private constructor(
                 }
             }
         }
-        worker.launch {
+        // Undispatched, so that its catch counts from the start, even when the owner is gone already.
+        worker.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 while (phase != Phase.Ended) {
                     val record = socket.receive()
