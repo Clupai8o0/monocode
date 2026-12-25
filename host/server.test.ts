@@ -1023,6 +1023,9 @@ describe("remote host API", () => {
       current: "after\n",
     });
     expect(
+      (await s.call("git.patch", { projectId: project.id, path: "src/app.ts" })).value.result.patch,
+    ).toContain("-before\n+after\n");
+    expect(
       (
         await s.call("git.action", {
           projectId: project.id,

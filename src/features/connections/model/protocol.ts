@@ -171,6 +171,8 @@ export type HostProjectClone = {
   /** Once it is done. */
   projectId?: string;
 };
+/** Answers `git.patch`. */
+export type HostGitPatch = { path: string; patch: string; binary?: true; tooLarge?: true };
 /** Answers `terminal.open` and `terminal.list`. */
 export type HostTerminal = { id: string; projectId: string; cwd: string; startedAt: number; ended: boolean };
 /** Answers `terminal.read`. `skipped`: output was lost before this, so the screen has to start again. */
@@ -276,8 +278,8 @@ export type HostChats = {
   chats: HostChat[];
   /** Only for a phone: `phones.machines` has codes of other machines for it. */
   offers?: true;
-  /** Only for a phone: what it may do now. */
-  rights?: HostPhoneRight[];
+  /** What this device may do now. */
+  rights: HostPhoneRight[];
 };
 
 export type RemoteAttachment = {

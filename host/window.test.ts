@@ -397,7 +397,7 @@ it("changes what a phone may do", async () => {
   const [{ id }] = store.devices();
   const before = await phone("chats.list");
   expect(before.rights).toEqual(["chat", "files"]);
-  expect(await window("chats.list")).not.toHaveProperty("rights");
+  expect((await window("chats.list")).rights).toEqual(["chat", "files", "edit", "full"]);
   expect((await window("phones.allow", { id, allow: ["full"] })).phones[0].rights).toEqual(["chat", "files", "edit", "full"]);
   // Its list moved, so a phone that is waiting for news hears it.
   const after = await phone("chats.list");

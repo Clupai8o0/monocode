@@ -23,7 +23,7 @@ import { NotAllowed, PhoneAccess } from "./access";
 import type { RelayLink } from "./relay/link";
 import { answerPhones } from "./relay/phones";
 import { HostEngine } from "./engine";
-import type { HostDevice } from "./store";
+import { PHONE_RIGHTS, type HostDevice } from "./store";
 import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
 import { listAccounts } from "./accounts";
@@ -50,6 +50,7 @@ import {
   hostFileDiff,
   hostGitAction,
   hostGitIndex,
+  hostGitPatch,
   indexHostFiles,
   listHostFiles,
   readHostFile,
@@ -418,6 +419,7 @@ export function createHostRpc(
             "files.write",
             "git.index",
             "git.fileDiff",
+            "git.patch",
             "git.action",
             "attachments.upload",
             "attachments.read",
@@ -491,6 +493,7 @@ export function createHostRpc(
             request: row.request,
           })),
           ...(device.rights && options.phones?.()?.offers.links(device.id).length ? { offers: true as const } : {}),
+          rights: [...device.rights ?? PHONE_RIGHTS],
         } satisfies HostChats;
         break;
       }
@@ -911,6 +914,11 @@ export function createHostRpc(
           params.path,
           params.staged === true,
         );
+        break;
+      }
+      case "git.patch": {
+        const project = engine.store.project(String(params.projectId ?? ""));
+        result = await hostGitPatch(await resolveHostWorktreeAsync(project.cwd, params.cwd), params.path);
         break;
       }
       case "git.action": {

@@ -17,12 +17,17 @@ import type {
   GitDiffIndex,
   GitFileDiff,
 } from "../src/platform/tauri/fs";
+import type { HostGitPatch } from "../src/features/connections/model/protocol";
 import type {
   ProjectSearchMatch,
   ProjectSearchResult,
 } from "../src/features/search/model/search";
 
 const exec = promisify(execFile);
+/** More than anyone reads on a phone. */
+const MAX_PATCH = 512 * 1024;
+/** What git compares with before the first commit. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MAX_FILE = 1024 * 1024;
 
 export function workspacePath(
@@ -738,6 +743,35 @@ export async function hostFileDiff(
     binary: original.binary || current.binary,
     tooLarge: original.tooLarge || current.tooLarge,
   };
+}
+
+/** What changed in one file since the last commit, as git writes it. A phone
+ * gets only this, not both whole files. */
+export async function hostGitPatch(root: string, input: unknown): Promise<HostGitPatch> {
+  const path = relative(root, workspacePath(root, input)).split(sep).join("/");
+  const compare = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+  const read = async (args: string[]) => {
+    try {
+      return await git(root, args, MAX_PATCH);
+    } catch (error) {
+      const { code, stdout } = error as { code?: unknown; stdout?: string };
+      // Comparing two files outside git's list answers 1 when they differ.
+      if (code === 1 && stdout) return stdout;
+      if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return undefined;
+      throw error;
+    }
+  };
+  const listed = await git(root, ["--literal-pathspecs", "ls-files", "--", path]);
+  const base = await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => "HEAD", () => EMPTY_TREE);
+  let patch = await read(["--literal-pathspecs", ...compare, base, "--", path]);
+  if (patch === "" && !listed) {
+    // A link could lead out of the project, and git would read what it points to.
+    await existingPath(root, path);
+    patch = await read([...compare, "--no-index", "--", "/dev/null", path]);
+  }
+  if (patch === undefined) return { path, patch: "", tooLarge: true };
+  if (/^Binary files .* differ$/m.test(patch.slice(0, 2048)) && !/^@@ /m.test(patch)) return { path, patch: "", binary: true };
+  return { path, patch };
 }
 
 export async function hostGitAction(

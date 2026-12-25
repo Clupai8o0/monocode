@@ -15,6 +15,7 @@ import {
   hostFileDiff,
   hostGitAction,
   hostGitIndex,
+  hostGitPatch,
   listHostFiles,
   readHostFile,
   searchHostContent,
@@ -204,6 +205,46 @@ it("reports tracked and untracked changes and commits staged files", async () =>
   writeFileSync(join(root, "app.ts"), "discard this\n");
   await hostGitAction(root, "discard", "app.ts");
   expect((await hostGitIndex(root)).files).toEqual([]);
+});
+
+it("answers what changed in one file, and nothing from outside the project", async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "monocode-workspace-patch-")));
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), "monocode-workspace-outside-")));
+  roots.push(root, outside);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+  git("init", "-q");
+  git("config", "core.autocrlf", "false");
+  git("config", "user.name", "Workspace Test");
+  git("config", "user.email", "workspace@example.test");
+  // Before the first commit everything is new.
+  writeFileSync(join(root, "app.ts"), "one\ntwo\n");
+  git("add", "--", "app.ts");
+  expect((await hostGitPatch(root, "app.ts")).patch).toContain("@@ -0,0 +1,2 @@\n+one\n+two\n");
+  git("commit", "-qm", "initial");
+  expect(await hostGitPatch(root, "app.ts")).toEqual({ path: "app.ts", patch: "" });
+
+  // Added to the next commit or not, it is one change.
+  writeFileSync(join(root, "app.ts"), "one\n2\n");
+  git("add", "--", "app.ts");
+  writeFileSync(join(root, "app.ts"), "one\n2\n3\n");
+  expect((await hostGitPatch(root, join(root, "app.ts"))).patch).toContain("@@ -1,2 +1,3 @@\n one\n-two\n+2\n+3\n");
+  rmSync(join(root, "app.ts"));
+  expect((await hostGitPatch(root, "app.ts")).patch).toContain("deleted file mode");
+
+  // Not in git's list yet, with a name git could take for a pattern.
+  writeFileSync(join(root, "new[1].ts"), "new\n");
+  expect((await hostGitPatch(root, "new[1].ts")).patch).toContain("@@ -0,0 +1 @@\n+new\n");
+  writeFileSync(join(root, "picture.bin"), Buffer.from([0, 1, 2, 0]));
+  expect(await hostGitPatch(root, "picture.bin")).toEqual({ path: "picture.bin", patch: "", binary: true });
+  writeFileSync(join(root, "big.txt"), "a line\n".repeat(100_000));
+  expect(await hostGitPatch(root, "big.txt")).toEqual({ path: "big.txt", patch: "", tooLarge: true });
+
+  writeFileSync(join(outside, "secret.txt"), "secret\n");
+  symlinkSync(join(outside, "secret.txt"), join(root, "link.txt"));
+  symlinkSync(outside, join(root, "folder"));
+  for (const path of ["../outside", "link.txt", "folder/secret.txt", ".git/config", "missing.ts"]) {
+    await expect(hostGitPatch(root, path), path).rejects.toThrow();
+  }
 });
 
 it("stages and unstages a folder subtree without affecting other changes", async () => {

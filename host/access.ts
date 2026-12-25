@@ -39,6 +39,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "files.searchContent": "files",
   "git.diff": "files",
   "git.fileDiff": "files",
+  "git.patch": "files",
   "git.index": "files",
   "git.branches": "files",
   "git.worktrees": "files",
@@ -391,7 +392,7 @@ export class PhoneAccess {
         const shown = new Set(projects.map((project) => project.id));
         const lost = new Set(list.chats.filter((chat) => !shown.has(chat.projectId)).map((chat) => chat.id));
         const ids = list.ids.filter((id) => !lost.has(id) && this.sees(id));
-        return { ...list, projects, ids, chats: list.chats.filter((chat) => ids.includes(chat.id)), rights: this.rights };
+        return { ...list, projects, ids, chats: list.chats.filter((chat) => ids.includes(chat.id)) };
       }
       case "git.worktrees": {
         const list = result as { worktrees: { path: string }[] };
