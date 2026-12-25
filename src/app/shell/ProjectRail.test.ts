@@ -64,8 +64,10 @@ it("shows one work mark per project and describes the chats on the row", async (
     const spinner = row.querySelector('[data-project-working="1"]')!;
     expect(spinner.getAttribute("aria-hidden")).toBe("true");
     expect(spinner.textContent).not.toMatch(/\d/);
-    expect(spinner.nextElementSibling?.getAttribute("data-project-needs")).toBe("1");
-    expect(row.querySelector("[data-project-done]")).toBeNull();
+    // A finished chat shows beside the ones still working, then the badge.
+    const finished = spinner.nextElementSibling;
+    expect(finished?.getAttribute("data-project-done")).toBe("1");
+    expect(finished?.nextElementSibling?.getAttribute("data-project-needs")).toBe("1");
     act(() => publishProjectWork([working, { ...working, id: "d" }]));
     expect(row.querySelector('[data-project-working="2"]')?.textContent).toMatch(/2$/);
 
@@ -96,10 +98,11 @@ it("shows one work mark per project and describes the chats on the row", async (
     expect(worker.querySelector('[data-project-done="1"]')).not.toBeNull();
     act(() => publishProjectWork([asking]));
     expect(worker.querySelector("[data-project-working], [data-project-done]")).toBeNull();
-    // A worker with no chat row of its own brings the spinner back.
+    // A worker with no chat row of its own brings the spinner back, and the
+    // finished chat keeps its check.
     act(() => publishProjectWork([asking, { ...done, cwd: "/workers" }], ["/workers"]));
     expect(worker.querySelector('[data-project-working="1"]')).not.toBeNull();
-    expect(worker.querySelector("[data-project-done]")).toBeNull();
+    expect(worker.querySelector('[data-project-done="1"]')).not.toBeNull();
     expect(worker.getAttribute("aria-label")).toBe("workers, working, 1 needs you, 1 done");
     expect(worker.title).toBe(
       "workers\n/workers\nNeeds you: Ship · Which tag?\nDone: Test · 12s\nWorking",
