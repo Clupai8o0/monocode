@@ -1,0 +1,91 @@
+package com.clupai.monocode.ui
+
+import com.clupai.monocode.core.HostModel
+import com.clupai.monocode.core.ModelCatalog
+import com.clupai.monocode.core.ModelSetting
+import com.clupai.monocode.core.NewSessionPick
+import com.clupai.monocode.core.SettingChoice
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AgentTest
+{
+    private val names = listOf("", "a", "monocode", "Monocode", "café", "🚀", "x".repeat(10_000))
+
+    @Test
+    fun mascotSeedIsTheFolderName()
+    {
+        assertEquals("monocode", Mascot.seed("/Users/me/monocode"))
+        assertEquals("monocode", Mascot.seed("  /Users/me/monocode//  "))
+        assertEquals("plain", Mascot.seed("plain"))
+        assertEquals("/", Mascot.seed("/"))
+        assertEquals("", Mascot.seed("   "))
+    }
+
+    @Test
+    fun mascotPicksStayInRange()
+    {
+        for (name in names + (0..500).map { "project-$it" }) {
+            assertTrue(Mascot.colorIndex(name) in 1 until MascotTable.colors.size)
+            assertTrue(Mascot.spriteIndex(name) in MascotTable.sprites.indices)
+        }
+    }
+
+    @Test
+    fun mascotPicksAreFixedByTheName()
+    {
+        // The Mac picks from the same hashes, so these must not move.
+        assertEquals(1, Mascot.colorIndex(""))
+        assertEquals(0, Mascot.spriteIndex(""))
+        assertEquals(98 % 8 + 1, Mascot.colorIndex("b"))
+        assertEquals((97 * 31 + 98) % 8 + 1, Mascot.colorIndex("ab"))
+        assertEquals((97 * 131 + 98) % 10, Mascot.spriteIndex("ab"))
+    }
+
+    @Test
+    fun agentNameFallsBackToTheId()
+    {
+        assertEquals("Claude", agentName("claude"))
+        assertEquals("OpenCode", agentName("opencode"))
+        assertEquals("new-one", agentName("new-one"))
+        assertEquals("", agentName(""))
+    }
+
+    @Test
+    fun effortNameCapitalises()
+    {
+        assertEquals("High", effortName("high"))
+        assertEquals("Extra high", effortName("xhigh"))
+        assertEquals("Extra high", effortName("XHigh"))
+        assertEquals("", effortName(""))
+    }
+
+    private fun title(settings: Map<String, String>, model: String = "claude:opus"): String
+    {
+        val effort = ModelSetting("effort", options = listOf(SettingChoice("high", "High (slow)")))
+        val opus = HostModel("claude:opus", "claude", "Opus", settings = listOf(effort))
+        return modelTitle(NewSessionPick("claude", model, settings), ModelCatalog(mapOf("claude" to listOf(opus))))
+    }
+
+    @Test
+    fun modelTitleAddsTheEffort()
+    {
+        assertEquals("Opus · High (slow)", title(mapOf("effort" to "high")))
+        assertEquals("Opus · Extra high", title(mapOf("effort" to "xhigh")))
+        assertEquals("Opus", title(emptyMap()))
+        assertEquals("Claude", title(emptyMap(), model = "claude:gone"))
+    }
+
+    @Test
+    fun anotherMachineKeepsTheProjectByName()
+    {
+        val from = feedProject("a", "app", "1")
+        val other = feedProject("b", "site", "2")
+        val same = feedProject("b", "app", "3")
+        assertEquals(same, projectOn("b", from, listOf(from, other, same)))
+        assertEquals(other, projectOn("b", from, listOf(from, other)))
+        assertNull(projectOn("c", from, listOf(from, other)))
+    }
+}
