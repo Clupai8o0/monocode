@@ -575,6 +575,21 @@ export class HostEngine {
     return this.watches.size;
   }
 
+  /** Turns a stop would cut off. An automatic update waits until this is zero. */
+  get busyCount(): number {
+    return this.running.size;
+  }
+
+  /**
+   * Takes no more commands if no turn is running, so the stop that follows
+   * cuts nothing off. While one runs it changes nothing and says false.
+   */
+  closeIfIdle(): boolean {
+    if (this.running.size > 0) return false;
+    this.closing = true;
+    return true;
+  }
+
   /** Where the next watch continues from. */
   listPosition(): { bootId: string; listRevision: number } {
     return { bootId: this.boot.bootId, listRevision: this.listRevision };

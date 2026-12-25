@@ -233,6 +233,32 @@ export async function uninstallService(
   throw new Error("MonoCode Host supports Windows, Linux and macOS");
 }
 
+/**
+ * Lets this user's services run with nobody logged in, so the host starts at
+ * boot and outlives SSH. systemd allows it directly on most desktops. A
+ * Raspberry Pi or a cloud image wants an administrator, and there the login
+ * user usually has `sudo` without a password, so that is tried next. Never
+ * asks for a password. Returns whether lingering is on.
+ */
+export async function enableLinger(
+  username: string,
+  run: (command: string, args: string[]) => Promise<{ stdout: string }>,
+): Promise<boolean> {
+  const on = () =>
+    run("loginctl", ["show-user", username, "--property=Linger", "--value"])
+      .then((result) => result.stdout.trim() === "yes")
+      .catch(() => false);
+  if (await on()) return true;
+  for (const [command, ...args] of [
+    ["loginctl", "enable-linger", username, "--no-ask-password"],
+    ["sudo", "-n", "loginctl", "enable-linger", username],
+  ]) {
+    await run(command, args).catch(() => undefined);
+    if (await on()) return true;
+  }
+  return false;
+}
+
 export async function installService(
   options: ServiceOptions,
   waitForReady = true,
@@ -287,19 +313,11 @@ export async function installService(
   } else if (process.platform === "linux") {
     const user = userInfo();
     const env = systemdEnvironment(user.uid);
-    try {
-      await run(
-        "loginctl",
-        ["enable-linger", user.username, "--no-ask-password"],
-        env,
-      );
-      const linger = await run(
-        "loginctl",
-        ["show-user", user.username, "--property=Linger", "--value"],
-        env,
-      );
-      if (linger.stdout.trim() !== "yes") throw new Error("linger disabled");
-    } catch {
+    if (
+      !(await enableLinger(user.username, (command, args) =>
+        run(command, args, env),
+      ))
+    ) {
       throw new Error(
         `This host needs systemd user services and lingering to keep sessions running after SSH disconnects. An administrator can enable it with: sudo loginctl enable-linger ${user.username}`,
       );

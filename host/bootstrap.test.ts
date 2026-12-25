@@ -1,8 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -10,7 +12,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -23,6 +25,9 @@ const template = readFileSync(
   "utf8",
 ).replaceAll("\r\n", "\n");
 const nodeVersion = template.match(/^NODE_VERSION=([\d.]+)$/m)?.[1];
+// The shell the installer runs under. Set it to try another one than this
+// machine's sh, such as dash, which is sh on Debian and Ubuntu.
+const shell = process.env.MONOCODE_TEST_SH ?? "sh";
 const directories: string[] = [];
 afterEach(() => {
   for (const dir of directories.splice(0))
@@ -101,6 +106,20 @@ case "$1" in
   --version) if [ "$id" = wrong ]; then echo wrong; else echo ${version}; fi ;;
   service)
     echo "$id $*" >> "$MONOCODE_TEST_EVENTS"
+    # What the CLI exits with when the engine was not stopped: 75 busy, 76 cannot say.
+    case "$*" in *--only-if-idle*)
+      # A signal reaches the installer (this script's parent) while it is asking.
+      if [ -f "$HOME/signal" ]; then kill -TERM "$PPID"; fi
+      if [ -f "$HOME/idle-stop" ]; then exit "$(cat "$HOME/idle-stop")"; fi ;;
+    esac
+    # One start that fails, as when the engine it finds is on its way down.
+    if [ "$2" = install ] && [ -f "$HOME/start-fails-once" ]; then
+      rm "$HOME/start-fails-once"; exit 1
+    fi
+    # One slow start, to hold the installer's lock for a while.
+    if [ "$2" = install ] && [ -f "$HOME/slow" ]; then
+      slow=$(cat "$HOME/slow"); rm "$HOME/slow"; sleep "$slow"
+    fi
     B="$HOME/${HOST_DIR_NAME}"
     N="$MONOCODE_TEST_REAL_NODE"
     if [ "$2" = install ] && [ -f "$B/host.db" ]; then
@@ -133,7 +152,7 @@ esac
     ]);
   }
 
-  function run(data: Buffer, upgrade = false, digest = sha256(data)) {
+  function render(data: Buffer, digest = sha256(data)) {
     // Only this test's rendered copy accepts a different pin or shorter deadline.
     const input = template
       .replaceAll("@@HOST_DIR_NAME@@", HOST_DIR_NAME)
@@ -150,19 +169,19 @@ esac
         "HEALTH_TIMEOUT=2",
       );
     expect(input).toContain("HEALTH_TIMEOUT=2\n");
-    return spawnSync("sh", ["-s"], {
-      input,
-      encoding: "utf8",
-      timeout: 10_000,
-      env: {
-        HOME: home,
-        PATH: `${tools}:/usr/bin:/bin`,
-        MONOCODE_TEST_ARCHIVE: archive,
-        MONOCODE_TEST_EVENTS: events,
-        MONOCODE_TEST_NODE_SHA256: nodeHash,
-        MONOCODE_TEST_REAL_NODE: process.execPath,
-        MONOCODE_TEST_DESCRIBE_DB: `console.log(${describeDb.toString()}(process.argv[1]))`,
-        MONOCODE_TEST_MIGRATE_DB: `
+    return input;
+  }
+
+  function environment(upgrade: boolean, onlyIfIdle: boolean) {
+    return {
+      HOME: home,
+      PATH: `${tools}:/usr/bin:/bin`,
+      MONOCODE_TEST_ARCHIVE: archive,
+      MONOCODE_TEST_EVENTS: events,
+      MONOCODE_TEST_NODE_SHA256: nodeHash,
+      MONOCODE_TEST_REAL_NODE: process.execPath,
+      MONOCODE_TEST_DESCRIBE_DB: `console.log(${describeDb.toString()}(process.argv[1]))`,
+      MONOCODE_TEST_MIGRATE_DB: `
 const { DatabaseSync } = require("node:sqlite");
 const db = new DatabaseSync(process.argv[1]);
 db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
@@ -177,13 +196,45 @@ db.prepare("INSERT OR REPLACE INTO metadata VALUES (?, ?)").run("phoneHidden", "
 if (process.argv[2] === "drops") db.exec("DROP TABLE devices");
 process.exit(0);
 `,
-        MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
-      },
+      MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
+      MONOCODE_HOST_ONLY_IF_IDLE: onlyIfIdle ? "1" : "0",
+    };
+  }
+
+  /** `deaf`: whoever was reading what the script says has gone, as after a cancel. */
+  function run(
+    data: Buffer,
+    upgrade = false,
+    digest = sha256(data),
+    onlyIfIdle = false,
+    extra: { env?: Record<string, string>; deaf?: boolean } = {},
+  ) {
+    const args = extra.deaf ? ["-c", `${shell} -s 2>&1 >/dev/null | true`] : ["-s"];
+    return spawnSync(shell, args, {
+      input: render(data, digest),
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...environment(upgrade, onlyIfIdle), ...extra.env },
     });
+  }
+
+  /** A first install that is not waited for; resolves with its exit status. */
+  function start(data: Buffer) {
+    // Read from a file: the runs that follow block this process, which could
+    // not go on feeding a pipe meanwhile.
+    const script = join(dir, "script");
+    writeFileSync(script, render(data));
+    const input = openSync(script, "r");
+    const child = spawn(shell, ["-s"], {
+      env: environment(false, false),
+      stdio: [input, "ignore", "ignore"],
+    });
+    closeSync(input);
+    return new Promise<number | null>((resolve) => child.on("close", resolve));
   }
   const active = () => readFileSync(join(base, "runtime-path"), "utf8").trim();
   const log = () => readFileSync(events, "utf8").trim().split("\n");
-  return { home, base, archive, active, payload, run, log };
+  return { home, base, archive, active, payload, run, start, log };
 }
 
 unix(
@@ -234,6 +285,253 @@ unix(
     );
   },
 );
+
+unix("an update nobody asked for waits while turns are running", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  const second = payload("second");
+  const quiet = () => run(second, true, sha256(second), true);
+
+  // The new build asks the engine to stop only if idle, in one step, as the
+  // installed one may be too old to know how. The engine refused.
+  const asked = "second service uninstall --reason update --only-if-idle";
+  writeFileSync(join(home, "idle-stop"), "75");
+  const before = log().length;
+  const waiting = quiet();
+  expect(waiting.status).toBe(75);
+  expect(waiting.stderr).toContain("MONOCODE_HOST_BUSY");
+  expect(waiting.stdout).toBe("");
+  expect(active()).toBe(original);
+  // Nothing else was done to the machine: no second stop, no start.
+  expect(log().slice(before)).toEqual([asked]);
+
+  // Once the turns are over, the same request goes through.
+  rmSync(join(home, "idle-stop"));
+  expect(quiet().status).toBe(0);
+  expect(active()).not.toBe(original);
+  expect(log().slice(-2)).toEqual([asked, "second service install --port 3775 --no-wait"]);
+});
+
+unix("an update nobody asked for leaves an engine that cannot say alone", () => {
+  // An engine from before the question, or one too loaded to answer it.
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "76");
+  const before = log().length;
+  const second = payload("second");
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(75);
+  expect(result.stderr).toContain("MONOCODE_HOST_UNSURE");
+  expect(result.stderr).not.toContain("MONOCODE_HOST_BUSY");
+  expect(active()).toBe(original);
+  expect(log().slice(before)).toEqual(["second service uninstall --reason update --only-if-idle"]);
+});
+
+unix("a person's own update does not ask the engine first", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "75");
+  const second = payload("second");
+  expect(run(second, true, sha256(second)).status).toBe(0);
+  expect(active()).not.toBe(original);
+  expect(log().slice(-2)).toEqual([
+    "second service uninstall --reason update",
+    "second service install --port 3775 --no-wait",
+  ]);
+});
+
+unix.each([
+  { name: "while it still answers", answers: true },
+  { name: "once it no longer answers", answers: false },
+  // The CLI that asks was killed, as when the machine runs out of memory.
+  { name: "when the asking was killed", answers: true, code: "137" },
+])("an engine whose idle stop failed is started, never stopped, $name", ({ answers, code }) => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), code ?? "1");
+  if (!answers) writeFileSync(join(home, "stuck"), "");
+  const before = log().length;
+  const second = payload("second");
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("could not be stopped for the update");
+  expect(active()).toBe(original);
+  // Nobody knows whether it stopped. Stopping it would cut off its turns;
+  // starting it does nothing to one that is still running.
+  expect(log().slice(before)).toEqual([
+    "second service uninstall --reason update --only-if-idle",
+    "first service install --port 3775",
+  ]);
+});
+
+unix("an engine that was on its way down when asked is started on the second try", () => {
+  // The stop reached it and the answer was lost. The first start finds it
+  // still closing and gives up; by the second it has gone.
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "1");
+  writeFileSync(join(home, "start-fails-once"), "");
+  const before = log().length;
+  const second = payload("second");
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("could not be stopped for the update");
+  expect(active()).toBe(original);
+  expect(log().slice(before)).toEqual([
+    "second service uninstall --reason update --only-if-idle",
+    "first service install --port 3775",
+    "first service install --port 3775",
+  ]);
+});
+
+unix("a start that hangs is given up on, so the machine is not held for it", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "1");
+  // The engine it finds takes the start and does not answer for far longer than the limit.
+  writeFileSync(join(home, "slow"), "30");
+  const before = log().length;
+  const second = payload("second");
+  const began = Date.now();
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(1);
+  expect(Date.now() - began).toBeLessThan(9_000);
+  expect(result.stderr).toContain("could not be stopped for the update");
+  expect(active()).toBe(original);
+  expect(log().slice(before)).toEqual([
+    "second service uninstall --reason update --only-if-idle",
+    "first service install --port 3775",
+    "first service install --port 3775",
+  ]);
+});
+
+unix("an update the app began itself is dropped once the app has let go of it", () => {
+  const { active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  const before = log().length;
+  const second = payload("second");
+  // Nobody reads what it says any more, as after a person's own setup called
+  // it off: the engine is not even asked, and the machine is free at once.
+  run(second, true, sha256(second), true, { deaf: true });
+  expect(log().slice(before)).toEqual([]);
+  expect(active()).toBe(original);
+  // With the app still there the same update goes through.
+  const attached = run(second, true, sha256(second), true);
+  expect(attached.status, attached.stderr).toBe(0);
+  expect(active()).not.toBe(original);
+});
+
+unix("a lock left behind long ago, by a machine that lost power, is taken over", () => {
+  const dir = mkdtempSync(join(tmpdir(), "monocode-lock-"));
+  directories.push(dir);
+  const block = template.slice(template.indexOf("# lock:begin"), template.indexOf("# lock:end"));
+  // A machine with neither flock nor shlock, where the lock is a folder that
+  // nothing clears after a restart.
+  const script = `set -eu\nBASE='${dir}'\nLOCK_WAIT=0\ncommand() { return 1; }\n${block}echo held\n`;
+  const take = () => spawnSync(shell, ["-s"], { input: script, encoding: "utf8", timeout: 10_000 });
+  const lock = join(dir, "install.lock.d");
+  mkdirSync(lock);
+  const recent = new Date(Date.now() - 10 * 60_000);
+  utimesSync(lock, recent, recent);
+  const refused = take();
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("Another host installation is running");
+  const old = new Date(Date.now() - 31 * 60_000);
+  utimesSync(lock, old, old);
+  // Another setup is taking it over at this moment. A second one would remove
+  // the lock the first is about to make, so it stays out.
+  const taking = join(dir, "install.lock.old");
+  mkdirSync(taking);
+  expect(take().status).toBe(1);
+  expect(Date.now() - statSync(lock).mtimeMs).toBeGreaterThan(30 * 60_000);
+  rmSync(taking, { recursive: true });
+  const taken = take();
+  expect(taken.status, taken.stderr).toBe(0);
+  expect(taken.stdout).toBe("held\n");
+  // The lock is its own now, made afresh, and the next waiter can take over in turn.
+  expect(Date.now() - statSync(lock).mtimeMs).toBeLessThan(60_000);
+  expect(existsSync(taking)).toBe(false);
+});
+
+unix("a signal while the engine is being asked does not restart a busy engine", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  const second = payload("second");
+  const asked = "second service uninstall --reason update --only-if-idle";
+  writeFileSync(join(home, "signal"), "");
+
+  // Busy: the answer stands, and nothing else is done to the machine.
+  writeFileSync(join(home, "idle-stop"), "75");
+  let before = log().length;
+  expect(run(second, true, sha256(second), true).status).toBe(75);
+  expect(log().slice(before)).toEqual([asked]);
+  expect(active()).toBe(original);
+
+  // Idle, so it was stopped: the signal is acted on and the engine is put back.
+  rmSync(join(home, "idle-stop"));
+  before = log().length;
+  const stopped = run(second, true, sha256(second), true);
+  expect(stopped.status).toBe(130);
+  expect(stopped.stderr).toContain("the previous engine is running again");
+  expect(log().slice(before)).toEqual([
+    asked,
+    "first service uninstall --reason update",
+    "first service install --port 3775",
+  ]);
+  expect(active()).toBe(original);
+});
+
+unix("puts the previous engine back when nobody is left to read why", () => {
+  // The desktop let go (a cancelled setup, a dropped connection) and the script
+  // ran on. Its first line into the closed connection must not end it there.
+  const { active, payload, run, log } = fixture();
+  expect(run(payload("good")).status).toBe(0);
+  const original = active();
+  run(payload("unhealthy"), true, undefined, false, { deaf: true });
+  expect(active()).toBe(original);
+  expect(log().slice(-3)).toEqual([
+    "unhealthy service install --port 3775 --no-wait",
+    "good service uninstall --reason update",
+    "good service install --port 3775",
+  ]);
+});
+
+unix("a person's setup waits for one still running; the app's own gives way", async () => {
+  const { home, base, payload, run, start } = fixture();
+  const first = payload("first");
+  writeFileSync(join(home, "slow"), "4");
+  const running = start(first);
+  // The work folder appears right after the lock is taken.
+  const held = () =>
+    existsSync(base) && readdirSync(base).some((name) => name.startsWith(".install."));
+  for (let tries = 0; !held() && tries < 100; tries++) spawnSync("sleep", ["0.05"]);
+  expect(held()).toBe(true);
+  const busy = "Another host installation is running";
+
+  const second = payload("second");
+  const quiet = run(second, true, sha256(second), true);
+  expect(quiet.status).toBe(1);
+  expect(quiet.stderr).toContain(busy);
+  // A person's does not wait for good either.
+  const impatient = run(first, false, undefined, false, {
+    env: { MONOCODE_HOST_LOCK_WAIT: "1" },
+  });
+  expect(impatient.status).toBe(1);
+  expect(impatient.stderr).toContain(busy);
+  // With the usual patience it goes ahead once the other is done.
+  const patient = run(first);
+  expect(patient.status).toBe(0);
+  expect(patient.stdout).toContain('"port":3775');
+  expect(await running).toBe(0);
+}, 30_000);
 
 unix.each(["unhealthy", "wrong", "broken", "hung"])(
   "restores the pointer and restarts the previous service after upgrade failure (%s)",

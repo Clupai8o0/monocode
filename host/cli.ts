@@ -36,7 +36,10 @@ import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
 import { recordHostBoot, recordHostStop } from "./boot";
-import { engineIdentity, parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
+import {
+  HOST_BUSY_EXIT, HOST_UNSURE_EXIT, askHost, engineIdentity, idleStopInTime, parseStopReason, requestLifecycle,
+  stopIfIdle, waitForHostStop, type StopReason,
+} from "./lifecycle";
 import { startControlServer } from "./control-server";
 
 process.umask(0o077);
@@ -111,8 +114,10 @@ async function main() {
   start                 Run detached from this terminal
   service install       Install/start the persistent user service (--no-wait skips readiness checks)
   service uninstall     Stop the host and remove its service; keeps data
+                        (--only-if-idle leaves it running, exit 75, while turns run)
   connection-info       Print the running host's port (JSON, --require-current checks the build)
   status                Check the running host
+  busy                  Print how many turns are running (JSON); exits 2 if the host cannot say
   stop                  Stop the host and interrupt its running turns
   pair --name <device>  Issue a device credential (shown once)
   devices               List paired devices and phones
@@ -166,7 +171,24 @@ Connect another computer using an SSH forward to the loopback port.`);
     const reason = parseStopReason(option("reason", "stopped"));
     // Send the reason before the service manager can deliver SIGTERM.
     const state = readRunning();
-    if (state) {
+    if (state && args.includes("--only-if-idle")) {
+      // An update nobody asked for: the service stays as it is unless the
+      // engine itself says no turn is running.
+      const outcome = await stopIfIdle(state, reason);
+      if (outcome === "lost") {
+        // Neither "left running" nor "stopped" is known to be true, so it is reported as neither.
+        throw new Error("The host was asked to stop if no turn is running, and did not answer.");
+      }
+      if (outcome === "busy" || outcome === "unsure") {
+        console.error(
+          outcome === "busy"
+            ? "Turns are running, so the host was not stopped."
+            : "The host did not say whether turns are running, so it was not stopped.",
+        );
+        process.exitCode = outcome === "busy" ? HOST_BUSY_EXIT : HOST_UNSURE_EXIT;
+        return;
+      }
+    } else if (state) {
       await requestLifecycle(state, "stop", reason).catch((error) => {
         console.error("Could not stop via lifecycle; removing the service:", error);
       });
@@ -212,6 +234,24 @@ Connect another computer using an SSH forward to the loopback port.`);
         ? "Host is stopping"
         : `Host is running (PID ${state.pid}, port ${state.port})`,
     );
+    return;
+  }
+  if (command === "busy") {
+    const state = readRunning();
+    let busy: unknown = 0;
+    if (state) {
+      // An engine from before this question refuses it; so does one that died.
+      busy = await askHost(state, { action: "busy" }).then(
+        (answer) => (JSON.parse(answer) as { busy?: unknown }).busy,
+        () => undefined,
+      );
+    }
+    if (typeof busy !== "number" || !Number.isInteger(busy) || busy < 0) {
+      console.error("The host did not say whether it is busy.");
+      process.exitCode = 2;
+      return;
+    }
+    console.log(JSON.stringify({ busy }));
     return;
   }
   if (command === "relay") {
@@ -466,11 +506,31 @@ Connect another computer using an SSH forward to the loopback port.`);
             response.end(JSON.stringify(answer));
             return;
           }
+          if (action === "busy") {
+            // `idleStop` says a stop with `ifIdle` is honoured here, not taken as a plain stop.
+            response.end(JSON.stringify({ busy: engine?.busyCount ?? 0, idleStop: true }));
+            return;
+          }
           if (action !== "status" && action !== "stop") {
             response.writeHead(400).end();
             return;
           }
           const parsedReason = action === "stop" ? parseStopReason(reason) : undefined;
+          if (action === "stop" && command.ifIdle === true) {
+            // Read too late, the asker has given up and said the engine was left running.
+            if (!idleStopInTime(command.before)) {
+              response.end(JSON.stringify({ late: true }));
+              return;
+            }
+            // Checked and closed in one step: a turn cannot start in between.
+            if (engine && !engine.closeIfIdle()) {
+              response.end(JSON.stringify({ busy: engine.busyCount }));
+              return;
+            }
+            response.end(JSON.stringify({ stopping: true }));
+            void stop(parsedReason);
+            return;
+          }
           response.end("{}");
           if (action === "stop") void stop(parsedReason);
         } catch (error) {

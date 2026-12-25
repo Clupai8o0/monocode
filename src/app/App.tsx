@@ -14,6 +14,7 @@ import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace"
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
+import { useMachineUpkeep } from "../features/connections/model/machineUpkeep";
 import { hasMobileAttachments, mobileAttachments } from "../features/mobile/model/mobileAttachments";
 import {
   applyMobileChoice,
@@ -2006,6 +2007,7 @@ function Workspace({
   loadedProjectsRef.current = loadedProjects;
   usePhoneHub(sessionState, history, recents, loadedProjects, !windowTransfer);
   usePhoneMachines(!windowTransfer);
+  useMachineUpkeep(!windowTransfer);
   /** Project whose listing failed, so the error cannot leak to another one. */
   const [historyErrorCwd, setHistoryErrorCwd] = useState<string | null>(null);
 

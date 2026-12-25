@@ -35,8 +35,16 @@ export async function requestLifecycle(
   await askHost(state, { action, ...(action === "stop" ? { reason } : {}) });
 }
 
-/** Asks the running engine something only this user's own commands may ask. */
-export async function askHost(state: RunningHost, body: { action: string } & Record<string, unknown>): Promise<string> {
+/**
+ * Asks the running engine something only this user's own commands may ask.
+ * `sent` is called once the question itself is written. A failure before then
+ * means the engine never had it.
+ */
+export async function askHost(
+  state: RunningHost,
+  body: { action: string } & Record<string, unknown>,
+  sent?: () => void,
+): Promise<string> {
   const invalid = new Error("Could not verify the running host");
   if (!state.enginePublicKey || !/^[\w-]{43}$/.test(state.enginePublicKey) ||
     !Number.isInteger(state.port) || state.port < 1 || state.port > 65535) throw invalid;
@@ -85,11 +93,81 @@ export async function askHost(state: RunningHost, body: { action: string } & Rec
         post.setHeader("Authorization", `Bearer ${state.secret}`);
         post.setHeader("Content-Type", "application/json");
         post.end(JSON.stringify(body));
+        sent?.();
       });
     });
   } finally {
     agent.destroy();
   }
+}
+
+const processAlive = (pid: unknown) => {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // No permission to signal it still means it is there.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+export type IdleStop = "stopping" | "busy" | "unsure" | "lost" | "gone";
+/** What `service uninstall --only-if-idle` exits with when it leaves the engine running. */
+export const HOST_BUSY_EXIT = 75;
+export const HOST_UNSURE_EXIT = 76;
+/**
+ * How long an engine may still act on an idle stop. It is shorter than the
+ * wait for its answer, so a stop that sat unread is not carried out after the
+ * asker gave up and reported the engine as left running.
+ */
+export const IDLE_STOP_WINDOW_MS = 3_000;
+
+/** Whether an idle stop that says it is good until `before` may still be carried out. */
+export const idleStopInTime = (before: unknown, now = Date.now()): boolean =>
+  typeof before === "number" && Number.isFinite(before) && now <= before;
+
+/**
+ * Stops the engine only if no turn is running. The engine decides and stops
+ * taking commands in one step, so a turn cannot start in between.
+ * - "busy": turns are running; nothing was stopped.
+ * - "unsure": it is alive but did not answer the question (an engine from
+ *   before it, or one too loaded to reply), the stop never left, or it said
+ *   the stop came too late; nothing was stopped.
+ * - "lost": the stop was sent and no answer came back, so it may be stopping.
+ * - "gone": there is no engine to stop.
+ */
+export async function stopIfIdle(
+  state: RunningHost & { pid?: unknown },
+  reason: StopReason,
+  ask: typeof askHost = askHost,
+  alive: (pid: unknown) => boolean = processAlive,
+  now: () => number = Date.now,
+): Promise<IdleStop> {
+  type Answer = { busy?: unknown; stopping?: unknown; idleStop?: unknown; late?: unknown };
+  const answer = (text: string) => JSON.parse(text) as Answer | null;
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+  // An engine that does not know `ifIdle` would stop on it whatever it is
+  // doing, so it is only sent to one that says it honours it.
+  const first = await ask(state, { action: "busy" }).then(answer).catch(() => undefined);
+  const turns = count(first?.busy);
+  if (turns === undefined) return first === undefined && !alive(state.pid) ? "gone" : "unsure";
+  if (first?.idleStop !== true) return "unsure";
+  if (turns > 0) return "busy";
+  let sent = false;
+  const stopped = await ask(state, {
+    action: "stop", reason, ifIdle: true, before: now() + IDLE_STOP_WINDOW_MS,
+  }, () => {
+    sent = true;
+  })
+    .then(answer)
+    .catch(() => undefined);
+  if (stopped?.stopping === true) return "stopping";
+  const still = count(stopped?.busy);
+  if (still !== undefined) return still > 0 ? "busy" : "unsure";
+  // A stop the engine never had, or refused as too late, was not carried out.
+  return !sent || stopped?.late === true ? "unsure" : "lost";
 }
 
 export async function waitForHostStop(

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { ConnectionsSettings } from "./ConnectionsSettings";
+import { machineUpdatesOn, setUpkeepNote } from "../model/machineUpkeep";
 import {
   REMOTE_PROVIDERS,
   type RemoteMachine,
@@ -369,6 +370,57 @@ it("compares runtime IDs even for the same version and offers updates to unknown
   );
   expect(container.textContent?.match(/Update Host/g)).toHaveLength(3);
   expect(button("Update all (3)")).toBeTruthy();
+});
+
+it("says what is being done to a machine by itself and leaves a person's own buttons usable", async () => {
+  machines = [machine];
+  describeMachines({ machine: previous });
+  await render();
+  expect(button("Update Host").disabled).toBe(false);
+  expect(button("Update all (1)")).toBeTruthy();
+  await act(async () => setUpkeepNote("machine", { kind: "updating" }));
+  expect(container.textContent).toContain("Updating by itself…");
+  // Their own setup stops the app's and goes first, so nothing is greyed out for it.
+  expect(button("Update Host").disabled).toBe(false);
+  expect(button("Reconnect").disabled).toBe(false);
+  expect(button("Update all (1)")).toBeUndefined();
+  await act(async () => setUpkeepNote("machine", { kind: "unsure" }));
+  expect(container.textContent).toContain(
+    "Can't tell if chats are running on it · press Update when it is free",
+  );
+  expect(button("Update Host").disabled).toBe(false);
+  // Waiting for chats to end is no reason to keep a person from updating now.
+  await act(async () => setUpkeepNote("machine", { kind: "waiting" }));
+  expect(container.textContent).toContain(
+    "Chats are running on it · it updates by itself when they finish",
+  );
+  expect(button("Update Host").disabled).toBe(false);
+  expect(button("Update all (1)")).toBeTruthy();
+  await act(async () => setUpkeepNote("machine"));
+  expect(container.textContent).not.toContain("by itself when they finish");
+});
+
+it("turns updates nobody asked for off and on again", async () => {
+  machines = [machine];
+  await render();
+  const toggle = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Automatic updates"]',
+    )!;
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  expect(machineUpdatesOn()).toBe(true);
+  await act(async () => toggle().click());
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(machineUpdatesOn()).toBe(false);
+  await act(async () => toggle().click());
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  expect(machineUpdatesOn()).toBe(true);
+});
+
+it("offers no switch when no machine could be updated by itself", async () => {
+  machines = [{ ...machine, endpoint: "https://home.example", ssh: undefined }];
+  await render();
+  expect(container.querySelector('button[role="switch"]')).toBeNull();
 });
 
 it("never offers to downgrade a newer host or reinstall a Windows host", async () => {

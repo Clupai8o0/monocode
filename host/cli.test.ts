@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { version } from "../package.json";
+import { askHost } from "./lifecycle";
 
 const exec = promisify(execFile);
 
@@ -88,6 +89,14 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
       writeFileSync(join(directory, "owner.lock"), String(process.pid));
       expect((await run("start")).stdout).toContain("Host started");
       expect((await run("status")).stdout).toContain("Host is running");
+      expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });
+      // An idle stop read after its asker stopped waiting is refused, and so is one that says no time at all.
+      const running = JSON.parse(readFileSync(join(directory, "running.json"), "utf8"));
+      for (const before of [Date.now() - 1, undefined]) {
+        const late = await askHost(running, { action: "stop", reason: "update", ifIdle: true, before });
+        expect(JSON.parse(late)).toEqual({ late: true });
+      }
+      expect((await run("status")).stdout).toContain("Host is running");
       await expect(run("serve")).rejects.toThrow("A host already owns");
       const before = JSON.parse((await run("connection-info")).stdout);
       expect(
@@ -126,11 +135,19 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
         "Device not found",
       );
       expect((await describe()).status).toBe(401);
-      expect((await run("stop")).stdout).toContain("Host is stopping");
+      if (runtime) {
+        // No turn is running, so an idle stop that is read in time is carried out.
+        const idle = await askHost(running, { action: "stop", reason: "update", ifIdle: true, before: Date.now() + 3_000 });
+        expect(JSON.parse(idle)).toEqual({ stopping: true });
+      } else {
+        expect((await run("stop")).stdout).toContain("Host is stopping");
+      }
       await vi.waitFor(() =>
         expect(existsSync(join(directory, "running.json"))).toBe(false),
       );
       expect((await run("status")).stdout).toContain("Host is stopped");
+      // Nothing can be cut off on a machine whose engine isn't running.
+      expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });
     } finally {
       if (existsSync(join(directory, "running.json"))) {
         const state = JSON.parse(
