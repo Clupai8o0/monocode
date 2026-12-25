@@ -313,6 +313,7 @@ function scan(line: string, depth: number, state: State, input: Input): string |
     const reason =
       scanNested(n) ??
       judgeEmptied(command, state) ??
+      (command.truncates.some((file) => overwritesSettings(tidy(withoutPwd(file)), state)) ? SETTINGS : null) ??
       judge(command.words, { depth, state, input: reads, procs: command.procs, xargs: false });
     if (reason) return reason;
     const piped = command.piped || !!commands[n + 1]?.piped;
@@ -440,6 +441,12 @@ function foldersAfter(from: string[], to: string, sure: boolean, cwd: string): s
   return folders(sure ? [] : from, reached);
 }
 
+/** A temp path, a variable that holds one, or a folder `mktemp` makes here. */
+function isTempFolder(to: string, state: State): boolean {
+  const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(to);
+  return TEMP_ROOT.test(to) || (variable ? state.temps.has(variable[1] ?? variable[2]) : isTemp(to));
+}
+
 /** Notes a `cd` into a temp folder, or to home or `/`. `certain` says the
  * command follows on from the one before, `sure` that it always runs, `next`
  * that what `&&` joins after it runs only where it led. */
@@ -459,6 +466,7 @@ function trackCd(words: Token[], state: State, certain: boolean, sure: boolean, 
   if (name === "pushd") state.saved = folders(state.saved, state.dirs);
   if (name === "cd" || name === "pushd") {
     const from = state.lost ? "" : state.cwd;
+    const before = state.dirs;
     const only = foldersAfter(state.dirs, to, true, from);
     if (!only.length) state.lost = true;
     if (next && (only.length || TEMP_ROOT.test(to))) {
@@ -467,16 +475,20 @@ function trackCd(words: Token[], state: State, certain: boolean, sure: boolean, 
     } else {
       state.dirs = foldersAfter(state.dirs, to, sure, from);
     }
-    // Unread, so it may not have left the home folder it started in.
-    if (state.start && !only.length && !TEMP_ROOT.test(to)) state.dirs = folders(state.dirs, [state.start]);
+    if (state.start && isTempFolder(to, state)) {
+      // The `cd` may fail and `;` go on: where it was counts again after the chain.
+      state.passed = folders(state.passed, before);
+    } else if (state.start && !only.length) {
+      // Unread, so it may not have left the home folder it started in.
+      state.dirs = folders(state.dirs, [state.start]);
+    }
   }
   // These may move elsewhere in ways not read here.
   if (/^(eval|source|\.)$/.test(name) && state.where === "temp") state.where = undefined;
   if (name !== "cd") return;
-  const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(to);
   const inside = !to.split("/").includes("..");
   if (HOME.test(to)) state.where = "home";
-  else if (certain && at === 0 && inside &&(TEMP_ROOT.test(to) || (variable && state.temps.has(variable[1] ?? variable[2])))) {
+  else if (certain && at === 0 && inside && isTempFolder(to, state)) {
     state.where = "temp";
   } else if (!(state.where === "temp" && inside && !/^[/~$-]/.test(to))) {
     state.where = undefined;
@@ -1079,7 +1091,7 @@ function judge(words: Token[], ctx: Context): string | null {
       break;
     }
   }
-  const paths = words.slice(at).map((token) => tidy(token.text));
+  const paths = words.slice(at).map((token) => tidy(withoutPwd(token.text)));
   const argv = paths.map((path) => relative(path, ctx.state.cwd));
   if (argv.length === 0) return null;
   // A path into the project stays one, wherever a `cd` went before it. Only
@@ -1112,7 +1124,7 @@ function judge(words: Token[], ctx: Context): string | null {
   }
   if ((name === "kubectl" || name === "oc") && positionals(argv.slice(1), KUBE_VALUES)[0] === "exec") {
     const dashes = argv.indexOf("--");
-    return dashes > 0 ? inside(dashes + 1) : null;
+    return dashes > 0 ? inside(dashes + 1, contained(ctx)) : null;
   }
   if (name === "xargs") {
     let i = 1;
@@ -1143,7 +1155,8 @@ function judge(words: Token[], ctx: Context): string | null {
     if (argv[i] === "compose") i = positional(argv, i + 1, DOCKER_VALUES);
     if (argv[i] === "exec" || (compose && argv[i] === "run")) {
       const container = positional(argv, i + 1, ["-e", "-u", "-w", "--env", "--user", "--workdir", "--env-file"]);
-      return inside(container + 1);
+      // `compose run` often mounts the project; `exec` is read as `ssh` is.
+      return inside(container + 1, argv[i] === "exec" ? contained(ctx) : {});
     }
     if (argv[i] === "run") return inside(positional(argv, i + 1, RUN_VALUES) + 1) ?? dangerousArgv(argv, ctx);
   }
@@ -1161,6 +1174,11 @@ function judge(words: Token[], ctx: Context): string | null {
     if (texts.some((text) => SQL_LOSS.test(text) || text.split(";").some(changesEveryRow))) return DATA;
   }
   return dangerousArgv(argv, ctx);
+}
+
+/** Inside a container: nothing about the folders and variables here holds. */
+function contained(ctx: Context): Partial<Context> {
+  return { state: { ...fresh(""), blind: ctx.state.blind } };
 }
 
 /** `sudo -n true`, `-v`, `-l`, `-k`: asks about rights, runs nothing. */
@@ -1351,7 +1369,7 @@ function insideBuild(parts: string[]): boolean {
 const BUILD_ROOTS = new Set(["node_modules", ".next", "target", "dist", ".cache", ".turbo", "DerivedData"]);
 
 function withoutPwd(path: string): string {
-  return path.replace(/^(\$PWD|\$\{PWD\})(\/|$)/, "./");
+  return path.replace(/^(\$PWD|\$\{PWD\})(?=\/|$)/, ".");
 }
 
 /** Secrets and databases: nothing writes these again. */
@@ -1393,6 +1411,40 @@ function needsAskingAt(path: string, state: State): boolean {
   return /[*?]/.test(last) && !JUNK_GLOB.test(last) && !insideBuild(parts);
 }
 
+/** A dotfile directly in a home folder, or anything in a folder of keys and
+ * logins. */
+const PERSONAL_SETTING =
+  /^(~|\$HOME|\$\{HOME\}|\/(Users|home)\/[^/]+)\/(\.[^/]+$|(\.ssh|\.gnupg|\.aws|\.kube|\.config\/gh)(\/|$))/i;
+const BACKUP = /\.(bak|backup|orig|old|save)$/i;
+
+/** Writing over `path` would lose someone's own settings or keys. */
+function overwritesSettings(path: string, state: State): boolean {
+  if (BACKUP.test(path)) return false;
+  const named = relative(path, state.cwd);
+  // `../../.zshrc` leaves the project without a `cd`.
+  const from = state.cwd && !/^[/~$]/.test(named) && climbs(named) ? joined(state.cwd, named, state.cwd) : named;
+  return inFolders(from, state).some(([at]) => PERSONAL_SETTING.test(at.startsWith("/") ? normalize(at) : at));
+}
+
+/** The files `cp`, `mv`, `install`, `ln -f`, `tee`, `dd` or `truncate` write over. */
+function overwritten(name: string, argv: string[]): string[] {
+  const rest = argv.slice(1);
+  const { short, long } = flags(argv);
+  if (name === "tee") return short.has("a") || long.has("append") ? [] : operands(argv);
+  if (name === "dd") return rest.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3));
+  if (name === "truncate") return positionals(rest, ["-s", "-r", "--size", "--reference"]);
+  if (!/^(cp|mv|install|ln)$/.test(name) || (name === "ln" && !short.has("f") && !long.has("force"))) return [];
+  const files = operands(argv);
+  const flag = rest.findIndex((arg) => arg === "-t" || arg.startsWith("--target-directory"));
+  const target = flag < 0 ? undefined : (rest[flag].split("=")[1] ?? rest[flag + 1]);
+  const to = target ?? (files.length > 1 ? files.pop()! : undefined);
+  if (to === undefined) return [];
+  // Into a folder, each file keeps its name.
+  const folder = target !== undefined || to === "." || to.endsWith("/") || HOME.test(to);
+  return folder ? [to, ...files.map((file) => `${to.replace(/\/$/, "")}/${base(file)}`)] : [to];
+}
+
+const SETTINGS = "It writes over your own settings or keys.";
 const DELETES = "It deletes files for good.";
 const GIT_LOSES = "It throws away git work that cannot be brought back.";
 const REMOTE = "It rewrites or deletes what is on the git remote.";
@@ -1511,7 +1563,24 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
   const has = (...words: string[]) => words.some((word) => rest.includes(word));
   const sub = rest.filter((arg) => !arg.startsWith("-"));
 
+  if (overwritten(name, argv).some((path) => overwritesSettings(path, ctx.state))) return SETTINGS;
+  const gone = (path: string) => safeToDelete(path, ctx.state);
+
   switch (name) {
+    case "unlink":
+      return operands(argv).some((target) => needsAsking(target, ctx.state)) ? DELETES : null;
+    case "tar": {
+      if (!has("--remove-files")) return null;
+      const sources: string[] = [];
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i];
+        // Sources would be read from another folder.
+        if (arg === "-C" || arg.startsWith("--directory")) return DELETES;
+        if (/^-[A-Za-z]*f$/.test(arg) || arg === "--file" || (i === 0 && /^[A-Za-z]*f[A-Za-z]*$/.test(arg))) i++;
+        else if (!arg.startsWith("-") && !(i === 0 && /^[cvzjJ]+$/.test(arg))) sources.push(arg);
+      }
+      return sources.length > 0 && sources.every(gone) ? null : DELETES;
+    }
     case "sudo":
     case "doas":
     case "su":
@@ -1538,6 +1607,10 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
       return targets.some((target) => !TEMP_ROOT.test(target) && !target.endsWith(".log")) ? DATA : null;
     }
     case "rsync": {
+      if (has("--remove-source-files", "--remove-sent-files") && !rsyncDryRun(rest)) {
+        const paths = rest.filter((arg, i) => !arg.startsWith("-") && !RSYNC_VALUED.test(rest[i - 1] ?? ""));
+        if (paths.length < 2 || !paths.slice(0, -1).every(gone)) return DELETES;
+      }
       if (!rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg))) return null;
       // An option not listed may take a value or write files of its own.
       if (rsyncDryRun(rest)) return null;

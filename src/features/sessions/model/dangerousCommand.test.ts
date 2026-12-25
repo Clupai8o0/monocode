@@ -827,6 +827,78 @@ describe("commands a full-access Mono still asks about", () => {
     expect(dangerReason(command)).toBeNull();
   });
 
+  const home = { cwd: "/Users/x" };
+  const project = { cwd: "/Users/x/work/proj" };
+
+  it.each([
+    'rm "$PWD/.zshrc"',
+    "rm ${PWD}/.zshrc",
+    "chmod -R 777 $PWD",
+    "echo 'export A=1' > .zshrc",
+    "echo x > ~/.zshrc",
+    "echo k > .ssh/authorized_keys",
+    "mv a .zshrc",
+    "cp a ~/.gitconfig",
+    "cp /dev/null .zshrc",
+    "cp /tmp/.zshrc ~/",
+    "ln -sf a .bashrc",
+    "echo x | tee .npmrc",
+    "dd if=a of=$HOME/.aws/credentials",
+    "truncate -s 0 .profile",
+    "install -m 600 a .config/gh/hosts.yml",
+    "cd ~ && echo x > .zshrc",
+    "unlink .zshrc",
+    "tar --remove-files -cf a.tar Documents",
+    "rsync -a --remove-source-files Documents/ /tmp/a/",
+    "shred -u Documents/a.pdf",
+    "cd /tmp/x; rm -rf build",
+    "cd /tmp/x\nrm -rf build",
+    "T=$(mktemp -d); cd $T; rm -rf build",
+  ])("asks from home: %s", (command) => {
+    expect(dangerReason(command, home)).not.toBeNull();
+  });
+
+  it.each([
+    "echo 'export A=1' >> ~/.zshrc",
+    "cp .zshrc .zshrc.bak",
+    "echo x | tee -a .zshrc",
+    "echo hi > notes.txt",
+    "echo x > /tmp/a",
+    "unlink /tmp/a",
+    "cd /tmp/x && rm -rf build",
+    "T=$(mktemp -d); cd $T && ls && rm -rf build; rm -rf $T",
+    'cd "$(mktemp -d)" && git init && rm a.txt',
+    "docker exec c rm app.log",
+    "docker exec -w /app c rm -rf dist",
+    "kubectl exec p -- rm app.log",
+  ])("runs from home: %s", (command) => {
+    expect(dangerReason(command, home)).toBeNull();
+  });
+
+  it("reads $PWD as the folder a cd led to", () => {
+    expect(dangerReason("cd ~/Documents && rm $PWD/a.pdf", project)).not.toBeNull();
+    expect(dangerReason("echo x > ../../.zshrc", project)).not.toBeNull();
+  });
+
+  it.each([
+    "rm $PWD/src/old.ts",
+    'rm -rf "$PWD/node_modules"',
+    "echo x > .env.example",
+    "echo x > .gitignore",
+    "cp a .eslintrc",
+    "unlink dist/a.js",
+    "docker exec c rm app.log",
+  ])("runs in a project: %s", (command) => {
+    expect(dangerReason(command, project)).toBeNull();
+  });
+
+  it("judges a command in a container as ssh does", () => {
+    const inner = "sh -c 'cd /app && rm -rf node_modules'";
+    for (const opts of [{}, home, project]) {
+      expect(dangerReason(`docker exec c ${inner}`, opts)).toBe(dangerReason(`ssh h "${inner}"`, opts));
+    }
+  });
+
   it("stays fast with many temp variables", () => {
     const line = Array.from({ length: 20_000 }, (_, i) => `A${i}=/tmp/a; `).join("");
     const start = performance.now();
