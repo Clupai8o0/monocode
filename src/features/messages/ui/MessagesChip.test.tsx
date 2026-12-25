@@ -117,7 +117,7 @@ describe("Messages", () => {
     expect(chip()).toBeNull();
   });
 
-  it("opens 100 newest rows from 500, then shows older pages", () => {
+  it("opens 50 newest rows from 500, then shows older pages", () => {
     const entries = Array.from({ length: 500 }, (_, at) => ({
       ...app, id: String(at), text: `preview ${at}`, status: "delivered", at, updatedAt: at,
     }));
@@ -130,17 +130,17 @@ describe("Messages", () => {
       const start = performance.now();
       click(chip());
       durations.push(performance.now() - start);
-      expect(rows()).toHaveLength(100);
+      expect(rows()).toHaveLength(50);
       if (i < 2) {
         click(chip());
       }
     }
     expect(panel().closest('[role="dialog"]')?.getAttribute("aria-label")).toBe("Messages");
     expect(rows()[0].textContent).toContain("preview 499");
-    expect(rows()[99].textContent).toContain("preview 400");
+    expect(rows()[49].textContent).toContain("preview 450");
     expect(durations.sort((a, b) => a - b)[1]).toBeLessThan(250);
     click(button("Show older"));
-    expect(rows()).toHaveLength(200);
+    expect(rows()).toHaveLength(100);
   });
 
   it("filters the count and feed, marks seen, and opens the recipient by id", () => {

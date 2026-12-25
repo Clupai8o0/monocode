@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageEntry, MessageParty } from "./messageLog";
-import { nameParties, peerNamed, type KnownSession } from "./messageParties";
+import { nameParties, peerReceiver, type KnownSession } from "./messageParties";
 
 const open: KnownSession = { id: "a", title: "claude · Fix login", cwd: "/work/tempo", harness: "claude" };
 const saved: KnownSession = { id: "b", title: "codex · API review", cwd: "/work/yap", harness: "codex" };
@@ -34,8 +34,18 @@ describe("nameParties", () => {
     const other: KnownSession = { ...open, id: "x", title: "codex · Fix login", harness: "codex" };
     expect(to({ name: "Fix login" }, [other, open]).sessionId).toBe("a");
     expect(to({ name: "Fix login" }, [other]).sessionId).toBeUndefined();
-    expect(peerNamed([other, open], "Fix login [dda107]")?.id).toBe("a");
-    expect(peerNamed([open, { ...open, id: "c" }], "Fix login")).toBeUndefined();
+  });
+
+  it("finds the receiver when sending, never the sender, and keeps every project it could be", () => {
+    const twin = { ...open, id: "c", cwd: "/clients/x" };
+    const a = { sessionId: "a", cwd: "/work/tempo" };
+    expect(peerReceiver([open, saved], "Fix login [dda107]")).toEqual(a);
+    expect(peerReceiver([open, twin], "Fix login", "c")).toEqual(a);
+    expect(peerReceiver([open], "Fix login", "a")).toEqual({});
+    const maybe = peerReceiver([open, twin], "Fix login");
+    expect(maybe).toEqual({ maybe: ["/work/tempo", "/clients/x"] });
+    // The client twin is no longer known: still not taken for the personal one.
+    expect(to({ name: "Fix login", ...maybe }, [open])).toEqual({ name: "Fix login", harness: "claude", ...maybe });
   });
 
   it("keeps a title that ends in brackets apart from the one without", () => {

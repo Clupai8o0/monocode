@@ -292,7 +292,7 @@ import {
   sendToAllAdapter,
 } from "../features/messages/model/sendCandidates";
 import { setMessageProjectResolver, setMessageReceiverResolver } from "../features/messages/model/messageLog";
-import { peerNamed } from "../features/messages/model/messageParties";
+import { peerReceiver } from "../features/messages/model/messageParties";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
 import {
@@ -17697,10 +17697,9 @@ function Workspace({
     setMessageProjectResolver(
       (id) => sessionsRef.current.find((s) => s.id === id)?.cwd,
     );
-    setMessageReceiverResolver((name) => {
-      const chat = peerNamed(sessionsRef.current, name);
-      return chat && { sessionId: chat.id, cwd: chat.cwd };
-    });
+    setMessageReceiverResolver((name, senderId) =>
+      peerReceiver(sessionsRef.current, name, senderId),
+    );
   }, []);
   const messagesSendToAll = useMemo(
     () =>

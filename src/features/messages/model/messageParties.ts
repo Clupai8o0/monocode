@@ -49,11 +49,13 @@ function named(titles: Titles, name: string, kind: MessageEntry["kind"]): readon
   return exact.length ? exact : find(name.replace(/ \[[0-9a-f]+\]$/, ""));
 }
 
-/** The one Claude chat a message sent to `name` can mean, if there is just one. */
-export function peerNamed(sessions: Iterable<KnownSession>, name: string): KnownSession | undefined
+/** The open chat a direct message to `name` went to, or the projects it could be in when several fit. */
+export function peerReceiver(open: readonly KnownSession[], name: string, senderId?: string): MessageParty
 {
-  const found = named(byTitle(sessions), fromTitle(name).name, "peer");
-  return found.length === 1 ? found[0] : undefined;
+  const others = open.filter(({ id }) => id !== senderId);
+  const found = named(byTitle(others), fromTitle(name).name, "peer");
+  return found.length > 1 ? { maybe: found.map(({ cwd }) => cwd) }
+    : found.length ? { sessionId: found[0].id, cwd: found[0].cwd } : {};
 }
 
 /**
@@ -76,14 +78,15 @@ export function nameParties(entries: readonly MessageEntry[], sessions: readonly
     // An address like uds:/tmp/cc-socks/123.sock means nothing to a reader.
     const address = !!party.name && /^[a-z]+:\//.test(party.name);
     const stored = party.name && !address ? fromTitle(party.name) : undefined;
-    const found = !party.sessionId && stored ? named(titles, stored.name, kind) : [];
+    // Several chats fitted when it was sent: one of them missing now doesn't settle which it was.
+    const found = !party.sessionId && !party.maybe && stored ? named(titles, stored.name, kind) : [];
     const known = party.sessionId ? byId.get(party.sessionId) : found.length === 1 ? found[0] : undefined;
     return {
       sessionId: party.sessionId ?? known?.id,
       cwd: party.cwd ?? known?.cwd,
       name: known ? sessionDisplayTitle(known.title, known.harness) : stored?.name,
       harness: known?.harness ?? stored?.harness ?? (kind === "peer" ? "claude" : undefined),
-      ...(found.length > 1 ? { maybe: found.map(({ cwd }) => cwd) } : {}),
+      ...(party.maybe ? { maybe: party.maybe } : found.length > 1 ? { maybe: found.map(({ cwd }) => cwd) } : {}),
     };
   };
 

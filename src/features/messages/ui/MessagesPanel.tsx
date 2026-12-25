@@ -22,7 +22,7 @@ type MessagesPanelProps = SendProps & {
   onClose(): void;
 };
 
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 50;
 const kinds = { peer: "Message", app: "App send", handback: "Handback", all: "Send to all" };
 const statuses = { delivered: "Delivered", sent: "Sent", failed: "Failed" };
 const textButton = "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50";

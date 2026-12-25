@@ -284,13 +284,17 @@ describe("a receiver known by name", () => {
   beforeEach(async () => {
     const chats: Record<string, string> = { A: "/work", B: "/clients/b" };
     (await import("./messageLog")).setMessageReceiverResolver((name) =>
-      chats[name] ? { sessionId: name, cwd: chats[name] } : undefined);
+      name === "Twin" ? { maybe: Object.values(chats) } : chats[name] ? { sessionId: name, cwd: chats[name] } : {});
   });
-  afterEach(async () => (await import("./messageLog")).setMessageReceiverResolver(() => undefined));
+  afterEach(async () => (await import("./messageLog")).setMessageReceiverResolver(() => ({})));
 
   it("is noted when sent, so a client chat stays hidden after it is renamed or closed", async () => {
     send("B", 100);
     expect(messageLog()[0].to).toEqual({ name: "B", sessionId: "B", cwd: "/clients/b" });
+    expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
+    send("Twin", 150);
+    resetMessageLogForTest();
+    expect(messageLog()[0].to.maybe).toEqual(["/work", "/clients/b"]);
     expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
     expect(send("Elsewhere", 200).to).toEqual({ name: "Elsewhere" });
   });
@@ -302,5 +306,12 @@ describe("a receiver known by name", () => {
     expect(messageLog()).toHaveLength(2);
     expect(messageLog().find(({ id }) => id === first.id)?.status).toBe("delivered");
     expect(messageLog().find(({ id }) => id === second.id)?.status).toBe("sent");
+  });
+
+  it("lets the receipt correct a wrong guess instead of listing the message twice", () => {
+    send("A", 100);
+    recordPeerReceive({ to: { sessionId: "other-window", cwd: "/work" }, fromName: "P", fromSessionId: "p", body: "same", at: 200 });
+    expect(messageLog()).toHaveLength(1);
+    expect(messageLog()[0]).toMatchObject({ to: { sessionId: "other-window" }, status: "delivered" });
   });
 });

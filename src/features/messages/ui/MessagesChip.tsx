@@ -30,7 +30,7 @@ export function MessagesChip(props: MessagesChipProps)
   return useFeature("messages") ? <EnabledChip {...props} /> : null;
 }
 
-// Marking a page seen should only re-render the count, not all 100 rows.
+// Marking a page seen should only re-render the count, not every row.
 function Unseen({ entries }: { entries: readonly MessageEntry[] })
 {
   const seen = useSyncExternalStore(subscribeMessageLog, messagesSeenAt, messagesSeenAt);
