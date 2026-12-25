@@ -202,8 +202,9 @@ export class Terminals {
     this.all.delete(terminal.id);
     if (!terminal.ended && terminal.child.pid) {
       // The shell runs in its own session. It hangs up when its terminal goes.
+      // Only this signal does it on Linux: `script` holds back the others, or waits for the shell, which ignores them.
       try {
-        process.kill(-terminal.child.pid, "SIGTERM");
+        process.kill(-terminal.child.pid, "SIGKILL");
       } catch {
         // It ended by itself.
       }
