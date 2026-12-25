@@ -1,0 +1,52 @@
+{
+  "name": "machine-keeper-b",
+  "timeoutMs": 420000,
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "Connections" },
+    { "do": "click", "text": "Connections" },
+    {
+      "do": "waitFor",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "Keeper test"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-machine-updates-switch][aria-checked=\"true\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "Updating by itself",
+      "timeout": 60000
+    },
+    { "do": "snapshot", "name": "01-updating-by-itself" },
+    {
+      "do": "waitFor",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "up to date",
+      "timeout": 240000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "Updating by itself",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "update available"
+    },
+    {
+      "do": "node",
+      "name": "engine-replaced",
+      "script": "tests/smoke/machine-keeper-check.mjs",
+      "args": ["changed", "{{appData}}/keeper-build.txt"],
+      "timeout": 60000
+    },
+    { "do": "snapshot", "name": "02-updated" },
+    { "do": "quit" }
+  ]
+}

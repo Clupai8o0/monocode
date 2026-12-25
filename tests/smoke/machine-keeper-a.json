@@ -1,0 +1,65 @@
+{
+  "name": "machine-keeper-a",
+  "timeoutMs": 420000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "Connections" },
+    { "do": "click", "text": "Connections" },
+    {
+      "do": "waitFor",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "Add machine"
+    },
+    { "do": "expectNot", "selector": "[data-machine-updates-switch]" },
+    { "do": "click", "text": "Add machine" },
+    {
+      "do": "type",
+      "selector": "input[placeholder^=\"user@\"]",
+      "text": "mc-keeper@orb"
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder^=\"Optional, e.g.\"]",
+      "text": "Keeper test"
+    },
+    { "do": "snapshot", "name": "01-address" },
+    {
+      "do": "measure",
+      "name": "machine-set-up",
+      "timeout": 240000,
+      "action": { "do": "click", "text": "Connect" },
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "up to date"
+    },
+    {
+      "do": "expect",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "Keeper test"
+    },
+    {
+      "do": "expect",
+      "in": "[data-setting-id=\"remote-machines\"]",
+      "text": "SSH · mc-keeper@orb"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-machine-updates-switch][aria-checked=\"true\"]"
+    },
+    { "do": "snapshot", "name": "02-machine-added" },
+    {
+      "do": "node",
+      "name": "engine-on-machine",
+      "script": "tests/smoke/machine-keeper-check.mjs",
+      "args": ["save", "{{appData}}/keeper-build.txt"],
+      "timeout": 60000
+    },
+    { "do": "quit", "save": true }
+  ]
+}
