@@ -142,9 +142,10 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
       } else {
         expect((await run("stop")).stdout).toContain("Host is stopping");
       }
+      // The idle stop answers before the engine is down, so this waits for it.
       await vi.waitFor(() =>
         expect(existsSync(join(directory, "running.json"))).toBe(false),
-      );
+      { timeout: 20_000, interval: 50 });
       expect((await run("status")).stdout).toContain("Host is stopped");
       // Nothing can be cut off on a machine whose engine isn't running.
       expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });

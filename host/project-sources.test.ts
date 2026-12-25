@@ -256,8 +256,11 @@ printf 'Receiving objects:   7%%\\r' >&2; sleep 30`);
     const { id } = await one.clone("phone", { from: "me/app", folder: work }, see);
     await vi.waitFor(() => expect(read("pid")).not.toBe(""), { timeout: 5_000 });
     expect(one.clones("other")).toEqual([]);
+    // A stop of the engine would cut it off, so it is counted until it is gone.
+    expect(one.runningCount).toBe(1);
     await expect(one.stop("other", id)).rejects.toThrow("This copy is already gone");
     await one.stop("phone", id);
+    expect(one.runningCount).toBe(0);
     expect(alive(Number(read("pid")))).toBe(false);
     expect(existsSync(join(work, "app"))).toBe(false);
     expect(one.clones("phone")).toEqual([]);

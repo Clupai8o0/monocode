@@ -171,11 +171,18 @@ export class ProjectSources {
   private readonly jobs = new Map<string, Job>();
   private listed?: { at: number; answer: Repos };
   private listing?: Promise<Repos>;
+  /** Set when the engine takes no more work: no copy or new project starts from then on. */
+  closed = false;
 
   constructor(
     private readonly open: (cwd: string) => Promise<{ id: string }>,
     private readonly options: { env?: () => NodeJS.ProcessEnv; stallMs?: number } = {},
   ) {}
+
+  /** Copies that still run. An update would cut them off. */
+  get runningCount(): number {
+    return this.running().length;
+  }
 
   async sources(projects: readonly string[], limits: SourceLimits): Promise<HostProjectSources> {
     const { github, repos } = await this.repos();
@@ -191,6 +198,7 @@ export class ProjectSources {
     asked: { from: unknown; folder: unknown; name?: unknown },
     limits: SourceLimits,
   ): Promise<HostProjectClone> {
+    if (this.closed) throw new Error("Host is stopping");
     const from = link(asked.from);
     const folder = place(asked.folder, limits);
     const parts = from.path.split("/");
@@ -246,6 +254,7 @@ export class ProjectSources {
   }
 
   async create(asked: { folder: unknown; name: unknown }, limits: SourceLimits): Promise<{ id: string }> {
+    if (this.closed) throw new Error("Host is stopping");
     const folder = place(asked.folder, limits);
     const name = folderName(asked.name);
     const dest = join(folder, name);

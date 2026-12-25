@@ -405,17 +405,25 @@ take_lock() {
       if mkdir "$BASE/install.lock.d" 2>/dev/null; then return 0; fi
       # Nothing clears this kind after a power cut. One far older than any
       # setup takes was left behind, and would block this machine for good.
+      left_behind "$BASE/install.lock.d" || return 1
       # It is taken over by one waiter at a time: a second one would remove
-      # the lock the first had just made.
-      mkdir "$BASE/install.lock.old" 2>/dev/null || return 1
+      # the lock the first had just made. A waiter cut off in the middle
+      # leaves its marker; that one is cleared by its age as well.
+      if ! mkdir "$BASE/install.lock.old" 2>/dev/null; then
+        if left_behind "$BASE/install.lock.old"; then rmdir "$BASE/install.lock.old" 2>/dev/null || :; fi
+        return 1
+      fi
       taken=1
-      if [ -n "$(find "$BASE/install.lock.d" -prune -mmin +30 2>/dev/null)" ]; then
+      if left_behind "$BASE/install.lock.d"; then
         rmdir "$BASE/install.lock.d" 2>/dev/null || :
         if mkdir "$BASE/install.lock.d" 2>/dev/null; then taken=0; fi
       fi
       rmdir "$BASE/install.lock.old" 2>/dev/null || :
       return "$taken" ;;
   esac
+}
+left_behind() {
+  [ -n "$(find "$1" -prune -mmin +30 2>/dev/null)" ]
 }
 drop_lock() {
   if [ "$lock_type" = pid ]; then rm -f "$BASE/install.pid"; fi

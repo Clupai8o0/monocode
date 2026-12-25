@@ -339,6 +339,8 @@ export class HostEngine {
   readonly mirror: NodeMirror;
   /** Git steps that run now. No chat starts in a checkout while one changes it. */
   private readonly gitSteps = new Set<{ projectId: string; folder?: string }>();
+  /** Steps that run now and are in no chat's way, such as a push. */
+  private steps = 0;
   private running = new Map<
     string,
     { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean; error?: string }
@@ -495,6 +497,7 @@ export class HostEngine {
     action: () => Promise<T>,
     folder?: string,
   ): Promise<T> {
+    if (this.closing) throw new Error("Host is stopping");
     if (this.gitStepIn(projectId, folder))
       throw new Error(folder === undefined
         ? "A branch switch is already in progress"
@@ -575,19 +578,35 @@ export class HostEngine {
     return this.watches.size;
   }
 
-  /** Turns a stop would cut off. An automatic update waits until this is zero. */
+  /**
+   * Work a stop would cut off: turns, a phone's open terminals, projects being
+   * copied, and git steps. An automatic update waits until this is zero.
+   */
   get busyCount(): number {
-    return this.running.size;
+    return this.running.size + this.gitSteps.size + this.steps + this.terminals.openCount + this.sources.runningCount;
   }
 
   /**
-   * Takes no more commands if no turn is running, so the stop that follows
-   * cuts nothing off. While one runs it changes nothing and says false.
+   * Takes no more work if none is running, so the stop that follows cuts
+   * nothing off. While some runs it changes nothing and says false.
    */
   closeIfIdle(): boolean {
-    if (this.running.size > 0) return false;
+    if (this.busyCount > 0) return false;
     this.closing = true;
+    this.terminals.closed = true;
+    this.sources.closed = true;
     return true;
+  }
+
+  /** Runs a step that changes no folder here, such as a push, and counts it as work while it runs. */
+  async whileBusy<T>(action: () => Promise<T>): Promise<T> {
+    if (this.closing) throw new Error("Host is stopping");
+    this.steps++;
+    try {
+      return await action();
+    } finally {
+      this.steps--;
+    }
   }
 
   /** Where the next watch continues from. */

@@ -451,7 +451,12 @@ unix("a lock left behind long ago, by a machine that lost power, is taken over",
   mkdirSync(taking);
   expect(take().status).toBe(1);
   expect(Date.now() - statSync(lock).mtimeMs).toBeGreaterThan(30 * 60_000);
-  rmSync(taking, { recursive: true });
+  // That one was cut off in the middle and left its marker. Old enough, the
+  // marker is cleared by the next to come, and the one after takes the lock.
+  utimesSync(taking, old, old);
+  expect(take().status).toBe(1);
+  expect(existsSync(taking)).toBe(false);
+  expect(Date.now() - statSync(lock).mtimeMs).toBeGreaterThan(30 * 60_000);
   const taken = take();
   expect(taken.status, taken.stderr).toBe(0);
   expect(taken.stdout).toBe("held\n");

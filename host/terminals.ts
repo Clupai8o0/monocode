@@ -59,14 +59,22 @@ function whole(text: string, at: number): number {
 
 export class Terminals {
   private readonly all = new Map<string, Open>();
+  /** Set when the engine takes no more work: none opens from then on. */
+  closed = false;
 
   constructor(private readonly shell = process.env.SHELL || userInfo().shell || "/bin/sh") {}
+
+  /** Those whose shell still runs. An update would end them. */
+  get openCount(): number {
+    return [...this.all.values()].filter((one) => !one.ended).length;
+  }
 
   /** With `reuse`, the newest one that already runs in that place, if there is one. */
   open(
     device: string, place: { projectId: string; cwd: string }, cols: unknown, rows: unknown, reuse = false,
   ): HostTerminal {
     if (!TERMINALS_WORK) throw new Error("This machine can't open a terminal");
+    if (this.closed) throw new Error("Host is stopping");
     const wide = side(cols, 500);
     const high = side(rows, 300);
     const mine = [...this.all.values()].filter((one) => one.device === device);

@@ -958,7 +958,9 @@ export function createHostRpc(
         const shares = params.action === "push" || params.action === "createPr";
         result = await once(device.id, params.commandId, async () => {
           const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-          return (await (shares ? act(cwd) : engine.withIdleProject(project.id, () => act(cwd), cwd))) ?? null;
+          return (await (shares
+            ? engine.whileBusy(() => act(cwd))
+            : engine.withIdleProject(project.id, () => act(cwd), cwd))) ?? null;
         });
         break;
       }
