@@ -75,6 +75,7 @@ const {
   hasClaudeLiveWork,
 } = await import("./claude");
 import type { HarnessEvent } from "../../core/types";
+import { setDangerGuard } from "../../core/dangerGuard";
 import type { RuntimeMode, TurnIntent } from "../../../../features/sessions/model/session";
 
 function parse() {
@@ -1756,6 +1757,60 @@ describe("claude background tasks", () => {
     expect(requests).not.toContainEqual({ subtype: "stop_task", task_id: "b7" });
     expect(requests.at(-1)).toEqual({ subtype: "interrupt" });
     expect(hasClaudeLiveWork("s1")).toBe(true);
+  });
+});
+
+describe("claude guarded full access", () => {
+  afterEach(() => setDangerGuard(() => false));
+
+  it("runs ordinary tools and asks before a command that cannot be undone", async () => {
+    setDangerGuard((sessionId) => sessionId === "s1");
+    const { events, turn } = await startTurn("s1", { runtimeMode: "full-access" });
+    // Not bypass: every tool call comes back to the client, which decides.
+    expect(spawned[0]).toContain("default");
+    expect(spawned[0]).not.toContain("bypassPermissions");
+    const ask = (id: string, tool: string, input: Record<string, unknown>) =>
+      emit({
+        type: "control_request",
+        request_id: id,
+        request: { subtype: "can_use_tool", tool_name: tool, tool_use_id: id, input },
+      });
+    const answer = (id: string) =>
+      parse().find(
+        (message) =>
+          (message.response as Record<string, unknown>)?.request_id === id,
+      );
+    ask("write_1", "Write", { file_path: "/elsewhere/new.ts", content: "x" });
+    ask("bash_1", "Bash", { command: "npm test && git push origin feature" });
+    await waitFor(() => !!answer("write_1") && !!answer("bash_1"), "ordinary tools");
+    for (const id of ["write_1", "bash_1"])
+      expect(answer(id)).toMatchObject({
+        response: { response: { behavior: "allow" } },
+      });
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+
+    ask("bash_2", "Bash", { command: "git push --force origin main" });
+    await waitFor(
+      () => events.some((event) => event.type === "approval.requested"),
+      "approval UI",
+    );
+    expect(answer("bash_2")).toBeUndefined();
+    const approval = events.find((event) => event.type === "approval.requested")!;
+    respondClaudeApproval("s1", approval.requestId, "deny");
+    await waitFor(() => !!answer("bash_2"), "denial");
+    expect(answer("bash_2")).toMatchObject({
+      response: { response: { behavior: "deny" } },
+    });
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+  });
+
+  it("leaves other full-access sessions on bypass", async () => {
+    setDangerGuard((sessionId) => sessionId === "another");
+    const { turn } = await startTurn("s1", { runtimeMode: "full-access" });
+    expect(spawned[0]).toContain("bypassPermissions");
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
   });
 });
 

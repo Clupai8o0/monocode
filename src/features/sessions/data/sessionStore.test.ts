@@ -19,6 +19,7 @@ import {
   recordToSession,
   sanitizeSessionForPersist,
   shouldPersistSession,
+  STALE_QUEUE_MS,
 } from "./sessionStore";
 
 it("persists sidebar visibility without making the session ephemeral", () => {
@@ -1219,5 +1220,32 @@ it("saves the exact CI context alongside the compact user message", () => {
     role: "user",
     text: "Fix 1 failed CI check for acme/web PR #42.",
     ciContext: context,
+  });
+});
+
+describe("a queue read back after a restart", () => {
+  const reload = (status: Session["queueStatus"], age = 0) => {
+    const session = newSession("cursor", "/tmp/project");
+    session.queuedMessages = [{ id: "q", text: "Then run the tests", attachments: [] }];
+    session.queueStatus = status;
+    const saved = sanitizeSessionForPersist(session);
+    return recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: Date.now() - age })),
+    );
+  };
+
+  it("keeps going when nothing paused it", () => {
+    expect(reload("active").queueStatus).toBe("active");
+    expect(reload(undefined).queueStatus).toBe("active");
+    expect(reload("resuming").queueStatus).toBe("active");
+  });
+
+  it("stays paused when it was paused before the quit", () => {
+    expect(reload("paused").queueStatus).toBe("paused");
+  });
+
+  it("waits for Resume when nobody touched the chat for over a day", () => {
+    expect(reload("active", STALE_QUEUE_MS + 1_000).queueStatus).toBe("paused");
+    expect(reload("active", STALE_QUEUE_MS - 60_000).queueStatus).toBe("active");
   });
 });

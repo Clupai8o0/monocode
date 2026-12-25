@@ -40,7 +40,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it("prepares quiet chats once, then adds supervised habits due strictly in the future", async () => {
+it("prepares quiet chats once, then adds full-access habits due strictly in the future", async () => {
   await Promise.all([seedStarterHabits(prepare), seedStarterHabits(prepare)]);
   expect(prepare).toHaveBeenCalledTimes(3);
   expect(markers()).toHaveLength(3);
@@ -54,9 +54,12 @@ it("prepares quiet chats once, then adds supervised habits due strictly in the f
     expect(list).toHaveLength(1);
     const [habit] = list;
     expect(habit).toMatchObject({
-      name, enabled: true, runtimeMode: "supervised",
+      name, enabled: true,
       schedule: { scheduleKind: "weekly", dayOfWeek, time },
     });
+    // No saved mode: the run uses full access, and still asks before a
+    // command that cannot be undone.
+    expect(habit.runtimeMode).toBeUndefined();
     expect(habit.nextRunAt).toBeGreaterThan(now);
     expect(dueHabits(list, now).run).toEqual([]);
     expect(habit.instructions).toContain(command);

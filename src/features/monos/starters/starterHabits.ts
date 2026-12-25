@@ -100,7 +100,6 @@ async function seedHabit(spec: (typeof WEEKLY)[number], prepare: Prepare) {
       },
       Date.now(),
     );
-    habit.runtimeMode = "supervised";
     await writeAgentFile(
       id,
       "habits.json",

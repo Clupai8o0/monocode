@@ -237,7 +237,7 @@ describe("Mono database pagination and writes", () => {
     });
   });
 
-  it("persists queued messages and attachment bytes, then recovers them paused in order", async () => {
+  it("persists queued messages and attachment bytes, then recovers them in order", async () => {
     const session = await load();
     const original = persistFingerprint(session);
     const noteCard = {
@@ -293,10 +293,11 @@ describe("Mono database pagination and writes", () => {
       ...record(),
       ...payload,
       createdAt: 1,
-      updatedAt: 2,
+      updatedAt: Date.now(),
     });
     const restored = (await getSession(session.id))!;
-    expect(restored.queueStatus).toBe("paused");
+    // A restart does not pause follow-ups.
+    expect(restored.queueStatus).toBe("active");
     expect(restored.busy).toBe(false);
     expect(restored.queuedMessages?.map((message) => message.id)).toEqual([
       "waiting-first",

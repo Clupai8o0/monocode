@@ -63,6 +63,7 @@ const {
 } = await import("./codex");
 const { TurnNotReadyError } = await import("../../core/types");
 import type { HarnessEvent, SendTurnInput } from "../../core/types";
+import { setDangerGuard } from "../../core/dangerGuard";
 import {
   newSession,
   type RuntimeMode,
@@ -1725,6 +1726,44 @@ describe("codex live turn sequence", () => {
     await waitFor(() => parse().some((m) => m.id === 92), "denial");
     notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
     await turn;
+  });
+
+  it("a guarded full-access session runs ordinary commands and asks before one that cannot be undone", async () => {
+    setDangerGuard((sessionId) => sessionId === "codex-live");
+    try {
+      const { events, turn } = await startTurn("codex-live", {
+        runtimeMode: "full-access",
+      });
+      // Every command comes back to the client, which decides.
+      for (const message of parse().filter((m) =>
+        ["thread/start", "turn/start"].includes(String(m.method)),
+      )) {
+        expect(message.params).toMatchObject({ approvalPolicy: "untrusted" });
+      }
+      const request = (id: number, command: string) => onLine!(JSON.stringify({
+        id, method: "item/commandExecution/requestApproval",
+        params: { itemId: "cmd_" + id, command },
+      }));
+      request(91, "/bin/zsh -lc 'npm test && git push origin feature'");
+      await waitFor(() => parse().some((m) => m.id === 91), "ordinary command");
+      expect(parse().find((m) => m.id === 91)?.result).toEqual({ decision: "accept" });
+      expect(events.some((e) => e.type === "approval.requested")).toBe(false);
+      request(92, "/bin/zsh -lc 'git push --force origin main'");
+      await waitFor(
+        () => events.some((e) => e.type === "approval.requested"),
+        "approval UI",
+      );
+      expect(parse().some((m) => m.id === 92)).toBe(false);
+      const approval = events.find((e) => e.type === "approval.requested")!;
+      if (approval.type !== "approval.requested") throw new Error("missing approval");
+      respondCodexApproval("codex-live", approval.requestId, "deny");
+      await waitFor(() => parse().some((m) => m.id === 92), "denial");
+      expect(parse().find((m) => m.id === 92)?.result).toEqual({ decision: "decline" });
+      notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+      await turn;
+    } finally {
+      setDangerGuard(() => false);
+    }
   });
 
   it("still waits for an explicit command decision in supervised mode", async () => {

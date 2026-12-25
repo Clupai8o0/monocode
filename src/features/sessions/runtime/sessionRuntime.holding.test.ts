@@ -65,7 +65,7 @@ describe("SessionRuntime holding (review fixes)", () => {
     expect(h.ids()).toEqual(["q"]);
   });
 
-  it("after a quit, the restored queue is held but new follow-ups run", async () => {
+  it("after a quit, the restored queue goes on after the turn that picks the chat up", async () => {
     const h = setup({
       restore: {
         sessionId: "test",
@@ -81,13 +81,70 @@ describe("SessionRuntime holding (review fixes)", () => {
       queuePaused: true,
     });
     h.send("continue");
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: [], queuePaused: false });
     h.turns[0].sink.accepted();
     h.send("mine", "queue");
-    expect(h.ids()).toEqual(["mine", "old"]);
+    expect(h.ids()).toEqual(["old", "mine"]);
     h.turns[0].resolve({ status: "completed" });
     await flush();
-    expect(h.turns.map((t) => t.request.id)).toEqual(["continue", "mine"]);
-    expect(h.ids()).toEqual(["old"]);
+    h.turns[1].sink.accepted();
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["continue", "old", "mine"]);
+    expect(h.ids()).toEqual([]);
+  });
+
+  it("a pause the user set before the quit outlasts the turn that picks the chat up", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("old")],
+        heldIds: ["old"],
+        holdReason: "paused",
+        queuePaused: true,
+      },
+    });
+    h.send("new");
+    h.turns[0].sink.accepted();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["new"]);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["old"], holdReason: "paused" });
+  });
+
+  it("an idle restore sends its saved follow-ups once the app lets go of the quit hold", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("one"), message("two")],
+        queuePaused: false,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["one", "two"], holdReason: "quit" });
+    h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["one"]);
+    h.turns[0].sink.accepted();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["one", "two"]);
+  });
+
+  it("letting go of the quit hold leaves a Stop hold in place", () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("steer"), message("next")],
+        heldIds: ["next"],
+        holdReason: "stopped",
+        queuePaused: true,
+      },
+    });
+    h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(h.turns).toHaveLength(0);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer", "next"], holdReason: "stopped" });
   });
 
   it("after a quit with an empty queue, follow-ups run normally", async () => {

@@ -236,6 +236,11 @@ import { applyReadableMonos } from "../features/monos/starters/readableMonos";
 import { mergeStarterMonos } from "../features/monos/starters/mergeStarterMonos";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
 import { seedStarterHabits } from "../features/monos/starters/starterHabits";
+import {
+  beginMonoAccessLift,
+  liftHabitAccess,
+  monoChatsToLift,
+} from "../features/monos/starters/monoFullAccess";
 import { draftMonoSuggestion } from "../features/monos/suggest/useMonoSuggestion";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
@@ -472,6 +477,7 @@ import {
   stopHarnessJob,
   watchHarnessSession,
   applyHarnessSettings,
+  setDangerGuard,
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
@@ -1437,6 +1443,9 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
 
 // Register capabilities before composer hooks choose their discovery strategy.
 registerBuiltinHarnesses();
+// A Mono and its habit runs have full access, but a shell command that
+// cannot be undone still asks first.
+setDangerGuard((sessionId) => isMonoSession(sessionId) || isHabitRun(sessionId));
 
 type AppProps = {
   windowTransfer?: WindowTransferPayload | null;
@@ -1864,8 +1873,9 @@ function Workspace({
     const ready = seedStarterMonos().then(applyReadableMonos);
     if (!monosEnabled) return;
     void ready.then(() => mergeStarterMonos(prepareMono)).then(() => {
+      beginMonoAccessLift();
       setStartersReady(true);
-      if (!windowTransfer) return seedStarterHabits(prepareMono);
+      if (!windowTransfer) return seedStarterHabits(prepareMono).then(liftHabitAccess);
     });
   }, [monosEnabled, prepareMono, windowTransfer]);
   // A deleted Mono, or Monos turned off, drop their tabs.
@@ -2987,10 +2997,18 @@ function Workspace({
   useEffect(() => {
     if (loadNotificationsEnabled()) void probeNotificationPermission();
   }, []);
+  // The bell's Clear: bumping this drops every "done, not looked at" mark.
+  const [doneClearToken, setDoneClearToken] = useState(0);
+  const clearNeedsYou = needs.clear;
+  const onClearNeedsList = useCallback(() => {
+    clearNeedsYou();
+    setDoneClearToken((token) => token + 1);
+  }, [clearNeedsYou]);
   const finishedIds = useUnseenFinishedSessions(
     sessions,
     busyTurnIds,
     activeSessionId,
+    doneClearToken,
   );
   // A failed turn or a limit is not "done": it shows as its needs-you kind.
   const nextUnseenFinishedIds = useMemo(() => {
@@ -8185,6 +8203,14 @@ function Workspace({
     [applyLiveSettings],
   );
 
+  // Once: Monos that started on a lower mode move to full access.
+  useEffect(() => {
+    if (!startersReady) return;
+    for (const sessionId of monoChatsToLift(sessions)) {
+      onRuntimeModeChange(sessionId, "full-access");
+    }
+  }, [onRuntimeModeChange, sessions, startersReady]);
+
   const onSaveDraft = useCallback(
     (
       sessionId: string,
@@ -11319,6 +11345,9 @@ function Workspace({
       if (queued.length === 0) continue;
       // The session's runtime sends its own queue.
       if (chatRuntime(session.id, session)) continue;
+      // A chat cut off by a quit picks its turn up first (auto-continue
+      // below); its follow-ups go after that.
+      if (canAutoContinue(session) && isLiveHarness(session.harness)) continue;
 
       if (!session.busy && session.queueStatus === "resuming") {
         setSessions((prev) =>
@@ -11358,6 +11387,7 @@ function Workspace({
             !latest ||
             !head ||
             head.id !== next.id ||
+            (canAutoContinue(latest) && isLiveHarness(latest.harness)) ||
             !(
               canDispatchQueuedHead(latest) ||
               (monoForSession(latest.id) &&
@@ -13635,7 +13665,12 @@ function Workspace({
       )
         continue;
       const runtime = ensureRuntime(session, runtimeHooks);
-      if (runtime.snapshot().phase !== "interrupted") continue;
+      if (runtime.snapshot().phase !== "interrupted") {
+        // No turn was cut off, so the saved follow-ups go on by themselves.
+        // (After a cut-off turn they follow the Continue that picks it up.)
+        runtime.dispatch({ type: "queue.release", owner: "quit" });
+        continue;
+      }
       // A normal quit already noted the cut-off turn; a crash or kill did not.
       const next = sessionsRef.current.map((s) =>
         s.id === session.id ? markTurnCutOff(s) : s,
@@ -17526,6 +17561,7 @@ function Workspace({
           doneIds={unseenFinishedIds}
           lookup={lookupSession}
           onOpenSession={onOpenApprovalSession}
+          onClear={onClearNeedsList}
         />
         <TidyControl
           projectPaths={tidyProjectPaths}
@@ -17553,6 +17589,7 @@ function Workspace({
       unseenFinishedIds,
       lookupSession,
       onOpenApprovalSession,
+      onClearNeedsList,
       tidyProjectPaths,
       activeSessionId,
       busySessionIds,

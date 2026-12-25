@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -36,6 +37,13 @@ import {
   seenFailures,
   subscribeSeenFailures,
 } from "../model/seenFailures";
+import {
+  clearedNeeds,
+  clearNeeds,
+  keepClearedNeeds,
+  subscribeClearedNeeds,
+  withoutCleared,
+} from "../model/clearedNeeds";
 import { publishNeedsItems, publishProjectNeeds } from "../model/projectNeeds";
 import { runtimeViews, subscribeRuntimeViews } from "./runtimeViews";
 
@@ -66,6 +74,9 @@ export type NeedsYouState = {
   ledger: NeedsLedger;
   /** Bumps whenever the ledger changes, for the smoke element. */
   ledgerVersion: number;
+  /** Clears what can be cleared: failed, limit and paused-queue cases.
+   * Approvals and questions stay, because an agent waits on them. */
+  clear: () => void;
 };
 
 function sameItems(a: readonly NeedsItem[], b: readonly NeedsItem[]): boolean {
@@ -134,7 +145,9 @@ export function useNeedsYou(
   const focused = useSyncExternalStore(subscribeWindowFocused, isWindowFocused);
   const [clock, setClock] = useState(() => Date.now());
 
-  const computed = useMemo(
+  const cleared = useSyncExternalStore(subscribeClearedNeeds, clearedNeeds);
+
+  const standing = useMemo(
     () =>
       needsItems({
         sessions,
@@ -143,6 +156,14 @@ export function useNeedsYou(
         now: Math.max(clock, Date.now()),
       }),
     [sessions, runtimes, seen, clock],
+  );
+  // A cleared case is forgotten once it ends, so the next one shows again.
+  useEffect(() => {
+    keepClearedNeeds(new Set(standing.map((item) => item.key)));
+  }, [standing]);
+  const computed = useMemo(
+    () => withoutCleared(standing, cleared),
+    [standing, cleared],
   );
   const itemsRef = useRef<readonly NeedsItem[]>(computed);
   if (!sameItems(itemsRef.current, computed)) itemsRef.current = computed;
@@ -194,6 +215,16 @@ export function useNeedsYou(
       .map((item) => item.key);
     if (keys.length > 0) markFailuresSeen(keys);
   }, [items, activeSessionId, shownWorker, focused]);
+
+  const clear = useCallback(() => {
+    const current = itemsRef.current;
+    // A failure also stays cleared across a restart.
+    const failed = current
+      .filter((item) => item.kind === "failed")
+      .map((item) => item.key);
+    if (failed.length > 0) markFailuresSeen(failed);
+    clearNeeds(current);
+  }, []);
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
@@ -349,6 +380,7 @@ export function useNeedsYou(
     byProject,
     ledger,
     ledgerVersion,
+    clear,
   };
 }
 

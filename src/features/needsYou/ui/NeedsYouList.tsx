@@ -17,14 +17,22 @@ type ContentProps = {
   rows: readonly NeedsListRow[];
   onOpen: (sessionId: string) => void;
   onClose: () => void;
+  /** Clears the rows that need no answer; absent, the list has no Clear. */
+  onClear?: () => void;
 };
+
+/** Rows Clear leaves: an agent is waiting on the answer. */
+const KEPT_ON_CLEAR: ReadonlySet<NeedsLookKind> = new Set([
+  "approval",
+  "question",
+]);
 
 type Props = ContentProps & { anchor: PopoverAnchor };
 
 const LIST_WIDTH = 300;
 
 /** The needs-you list under the sidebar's bell: one row per waiting case. */
-export function NeedsYouList({ anchor, rows, onOpen, onClose }: Props) {
+export function NeedsYouList({ anchor, rows, onOpen, onClose, onClear }: Props) {
   return (
     <Popover
       anchor={anchor}
@@ -35,13 +43,23 @@ export function NeedsYouList({ anchor, rows, onOpen, onClose }: Props) {
       onDismiss={onClose}
       className="overflow-y-auto overscroll-none p-1"
     >
-      <NeedsYouListContent rows={rows} onOpen={onOpen} onClose={onClose} />
+      <NeedsYouListContent
+        rows={rows}
+        onOpen={onOpen}
+        onClose={onClose}
+        onClear={onClear}
+      />
     </Popover>
   );
 }
 
 /** The list itself, apart from the popover so it can render on its own. */
-export function NeedsYouListContent({ rows, onOpen, onClose }: ContentProps) {
+export function NeedsYouListContent({
+  rows,
+  onOpen,
+  onClose,
+  onClear,
+}: ContentProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const [, bumpNow] = useState(0);
   const now = Date.now();
@@ -102,6 +120,19 @@ export function NeedsYouListContent({ rows, onOpen, onClose }: ContentProps) {
       onKeyDown={onKeyDown}
       className="flex flex-col gap-0.5"
     >
+      {onClear && rows.some((row) => !KEPT_ON_CLEAR.has(row.kind)) ? (
+        <div className="flex justify-end px-1">
+          <button
+            type="button"
+            data-needs-clear=""
+            title="Clear finished, failed and paused rows. Requests waiting on your answer stay."
+            onClick={onClear}
+            className="rounded px-1.5 py-0.5 text-[11px] text-content/55 hover:bg-content/5 hover:text-content/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
       {rows.length === 0 ? (
         <p className="px-2.5 py-3 text-[12px] text-content/50">
           Nothing needs you.

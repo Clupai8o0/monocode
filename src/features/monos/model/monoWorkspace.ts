@@ -24,8 +24,8 @@ const openingMonos = new Map<string, Promise<Session | undefined>>();
 
 /**
  * Load the Mono's conversation without opening or replacing a workspace tab.
- * New chats use the home folder and default to Auto. An Operator-created
- * chat inherits the calling turn's permissions instead.
+ * New chats use the home folder and default to full access. An
+ * Operator-created chat inherits the calling turn's permissions instead.
  */
 export function ensureMonoSession(
   monoId: string,
@@ -69,7 +69,9 @@ async function loadMonoSession(
     if (current.sessionId !== sessionId) continue;
     const session: Session = {
       ...host.create(home),
-      runtimeMode: host.runtimeMode ?? "auto",
+      // A Mono works on its own: full access, with the one check every Mono
+      // keeps (a command that cannot be undone still asks first).
+      runtimeMode: host.runtimeMode ?? "full-access",
     };
     saveMonoSessionId(monoId, session.id);
     host.add(session);

@@ -1,6 +1,7 @@
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { sameProviderAccountId } from "../../../../features/providers/model/providerAccounts";
 import { loadClaudeHooks } from "../../../../features/settings/model/settings";
+import { dangerGuarded } from "../../core/dangerGuard";
 import type { HarnessSessionInput } from "../../core/types";
 import {
   isClaudeUltracodeEffort,
@@ -23,7 +24,11 @@ export function claudeSettings(input: HarnessSessionInput) {
     permissionMode:
       input.intent === "plan"
         ? ("plan" as const)
-        : runtimeModeToPermission(input.runtimeMode),
+        : guardedFullAccess(input)
+          ? // Every tool call comes back to the client, which allows all of
+            // them but a shell command that cannot be undone.
+            ("default" as const)
+          : runtimeModeToPermission(input.runtimeMode),
     flags: {
       effortLevel: effort ?? null,
       ultracode: isClaudeUltracodeEffort(input.modelSettings?.effort),
@@ -33,6 +38,13 @@ export function claudeSettings(input: HarnessSessionInput) {
   };
 }
 export type ClaudeSettings = ReturnType<typeof claudeSettings>;
+
+/** Full access that still asks before a command that cannot be undone. */
+export function guardedFullAccess(
+  input: Pick<HarnessSessionInput, "runtimeMode" | "sessionId">,
+): boolean {
+  return input.runtimeMode === "full-access" && dangerGuarded(input.sessionId);
+}
 
 export function claudeRestartReason(
   current: ClaudeSettings,

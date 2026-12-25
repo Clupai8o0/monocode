@@ -548,6 +548,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         turn: { seq, request: clean, startedAt: now() },
         failure: undefined,
         queue,
+        // The first turn after a restart ends the hold the restart put on the
+        // saved follow-ups: they go on after it, in order.
+        holds: holding(state.holds, { type: "release", owner: "quit" }),
         editingId: state.editingId === request.id ? undefined : state.editingId,
         requests: [],
       },
@@ -822,7 +825,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             holds: holding(state.holds, {
               type: "release",
               owner: command.owner,
-              key: command.key,
+              key: "key" in command ? command.key : undefined,
             }),
           },
           `queue released: ${command.owner}`,

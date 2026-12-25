@@ -1,5 +1,7 @@
 import { TurnNotReadyError } from "../../core/types";
 import { habitAppRead } from "../../core/habitAppRead";
+import { dangerGuarded } from "../../core/dangerGuard";
+import { dangerReason } from "../../../../features/sessions/model/dangerousCommand";
 import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { report } from "../../../../platform/errors/report";
 import { ClaudeControl } from "./claudeControl";
@@ -1702,7 +1704,13 @@ async function handleControlRequest(
     return;
   }
 
-  if (live.runtimeMode === "full-access" ||
+  // A guarded session (a Mono) has full access but for one thing: a shell
+  // command that cannot be undone goes to the user like any other request.
+  const undoable =
+    toolName !== "Bash" ||
+    !dangerGuarded(sessionId) ||
+    dangerReason(input.command) === null;
+  if ((live.runtimeMode === "full-access" && undoable) ||
       (toolName === "Bash" && !input.dangerouslyDisableSandbox &&
         habitAppRead(live.habitAppCli, input.command))) {
     await writeJson(
