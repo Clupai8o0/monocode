@@ -10,7 +10,7 @@ struct ProjectsScreen: View {
             Button {
                 state.model.openProject(project: project)
             } label: {
-                ProjectRow(project: project, machine: machine)
+                ProjectRow(project: project, machine: machine, reachable: project.isReachable(over: state.link))
             }
             .buttonStyle(ListRowStyle(minimumHeight: 66))
             .accessibilityLabel(project.displayName)
@@ -98,12 +98,19 @@ struct ProjectsScreen: View {
 
 extension HostProject {
     var displayName: String { name.nonBlank ?? cwd }
+
+    // `machine.online` is the hub's last word, so it says nothing once the hub is out of reach.
+    func isReachable(over link: any MonoCore.Link) -> Bool
+    {
+        link is LinkOnline && machine?.online != false
+    }
 }
 
 private struct ProjectRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let project: HostProject
     let machine: String
+    let reachable: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -116,8 +123,8 @@ private struct ProjectRow: View {
                     .truncationMode(project.name.nonBlank == nil ? .head : .tail)
                 HStack(spacing: 6) {
                     Circle()
-                        .strokeBorder(project.machine?.online == false ? Mono.textMuted : Color.clear, lineWidth: 1)
-                        .background(Circle().fill(project.machine?.online == false ? Color.clear : Mono.accent))
+                        .strokeBorder(reachable ? Color.clear : Mono.textMuted, lineWidth: 1)
+                        .background(Circle().fill(reachable ? Mono.accent : Color.clear))
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                     Text(verbatim: machine)

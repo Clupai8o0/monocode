@@ -93,8 +93,7 @@ private struct RowSymbol: View {
     let name: String
 
     var body: some View {
-        Image(systemName: name)
-            .font(.footnote)
+        SymbolPicture(name: name, style: .footnote)
             .foregroundStyle(Mono.textMuted)
             .frame(minWidth: 18)
             .accessibilityHidden(true)
@@ -151,8 +150,7 @@ private struct FoldRow<Label: View, Detail: View>: View {
                 HStack(spacing: 8) {
                     label()
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                    SymbolPicture(name: "chevron.right", style: .caption1, weight: .semibold)
                         .foregroundStyle(Mono.textFaint)
                         .rotationEffect(.degrees(open ? 90 : 0))
                         .accessibilityHidden(true)
