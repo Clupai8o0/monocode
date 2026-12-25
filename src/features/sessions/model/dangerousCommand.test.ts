@@ -595,14 +595,14 @@ describe("commands a full-access Mono still asks about", () => {
     "X=/tmp/a; (X=/Users/x/w; (ls); rm -rf $X)",
     "D=/Users/x/w; [ -d $D ] || D=/tmp/x; rm -rf $D",
     "false && T=$(mktemp -d); rm -rf $T/sub",
-    "T=$(mktemp -d) & rm -rf $T",
+    "T=$(mktemp -d) & rm -rf $T/sub",
     "T=$(mktemp -d); rm -rf $T; T=/Users/x/w",
     "T=$(mktemp -d); read T; rm -rf $T",
-    "T=$(mktemp -d); echo $(export T; rm -rf $T)",
-    "if x; then T=$(mktemp -d); else rm -rf $T; fi",
-    "case a in a) T=$(mktemp -d);; b) rm -rf $T;; esac",
-    "(T=$(mktemp -d)); rm -rf $T",
-    "{ T=$(mktemp -d); }; rm -rf $T",
+    "T=$(mktemp -d); echo $(unset T; rm -rf $T)",
+    "if x; then T=$(mktemp -d); else rm -rf $T/sub; fi",
+    "case a in a) T=$(mktemp -d);; b) rm -rf $T/sub;; esac",
+    "(T=$(mktemp -d)); rm -rf $T/sub",
+    "{ T=$(mktemp -d); }; rm -rf $T/sub",
     "cd ~/Documents && rm -rf /Users/x/work/proj/dist build",
     "cd ~/Documents || cd ~/code/app; rm -rf build",
     "cd -P ~/Documents && rm -rf build",
@@ -626,6 +626,65 @@ describe("commands a full-access Mono still asks about", () => {
     "cd ~/Documents && rm -rf /Users/x/work/proj/dist",
   ])("runs after round 6: %s", (command) => {
     expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
+  });
+
+  it.each([
+    "cd ~/.ssh && rm id_ed25519",
+    "cd ~ && rm .zshrc",
+    "cd ~/Documents && rm -f taxes.pdf",
+    "cd ~/Documents && find . -name build -exec rm -rf {} +",
+    "cd ~/Documents && find . -name '*.tmp' -delete",
+    "rm ~/.ssh/id_ed25519",
+    "rm ~/.zshrc",
+    "rm -f ~/Documents/taxes.pdf",
+    "find ~/Documents -name build -exec rm -rf {} +",
+    "find ~/Documents -name '*.tmp' -delete",
+    "cd ~ && chmod -R 700 .",
+    "find . -name '*.orig' -delete",
+    "cd /Users/x/work/proj && find . -name '*.orig' -delete",
+    "T=$(mktemp -d); unset T; rm -rf $T/x",
+    'T=$(mktemp -d); T=""; rm -rf "$T"/x',
+    "T=$(mktemp -d); bash -c 'unset T; rm -rf $T/x'",
+    "false && T=$(mktemp -d); rm -rf $T/sub",
+    'false && HOME=$(mktemp -d); rm -rf "$HOME"',
+    'false && XDG_DATA_HOME=$(mktemp -d); rm -rf "$XDG_DATA_HOME"',
+    "pushd ~/Documents; pushd /tmp; popd; rm -rf build",
+    "cd ~/Documents && cd ~/code/app; rm -rf build",
+    "cd ~/Documents && cd $X && rm -rf build",
+  ])("asks after round 7: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).not.toBeNull();
+  });
+
+  it.each([
+    "cd packages/web && rm old.ts",
+    "cd /tmp && rm x.log",
+    'local T; T=$(mktemp -d); rm -rf "$T"',
+    'T=""; T=$(mktemp -d); rm -rf "$T"',
+    "unset T; T=$(mktemp -d); rm -rf $T",
+    'T=$(mktemp -d); export T; rm -rf "$T"',
+    'cd app && T=$(mktemp -d); cp a $T; rm -rf "$T"',
+    'cd app && T=$(mktemp -d)\ncp a $T\nrm -rf "$T"',
+    'T=$(mktemp -d); rm -rf "${T:?}"',
+    'T=$(mktemp -d); rm -rf "${T:?}/sub"',
+    "cd ~ && cd code/app && rm -rf node_modules",
+    "cd ~/Documents && cd ~/code/app && rm -rf build",
+  ])("runs after round 7: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
+  });
+
+  it("asks about a very long line without reading it all", () => {
+    const line = "cd a; rm -rf {b,c}; ".repeat(12_500);
+    const start = performance.now();
+    expect(dangerReason(line)).not.toBeNull();
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(dangerReason("echo hello; ".repeat(3_000))).toBeNull();
+  });
+
+  it("stays fast on a long line just under the limit", () => {
+    const line = "cd a; rm -rf {b,c}; ".repeat(999);
+    const start = performance.now();
+    dangerReason(line);
+    expect(performance.now() - start).toBeLessThan(500);
   });
 
   it("stays fast with many temp variables", () => {

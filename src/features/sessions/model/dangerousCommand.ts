@@ -13,8 +13,24 @@
 export function dangerReason(command: unknown, opts: { cwd?: string } = {}): string | null {
   const text = commandText(command);
   if (!text) return null;
-  const cwd = projectFolder(opts.cwd);
-  return scan(text, 0, { temps: new Set(), poisoned: new Set(), files: new Set(), dirs: [], cwd }, NO_INPUT);
+  if (text.length > MAX_READ) return judgeLong(text);
+  return scan(text, 0, fresh(projectFolder(opts.cwd)), NO_INPUT);
+}
+
+/** Longer lines are not read command by command, which could take seconds. */
+const MAX_READ = 20_000;
+const LOSSY =
+  /\b(rm|rmdir|rimraf|unlink|shred|srm|del|delete\w*|destroy|drop(db|user)?|purge|prune|remove|uninstall|unpublish|publish|yank|truncate|flush(all|db)?|reset|clean|checkout|restore|switch|stash|push|branch|tag|filter-branch|filter-repo|reflog|update|update-ref|gc|down|drain|terminate|deregister|rb|downgrade|migrate|upload|apply|sync|rsync|archive|disable|sudo|doas|su|dd|mkfs|diskutil|fdisk|parted|wipefs|crontab|chmod|chown|shutdown|reboot|halt|poweroff|curl|wget)\b|--del|deleteMany|dropDatabase/i;
+const SECRET_NAMED = /\.(env|db|sqlite|pem|key|p12|keystore)/;
+
+/** A long line: asks when anything that could lose something is named at all. */
+function judgeLong(text: string): string | null {
+  const bare = text.replace(/["'\\]/g, "");
+  return LOSSY.test(bare) || (bare.includes(">") && SECRET_NAMED.test(bare)) ? DELETES : null;
+}
+
+function fresh(cwd: string): State {
+  return { temps: new Set(), ever: new Set(), poisoned: new Set(), files: new Set(), dirs: [], passed: [], saved: [], cwd };
 }
 
 /** The `cwd` to count paths from; none for a home folder or anything above,
@@ -128,6 +144,8 @@ const NO_INPUT: Input = { docs: [], echoed: [], remote: false };
 type State = {
   /** Variables that hold a temp folder. */
   temps: Set<string>;
+  /** Variables the line sets to a temp path anywhere. */
+  ever: Set<string>;
   /** Variables that are set to something else somewhere: never temp ones. */
   poisoned: Set<string>;
   /** Files a download wrote. */
@@ -136,6 +154,10 @@ type State = {
   where?: "temp" | "home";
   /** The folders a `cd` may have led to, outside temp ones. */
   dirs: string[];
+  /** Folders a later `cd` in this `&&` chain left, which count again after it. */
+  passed: string[];
+  /** Folders a `popd` may go back to. */
+  saved: string[];
   /** Arguments of this command that are paths into the project. */
   project?: Set<string>;
   cwd: string;
@@ -150,8 +172,16 @@ const MAX_DEPTH = 4;
 const MAX_CARRIED = 50;
 
 function copy(state: State): State {
-  const { temps, poisoned, files } = state;
-  return { ...state, temps: new Set(temps), poisoned: new Set(poisoned), files: new Set(files), project: undefined };
+  const { temps, ever, poisoned, files } = state;
+  return {
+    ...state,
+    temps: new Set(temps),
+    ever: new Set(ever),
+    poisoned: new Set(poisoned),
+    files: new Set(files),
+    passed: [],
+    project: undefined,
+  };
 }
 
 const KEYWORDS = new Set(["then", "do", "else", "if", "while", "until", "!"]);
@@ -160,7 +190,7 @@ const KEYWORDS = new Set(["then", "do", "else", "if", "while", "until", "!"]);
 function scan(line: string, depth: number, state: State, input: Input): string | null {
   if (depth > MAX_DEPTH) return null;
   const { commands, nested } = parse(line);
-  collectPoisoned(line, depth, state.poisoned);
+  collectPoisoned(line, depth, state.poisoned, state.ever);
   const usable = (name: string) => !state.poisoned.has(name) && !state.poisoned.has(ANY);
   // Temp variables set for the rest of the line, and those set for a while.
   const lasting = new Set([...state.temps].filter(usable));
@@ -197,8 +227,13 @@ function scan(line: string, depth: number, state: State, input: Input): string |
   };
   for (let n = 0; n < commands.length; n++) {
     const command = commands[n];
+    if (!command.and) {
+      chain++;
+      // The chain is over: any folder it went through may be the one.
+      if (state.passed.length) state.dirs = folders(state.passed, state.dirs);
+      state.passed = [];
+    }
     if (command.group !== group) enter(command.group);
-    if (!command.and) chain++;
     if (command.branch) nextBranch();
     for (const word of command.words) {
       if (/^(if|case|while|until|for|select)$/.test(word.text)) compounds.push({ open: true });
@@ -239,7 +274,8 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       }
     }
     const sure = !chained && !command.or && !command.skippable && !compound;
-    if (!piped) trackCd(command.words, state, !command.breaks, sure);
+    const next = command.and && !command.or && !command.background && !command.skippable && !compound;
+    if (!piped) trackCd(command.words, state, !command.breaks, sure, next);
     const texts = command.words.map((word) => word.text);
     const start = command.words.findIndex((word) => !assignment(word) && !WRAPPERS.has(base(word.text)));
     const name = base(texts[start] ?? "");
@@ -318,35 +354,49 @@ function folderAfter(from: string | undefined, to: string): string | undefined {
 
 const MAX_FOLDERS = 8;
 
-/** The folders after a `cd` (or, with no `to`, a `popd`): one that is `sure` to
- * run replaces the ones before it, one that may be skipped adds to them. */
-function foldersAfter(from: string[], to: string | null, sure: boolean): string[] {
-  const reached: string[] = [];
-  if (to !== null) {
-    for (const at of from.length ? from : [undefined]) {
-      const folder = folderAfter(at, to);
-      if (folder !== undefined) reached.push(folder);
-    }
-  }
-  const all = [...new Set(sure ? reached : [...from, ...reached])];
+/** Both lists as one. */
+function folders(from: string[], more: string[]): string[] {
+  const all = [...new Set([...from, ...more])];
   return all.length > MAX_FOLDERS ? ["/"] : all;
 }
 
+/** The folders after a `cd`: one that is `sure` to run replaces the ones before
+ * it, one that may be skipped adds to them. */
+function foldersAfter(from: string[], to: string, sure: boolean): string[] {
+  const reached: string[] = [];
+  for (const at of from.length ? from : [undefined]) {
+    const folder = folderAfter(at, to);
+    if (folder !== undefined) reached.push(folder);
+  }
+  return folders(sure ? [] : from, reached);
+}
+
 /** Notes a `cd` into a temp folder, or to home or `/`. `certain` says the
- * command follows on from the one before, `sure` that it always runs. */
-function trackCd(words: Token[], state: State, certain: boolean, sure: boolean) {
+ * command follows on from the one before, `sure` that it always runs, `next`
+ * that what `&&` joins after it runs only where it led. */
+function trackCd(words: Token[], state: State, certain: boolean, sure: boolean, next: boolean) {
   const at = words.findIndex(
     (word) => !KEYWORDS.has(word.text) && !/^(builtin|command|time|-.*)$/.test(word.text) && !assignment(word),
   );
   const name = words[at]?.text ?? "";
   // Skip the options of `cd`.
-  let next = at + 1;
-  while (/^-[LPe@]+$/.test(words[next]?.text ?? "")) next++;
-  if (words[next]?.text === "--") next++;
-  const to = tidy(words[next]?.text ?? "");
+  let arg = at + 1;
+  while (/^-[LPe@]+$/.test(words[arg]?.text ?? "")) arg++;
+  if (words[arg]?.text === "--") arg++;
+  const to = tidy(words[arg]?.text ?? "");
   if (name === "pushd" || name === "popd") state.where = undefined;
-  if (name === "popd") state.dirs = foldersAfter(state.dirs, null, sure);
-  if (name === "cd" || name === "pushd") state.dirs = foldersAfter(state.dirs, to, sure);
+  // Which folder `popd` returns to is not worked out: all of them stay.
+  if (name === "popd") state.dirs = folders(state.dirs, state.saved);
+  if (name === "pushd") state.saved = folders(state.saved, state.dirs);
+  if (name === "cd" || name === "pushd") {
+    const only = foldersAfter(state.dirs, to, true);
+    if (next && (only.length || TEMP_ROOT.test(to))) {
+      state.passed = folders(state.passed, state.dirs);
+      state.dirs = only;
+    } else {
+      state.dirs = foldersAfter(state.dirs, to, sure);
+    }
+  }
   // These may move elsewhere in ways not read here.
   if (/^(eval|source|\.)$/.test(name) && state.where === "temp") state.where = undefined;
   if (name !== "cd") return;
@@ -756,12 +806,21 @@ function commandParts(all: Token[]): { words: Token[]; first: string } {
   return { words, first: words.find((word) => !assignment(word))?.text ?? "" };
 }
 
-/** Adds the variables that the line, or a `$( ... )` in it, sets to anything
- * but a temp path, or changes in another way. Where it happens does not matter. */
-function collectPoisoned(line: string, depth: number, into: Set<string>) {
+/** Adds to `into` the variables that the line, or a `$( ... )` in it, sets to
+ * anything but a temp path, or changes in another way, and to `ever` the ones
+ * it sets to a temp path. Emptying or declaring a name before it first gets one
+ * changes nothing. */
+function collectPoisoned(line: string, depth: number, into: Set<string>, ever: Set<string>) {
   if (depth > MAX_DEPTH) return;
   const { commands, nested } = parse(line);
-  for (const command of commands) {
+  let inner = 0;
+  const nestedUpTo = (at: number) => {
+    for (; inner < nested.length && nested[inner].at <= at; inner++) {
+      collectPoisoned(nested[inner].text, depth + 1, into, ever);
+    }
+  };
+  commands.forEach((command, n) => {
+    nestedUpTo(n);
     const { words, first } = commandParts(command.words);
     if (/^(eval|source|\.|let)$/.test(first)) into.add(ANY);
     const declares = DECLARES.test(first);
@@ -773,14 +832,47 @@ function collectPoisoned(line: string, depth: number, into: Set<string>) {
       if (appended) into.add(appended[1]);
       if (defaulted) into.add(defaulted[1]);
       if (match && (leading || declares)) {
-        if (!isTemp(word.text.slice(match[0].length))) into.add(match[1]);
+        const value = word.text.slice(match[0].length);
+        if (isTemp(value)) ever.add(match[1]);
+        else if (value !== "" || ever.has(match[1])) into.add(match[1]);
       } else if (SETS_NAMES.test(first) || (declares && i > 0) || (first === "printf" && words[i - 1]?.text === "-v")) {
-        into.add(word.text.split(/[=[+]/)[0]);
+        const name = word.text.split(/[=[+]/)[0];
+        // A bare `export` changes no value.
+        const harmless = first === "export" || (/^(local|declare|typeset|unset)$/.test(first) && !ever.has(name));
+        if (!harmless) into.add(name);
       }
       leading &&= !!match;
     });
-  }
-  for (const inside of nested) collectPoisoned(inside.text, depth + 1, into);
+  });
+  nestedUpTo(Infinity);
+}
+
+/** Names the shell sets itself, so a skipped assignment leaves a real folder. */
+const OWN_NAMES = /^(HOME|PWD|OLDPWD|CDPATH|PATH|USER|XDG_\w*)$/;
+
+/** `$T` alone, where every value the line gives `T` is a temp path: at worst it
+ * is empty, and deletes nothing. */
+function onlyEverTemp(path: string, state: State): boolean {
+  const match = /^\$(?:(\w+)|\{(\w+)(?::\?)?\})$/.exec(path);
+  const name = match?.[1] ?? match?.[2];
+  if (!name || OWN_NAMES.test(name)) return false;
+  return state.ever.has(name) && !state.poisoned.has(name) && !state.poisoned.has(ANY);
+}
+
+/** `path` as it reads here and from each folder a `cd` may have led to, each
+ * with the state to judge it in. */
+function inFolders(path: string, state: State): [string, State][] {
+  if (state.project?.has(path)) return [[path, { ...state, where: undefined, dirs: [], project: undefined }]];
+  const here: [string, State] = [path, { ...state, dirs: [], project: undefined }];
+  if (state.where === "temp" || /^[/~$]/.test(path)) return [here];
+  const there = { ...state, where: undefined, dirs: [], project: undefined };
+  return [here, ...state.dirs.map((dir): [string, State] => [joined(dir, path, state.cwd), there])];
+}
+
+/** `path` in `dir`; inside the project it reads as relative. */
+function joined(dir: string, path: string, cwd: string): string {
+  const rest = local(tidy(path));
+  return relative(rest === "." || rest === "" ? dir : (folderAfter(dir, rest) ?? "/"), cwd);
 }
 
 /** The variables a command sets to a folder `mktemp` just made, or the like. */
@@ -948,7 +1040,7 @@ function judge(words: Token[], ctx: Context): string | null {
   if (name === "ssh") {
     const host = positional(argv, 1, ["-p", "-i", "-o", "-l", "-L", "-R", "-D", "-J", "-F", "-b", "-c", "-m"]);
     const remote = argv.slice(host + 1);
-    const there: State = { temps: new Set(), poisoned: new Set(), files: new Set(), dirs: [], cwd: "" };
+    const there = fresh("");
     if (remote[0] === "--") remote.shift();
     if (remote.length === 0) {
       for (const doc of ctx.input.docs) {
@@ -1027,7 +1119,8 @@ function judgeFind(argv: string[], ctx: Context): string | null {
     i = end;
   }
   if (firstRemove < 0) return null;
-  if (starts.every((start) => TEMP_ROOT.test(start) && !start.split("/").includes(".."))) return null;
+  const all = starts.flatMap((start) => inFolders(start, ctx.state).map(([path]) => path));
+  if (all.every((start) => TEMP_ROOT.test(start) && !start.split("/").includes(".."))) return null;
   const names: number[] = [];
   args.forEach((arg, i) => {
     if (arg === "-name" || arg === "-iname") names.push(i);
@@ -1038,7 +1131,7 @@ function judgeFind(argv: string[], ctx: Context): string | null {
     names.length > 0 &&
     names[0] < firstRemove &&
     names.every((i) => JUNK_NAME.test(args[i + 1] ?? "") || REBUILDABLE.has(args[i + 1] ?? "")) &&
-    starts.every((start) => !/[~$]/.test(start) && !start.split("/").includes("..") && deepEnough(start));
+    all.every((start) => !/[~$]/.test(start) && !start.split("/").includes("..") && deepEnough(start));
   return junk ? null : DELETES;
 }
 
@@ -1117,10 +1210,11 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
     return choices.every((choice) => safeToDelete(group[1] + choice + group[3], state, braces + 1));
   }
   // `dist/*` empties the folder: the same loss as the folder itself.
+  if (onlyEverTemp(path, state)) return true;
   let clean = local(withoutPwd(path)).replace(/\/\*$/, "").replace(/\/+$/, "");
   let parts = clean.split("/");
   if (clean === "" || parts.includes("..")) return false;
-  const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(clean);
+  const variable = /^\$(?:\{(\w+)(?::\?)?\}|(\w+))(\/|$)/.exec(clean);
   if (variable && state.temps.has(variable[1] ?? variable[2])) return true;
   if (TEMP_ROOT.test(clean)) {
     // The temp folder itself is not a throwaway.
@@ -1131,8 +1225,7 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
     // unless this is a temp folder for sure. Project paths read as relative.
     const there = { ...state, where: undefined, dirs: [], project: undefined };
     for (const dir of state.where === "temp" ? [] : state.dirs) {
-      const joined = relative(`${dir.replace(/\/$/, "")}/${clean}`, state.cwd);
-      if (!safeToDelete(joined, there, braces)) return false;
+      if (!safeToDelete(joined(dir, clean, state.cwd), there, braces)) return false;
     }
     // Under home or `/`, a familiar name may still be someone's own folder.
     if (state.where === "home") return false;
@@ -1199,6 +1292,10 @@ function climbs(path: string): boolean {
 /** A file a plain `rm` should not take without asking: outside the project, a
  * secret or database, an unseen name, or a glob over a whole folder. */
 function needsAsking(path: string, state: State): boolean {
+  return inFolders(path, state).some(([at, there]) => needsAskingAt(at, there));
+}
+
+function needsAskingAt(path: string, state: State): boolean {
   if (safeToDelete(path, state)) return false;
   const bare = local(withoutPwd(path));
   if (bare.startsWith("$") || losesSecret(bare)) return true;
@@ -1517,7 +1614,9 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
         return base(sub[0] ?? "") === "manage.py" && sub[1] === "flush" ? DATA : null;
       }
       if (name === "chmod" || name === "chown") {
-        const everything = operands(argv).some((arg) => /^(\/|~|\$HOME|\/Users\/[^/]+)\/?$/.test(arg));
+        const everything = operands(argv).some((arg) =>
+          inFolders(arg, ctx.state).some(([path]) => /^(\/|~|\$HOME|\/Users\/[^/]+)\/?$/.test(path)),
+        );
         return (short.has("R") || long.has("recursive")) && everything ? ACCESS : null;
       }
       return null;
