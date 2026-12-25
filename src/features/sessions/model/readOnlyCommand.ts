@@ -42,12 +42,33 @@ function stages(command: string): string[][] | null {
     // Outside single quotes the shell rewrites these before the command
     // sees them (a variable can hold an option, a backslash can join two
     // lines), so what is written here is not what would run.
-    if (ch === "`" || ch === "$" || ch === "\\") return null;
     if (quote === '"') {
-      if (ch === '"') quote = null;
-      else word += ch;
+      const next = command[i + 1];
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === "\\") {
+        // Inside double quotes a backslash only escapes these; before
+        // anything else it is an ordinary character (`"foo\|bar"`).
+        if (next === undefined || next === "\n") return null;
+        if (next === "$" || next === "`" || next === '"' || next === "\\") {
+          word += next;
+          i++;
+        } else {
+          word += ch;
+        }
+      } else if (ch === "$") {
+        // A `$` that cannot start a variable is an ordinary character, as
+        // at the end of a search pattern (`"foo$"`).
+        if (next === undefined || !'" |).,:/]'.includes(next)) return null;
+        word += ch;
+      } else if (ch === "`") {
+        return null;
+      } else {
+        word += ch;
+      }
       continue;
     }
+    if (ch === "`" || ch === "$" || ch === "\\") return null;
     if (ch === "'" || ch === '"') {
       quote = ch;
       started = true;
@@ -91,8 +112,11 @@ function stages(command: string): string[][] | null {
 function readOnlyGit(words: string[]): boolean {
   let i = 1;
   while (i < words.length && words[i].startsWith("-")) {
-    // `-C dir` and `-c key=value` take a value; a config value can run code.
-    if (words[i] === "-c" || words[i].startsWith("--exec-path")) return false;
+    // Only the options known to be harmless: a config value (`-c`,
+    // `--config-env`) or another program folder can run code.
+    if (!/^(-C|-P|--no-pager|--no-optional-locks|--literal-pathspecs)$/.test(words[i])) {
+      return false;
+    }
     i += words[i] === "-C" ? 2 : 1;
   }
   const sub = words[i];
@@ -100,7 +124,7 @@ function readOnlyGit(words: string[]): boolean {
   if (sub === undefined) return false;
   // Options that write a file or run a program. Git takes any unique start
   // of a long option, so these match by their first letters.
-  if (rest.some((arg) => arg === "-o" || /^--(ou|op|ex|textc)/.test(arg))) {
+  if (rest.some((arg) => arg === "-o" || /^--(o$|ou|op|e$|ex$|ext|exe|textc)/.test(arg))) {
     return false;
   }
   // `git grep -O` opens matches in a program of the caller's choosing.
@@ -137,7 +161,7 @@ function readOnlyStage(words: string[]): boolean {
       .every((arg) => !arg.startsWith("-") || /^-([bdfghinrRuVMzs]+|k[\w.,]+|t.)$/.test(arg));
   }
   if (name === "fd") {
-    return !words.some((arg) => /^-[^-]*[xX]/.test(arg) || arg.startsWith("--ex"));
+    return !words.some((arg) => /^-[^-]*[xX]/.test(arg) || /^--(e|ex|exe.*)$/.test(arg));
   }
   if (name === "rg") {
     return !words.some((arg) => arg.startsWith("--pre") || arg.startsWith("--hostname-bin"));

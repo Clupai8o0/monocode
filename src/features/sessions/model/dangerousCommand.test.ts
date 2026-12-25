@@ -547,6 +547,46 @@ describe("commands a full-access Mono still asks about", () => {
     expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
   });
 
+  it.each([
+    "X=/tmp/a; (X=/Users/x/w; (ls); rm -rf $X)",
+    "rm -rf ~/Doc*/build",
+    "rm -rf ~/*/build",
+    "D=/Users/x/w; [ -d $D ] || D=/tmp/x; rm -rf $D",
+    "D=/Users/x/w; if [ -e y ]; then D=/tmp/x; fi; rm -rf $D",
+    "D=/Users/x/w; [ -e y ] && D=/tmp/x; rm -rf $D",
+    "D=/Users/x/w; [ -e y ] || { echo; D=/tmp/x; }; rm -rf $D",
+    "D=/Users/x/w; for f in a; do D=/tmp/x; done; rm -rf $D",
+    "D=/Users/x/w; case $y in a) D=/tmp/x;; esac; rm -rf $D",
+    "rm -rf ~/documents/build",
+    "rm -rf ~/Dropbox/build",
+    "rm -rf ~/OneDrive/build",
+    "rm -rf '~/Google Drive/build'",
+    "rm -rf \"$HOME/Library/Mobile Documents/build\"",
+    "cd ~/Documents && rm -rf build",
+    "cd ~/Documents; rm -rf build",
+    "cd ~ && cd Documents && rm -rf build",
+    "cd /Users/x/Documents && rm -rf dist",
+  ])("asks after the fifth review: %s", (command) => {
+    expect(asks(command)).toBe(true);
+  });
+
+  it.each([
+    "rsync -av --dry-run --delete --exclude x a/ b/",
+    "rsync -a --exclude x -n --delete a/ b/",
+    "cd ~/code/app && rm -rf node_modules",
+    "(cd ~/Documents && ls); rm -rf build",
+    "if true; then ls; fi; D=/tmp/x; rm -rf $D",
+  ])("runs after the fifth review: %s", (command) => {
+    expect(asks(command)).toBe(false);
+  });
+
+  it("stays fast with deeply nested groups", () => {
+    const line = "(X=/tmp/a; ".repeat(20_000);
+    const start = performance.now();
+    dangerReason(line);
+    expect(performance.now() - start).toBeLessThan(300);
+  });
+
   it("stays fast with many temp variables", () => {
     const line = Array.from({ length: 20_000 }, (_, i) => `A${i}=/tmp/a; `).join("");
     const start = performance.now();

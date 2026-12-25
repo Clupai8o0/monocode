@@ -81,9 +81,30 @@ type Command = {
   breaks: boolean;
   /** Runs only if the command before it worked (`&&`). */
   and: boolean;
-  /** Which `( ... )` it is in; 0 for none. */
-  group: number;
+  /** The `( ... )` it is in, if any. */
+  group: Group | null;
+  /** Comes after `||`. */
+  or: boolean;
+  /** Is in a `{ ... }` that may not run. */
+  skippable: boolean;
 };
+
+/** A `( ... )` and, once read, what is set inside it. */
+type Group = { parent: Group | null; frame?: Frame };
+type Frame = { temps: Set<string>; dir?: string };
+
+/** The frame of `group`: a copy of what surrounds it, made on first use. */
+function frameOf(group: Group | null, root: Frame): Frame {
+  const fresh: Group[] = [];
+  let at = group;
+  for (; at && !at.frame; at = at.parent) fresh.push(at);
+  let frame = at?.frame ?? root;
+  for (let i = fresh.length - 1; i >= 0; i--) {
+    frame = { temps: new Set(frame.temps), dir: frame.dir };
+    fresh[i].frame = frame;
+  }
+  return frame;
+}
 
 /** What a command reads: documents, text `echo`ed into its pipe, and whether
  * a download feeds that pipe. */
@@ -99,6 +120,8 @@ type State = {
   files: Set<string>;
   /** Where `cd` went, when that matters. */
   where?: "temp" | "home";
+  /** The folder the last `cd` named, outside temp ones. */
+  dir?: string;
   cwd: string;
 };
 
@@ -122,14 +145,27 @@ function scan(line: string, depth: number, state: State, input: Input): string |
   const { commands, nested } = parse(line);
   let upstream: Input = NO_INPUT;
   // What a `( ... )` sets is gone after it.
-  const outer = state.temps;
-  let group = 0;
+  const root: Frame = { temps: state.temps, dir: state.dir };
+  let group: Group | null = null;
+  let frame = root;
+  const enter = (next: Group | null) => {
+    frame.dir = state.dir;
+    group = next;
+    frame = frameOf(next, root);
+    state.temps = frame.temps;
+    state.dir = frame.dir;
+  };
+  // How many `if`, `case` and loops are open.
+  let compound = 0;
   for (let n = 0; n < commands.length; n++) {
     const command = commands[n];
-    if (command.group !== group) {
-      group = command.group;
-      state.temps = group ? new Set(outer) : outer;
+    if (command.group !== group) enter(command.group);
+    for (const word of command.words) {
+      if (/^(if|case|while|until|for|select)$/.test(word.text)) compound++;
+      else if (!/^(then|do|else|elif|time|!)$/.test(word.text)) break;
     }
+    if (/^(fi|esac|done)$/.test(command.words[0]?.text ?? "")) compound = Math.max(0, compound - 1);
+    const skippable = compound > 0 || command.and || command.or || command.skippable;
     if (!command.piped) upstream = NO_INPUT;
     // A `cd` to a temp folder may fail: only what `&&` joins to it is there.
     if (command.breaks || (state.where === "temp" && !command.and)) state.where = undefined;
@@ -143,7 +179,7 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       judge(command.words, { depth, state, input: reads, procs: command.procs, xargs: false });
     if (reason) return reason;
     const piped = command.piped || !!commands[n + 1]?.piped;
-    trackTemps(command.words, state.temps, !piped);
+    trackTemps(command.words, state.temps, !piped && !skippable);
     if (!piped) trackCd(command.words, state, !command.breaks);
     const texts = command.words.map((word) => word.text);
     const start = command.words.findIndex((word) => !assignment(word) && !WRAPPERS.has(base(word.text)));
@@ -164,7 +200,7 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       remote,
     };
   }
-  state.temps = outer;
+  enter(null);
   for (const inner of nested) {
     const reason = scan(inner, depth + 1, copy(state), NO_INPUT);
     if (reason) return reason;
@@ -203,6 +239,17 @@ function judgeEmptied(command: Command, state: State): string | null {
 
 const HOME = /^(~|\$HOME|\$\{HOME\}|\/(Users|home)\/[^/]+)?\/?$/;
 
+/** The folder a `cd` to `to` leads to, when it is under home or absolute.
+ * Temp folders and unread names give none. */
+function folderAfter(from: string | undefined, to: string): string | undefined {
+  if (to === "") return "~";
+  if (TEMP_ROOT.test(to)) return undefined;
+  if (/^(\/|~|\$HOME\b|\$\{HOME\})/.test(to)) return to.length > 4096 ? "/" : to;
+  if (!from || /^[$-]/.test(to)) return undefined;
+  // Past any real path length, stop growing and stay unsafe.
+  return from.length + to.length > 4096 ? "/" : `${from.replace(/\/$/, "")}/${to}`;
+}
+
 /** Notes a `cd` into a temp folder, or to home or `/`. `certain` says the
  * command is not one that may be skipped or run off to the side. */
 function trackCd(words: Token[], state: State, certain: boolean) {
@@ -211,6 +258,8 @@ function trackCd(words: Token[], state: State, certain: boolean) {
   );
   const name = words[at]?.text ?? "";
   if (name === "pushd" || name === "popd") state.where = undefined;
+  if (name === "popd") state.dir = undefined;
+  if (name === "cd" || name === "pushd") state.dir = folderAfter(state.dir, tidy(words[at + 1]?.text ?? ""));
   // These may move elsewhere in ways not read here.
   if (/^(eval|source|\.)$/.test(name) && state.where === "temp") state.where = undefined;
   if (name !== "cd") return;
@@ -243,10 +292,13 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     truncates: [],
     breaks: false,
     and: false,
-    group: 0,
+    group: null,
+    or: false,
+    skippable: false,
   });
-  const groups: number[] = [];
-  let opened = 0;
+  let group = null as Group | null;
+  // Open `{ ... }`: whether each may not run.
+  const blocks: boolean[] = [];
   let current = fresh(false);
   let heredocs: Heredoc[] = [];
   let redirect = "";
@@ -287,7 +339,8 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       current.writes.length > 0 ||
       heredocs.some((doc) => doc.command === current);
     if (used) {
-      current.group = groups[groups.length - 1] ?? 0;
+      current.group = group;
+      current.skippable = blocks[blocks.length - 1] ?? false;
       commands.push(current);
       current = fresh(piped ?? false);
     } else if (piped !== undefined) {
@@ -374,7 +427,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     } else if (ch === "|") {
       const or = line[i + 1] === "|";
       endCommand(!or);
-      if (or) current.breaks = true;
+      if (or) current.breaks = current.or = true;
       if (or || line[i + 1] === "&") i++;
     } else if (ch === "&") {
       // `&>` is a redirect, not the end of a command.
@@ -392,17 +445,20 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     } else if (ch === "(" || ch === ")") {
       endCommand();
       if (ch === "(") {
-        groups.push(++opened);
+        group = { parent: group };
       } else {
-        groups.pop();
+        group = group?.parent ?? null;
         current.breaks = true;
       }
     } else if (ch === "{" || ch === "}") {
       // `{}` and `${x}` are words; a lone brace opens or closes a group.
       const lone =
         !has && (ch === "}" || /\s/.test(line[i + 1] ?? " "));
-      if (lone) endCommand();
-      else {
+      if (lone) {
+        endCommand();
+        if (ch === "}") blocks.pop();
+        else blocks.push(current.or || current.and || current.breaks || (blocks[blocks.length - 1] ?? false));
+      } else {
         word += ch;
         has = true;
       }
@@ -692,8 +748,9 @@ function judge(words: Token[], ctx: Context): string | null {
   const argv = paths.map((path) => relative(path, ctx.state.cwd));
   if (argv.length === 0) return null;
   // A path into the project stays one, wherever a `cd` went before it.
-  if (ctx.state.where === "temp" && paths.some((path, i) => path !== argv[i])) {
-    ctx = { ...ctx, state: { ...ctx.state, where: undefined } };
+  if ((ctx.state.where === "temp" || ctx.state.dir) && paths.some((path, i) => path !== argv[i])) {
+    const where = ctx.state.where === "temp" ? undefined : ctx.state.where;
+    ctx = { ...ctx, state: { ...ctx.state, where, dir: undefined } };
   }
   const name = tool(argv[0]);
   const inside = (from: number, more: Partial<Context> = {}) =>
@@ -911,6 +968,9 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
     return clean.replace(TEMP_ROOT, "").length > 0;
   }
   if (!/^[/~$]/.test(clean)) {
+    // After a `cd`, it must be safe there too, should the `cd` have worked.
+    const there = { ...state, where: undefined, dir: undefined };
+    if (state.dir && !safeToDelete(`${state.dir.replace(/\/$/, "")}/${clean}`, there, braces)) return false;
     // Under home or `/`, a familiar name may still be someone's own folder.
     if (state.where === "home") return false;
     if (state.where === "temp" && !/^[.*?]|\$/.test(clean)) return true;
@@ -923,6 +983,8 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
   if (parts.some((part) => part.startsWith(".") && /[*?]/.test(part))) return false;
   const name = base(clean);
   const comesBack = REBUILDABLE.has(name) || LOCKFILES.has(name) || /(^|\/)\.git\/index\.lock$/.test(clean);
+  // Under home, a glob above the name could match a personal folder.
+  if (/^\/(Users|home)\//i.test(clean) && parts.slice(0, -1).some((part) => /[*?[]/.test(part))) return false;
   // `/Users/<name>/` and then at least two parts.
   if (fromHome && parts.length < 5) return false;
   if (comesBack && deepEnough(clean)) return !inPersonalFolder(parts, parts.length - 1);
@@ -931,10 +993,13 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
 
 /** Directly inside one of the folders where people keep their own things. */
 function inPersonalFolder(parts: string[], at: number): boolean {
-  return /^\/(Users|home)\//.test(parts.join("/")) && PERSONAL.has(parts[at - 1]);
+  // The Mac disk ignores case.
+  return /^\/(Users|home)\//i.test(parts.join("/")) && PERSONAL.test(parts[at - 1] ?? "");
 }
 
-const PERSONAL = new Set(["Documents", "Desktop", "Downloads", "Library", "Pictures", "Movies", "Music"]);
+/** Own files and synced folders: iCloud Drive, Dropbox, OneDrive, Google Drive. */
+const PERSONAL =
+  /^(documents|desktop|downloads|library|pictures|movies|music|dropbox( \(.*\))?|onedrive( - .*)?|google ?drive|my drive|icloud drive|mobile documents|com~apple~clouddocs)$/i;
 
 /** Below a folder that holds only what a build or install wrote. */
 function insideBuild(parts: string[]): boolean {
@@ -1047,6 +1112,22 @@ const RUNNABLE = new Set([
 /** `rsync` options that take no value. */
 const RSYNC_PLAIN =
   /^(-[avzrlptgoDhPnqucx]+|--(archive|verbose|compress|progress|dry-run|delete(-after|-before|-during)?|checksum|human-readable|stats|quiet))$/;
+/** `rsync` options that take the next word as their value. */
+const RSYNC_VALUED = /^(-[ef]|--(exclude|include|exclude-from|include-from|files-from|filter|rsh|log-file))$/;
+
+/** A dry run said among options that are all understood, so that it cannot be
+ * another option's value. */
+function rsyncDryRun(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) continue;
+    if (RSYNC_VALUED.test(arg)) i++;
+    else if (arg === "--dry-run" || (RSYNC_PLAIN.test(arg) && /^-[a-zA-Z]*n/.test(arg))) return true;
+    else if (!RSYNC_PLAIN.test(arg) && !/^--[a-z-]+=/.test(arg)) return false;
+  }
+  return false;
+}
+
 const PACKAGE_VALUES = ["--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--cwd", "--registry"];
 const DOCKER_VALUES = [
   "-H",
@@ -1114,10 +1195,8 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
     case "rsync": {
       if (!rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg))) return null;
       // An option not listed may take a value or write files of its own.
-      // A dry run said up front cannot be taken for another option's value.
-      if (rest[0] === "--dry-run" || (RSYNC_PLAIN.test(rest[0]) && /^-[a-zA-Z]*n/.test(rest[0]))) return null;
+      if (rsyncDryRun(rest)) return null;
       if (!rest.every((arg) => !arg.startsWith("-") || RSYNC_PLAIN.test(arg))) return DELETES;
-      if (short.has("n") || long.has("dry-run")) return null;
       const paths = rest.filter((arg) => !arg.startsWith("-"));
       const rebuilt =
         paths.length === 2 &&
