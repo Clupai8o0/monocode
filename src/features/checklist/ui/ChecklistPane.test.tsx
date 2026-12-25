@@ -291,6 +291,96 @@ describe("ChecklistPane", () => {
     expect(document.activeElement).toBe(stepButton("Sign off"));
   });
 
+  it("moves a step by dragging it past the next one, without ticking it", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const onReorder = vi.fn();
+    const onToggle = vi.fn();
+    act(() => {
+      root.render(
+        <ChecklistPane
+          checklist={MIXED}
+          onToggle={onToggle}
+          onReorder={onReorder}
+        />,
+      );
+    });
+    const rows = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-checklist-group="Before"] [data-checklist-item]',
+      ),
+    ];
+    // happy-dom lays nothing out: give the two rows a place, 30px apart.
+    rows.forEach((row, at) => {
+      row.getBoundingClientRect = () =>
+        ({
+          top: at * 30,
+          bottom: at * 30 + 20,
+          height: 20,
+          left: 0,
+          right: 200,
+          width: 200,
+        }) as DOMRect;
+      row.setPointerCapture = () => {};
+      row.hasPointerCapture = () => false;
+    });
+    const pointer = (target: EventTarget, type: string, clientY: number) =>
+      act(() => {
+        target.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true }), {
+            button: 0,
+            buttons: 1,
+            pointerId: 1,
+            pointerType: "mouse",
+            clientX: 10,
+            clientY,
+          }),
+        );
+      });
+    pointer(stepButton("Approve"), "pointerdown", 10);
+    pointer(window, "pointermove", 38);
+    pointer(window, "pointerup", 38);
+    // Places in the list, first to last: "Approve" (1) now follows "Sign off" (2).
+    expect(onReorder).toHaveBeenCalledTimes(1);
+    expect(onReorder).toHaveBeenLastCalledWith([2, 1]);
+    // The click that ends the drag does not tick the step.
+    act(() => stepButton("Approve").click());
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it("does not drag from the tick box", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const onReorder = vi.fn();
+    act(() => {
+      root.render(
+        <ChecklistPane
+          checklist={MIXED}
+          onToggle={() => {}}
+          onReorder={onReorder}
+        />,
+      );
+    });
+    const box = container.querySelector<HTMLElement>(
+      '[data-checklist-group="Before"] input[type="checkbox"]',
+    )!;
+    const pointer = (target: EventTarget, type: string, clientY: number) =>
+      act(() => {
+        target.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true }), {
+            button: 0,
+            buttons: 1,
+            pointerId: 1,
+            pointerType: "mouse",
+            clientX: 10,
+            clientY,
+          }),
+        );
+      });
+    pointer(box, "pointerdown", 10);
+    pointer(window, "pointermove", 38);
+    pointer(window, "pointerup", 38);
+    expect(onReorder).not.toHaveBeenCalled();
+  });
+
   it("cannot move steps without a reorder handler", () => {
     act(() => {
       root.render(<ChecklistPane checklist={MIXED} onToggle={() => {}} />);
