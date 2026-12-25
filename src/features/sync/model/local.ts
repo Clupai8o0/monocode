@@ -181,7 +181,8 @@ function applyMonos(next: Sections["monos"], local: Local) {
     const excluded = previous?.projects.filter(path => !local.index.keys.has(pathKey(path))) ?? [];
     roster.push({
       id: local.ids.local(id), sessionId: previous?.sessionId,
-      name: mono.name, mascot: mono.mascot, color: mono.color,
+      // Not synced yet, so this Mac keeps its own.
+      name: mono.name, job: previous?.job, asks: previous?.asks, mascot: mono.mascot, color: mono.color,
       projects: [...mono.projects.flatMap(key => local.index.paths.get(key) ?? []), ...excluded],
       showStartedSessionsInSidebar: mono.showStartedSessionsInSidebar,
       useSidebarFolders: mono.useSidebarFolders,

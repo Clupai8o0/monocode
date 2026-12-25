@@ -11,6 +11,7 @@ import {
 import {
   deliverFloatingMonoRequest,
   floatingMonoRoster,
+  withMonoAsks,
   floatingMonoMenuMascots,
   floatingMonoSession,
   FLOATING_MONO_REQUEST,
@@ -117,7 +118,7 @@ export function useFloatingMono(
         );
         return session ? [{ monoId: mono.id, busy: !!session.busy }] : [];
       });
-      return { monos, hosted, mascots: floatingMonoMenuMascots(monos) };
+      return { monos: withMonoAsks(monos), hosted, mascots: floatingMonoMenuMascots(monos) };
     };
     // The native side only opens Monos it has heard of. This runs inside a
     // drain, so it must not wait on the sync queue, which waits on the drain.

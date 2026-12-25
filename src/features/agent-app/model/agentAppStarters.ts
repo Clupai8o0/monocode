@@ -4,7 +4,6 @@ import {
   findMono,
   listMonos,
   MONO_COLORS,
-  MONO_JOB_MAX,
   monoLook,
   monoWorksOn,
   removeMono,
@@ -66,6 +65,7 @@ import { habitView, type AgentAppHost } from "./agentApp";
 import {
   configuredHabit,
   habitInput,
+  monoIntroInput,
   configurationText as text,
 } from "./agentAppMonos";
 
@@ -374,6 +374,7 @@ function summary(mono: Mono) {
     id: mono.id,
     name: look.name,
     job: look.job ?? null,
+    asks: mono.asks ?? [],
     mascot: look.mascot,
     color: look.color,
     projects: look.projects,
@@ -518,10 +519,7 @@ async function monosMake(
     );
   }
 
-  const job =
-    input.job === undefined
-      ? undefined
-      : text(input.job, "job", MONO_JOB_MAX);
+  const intro = monoIntroInput(input);
   const mascot =
     input.mascot === undefined ? undefined : mascotInput(input.mascot);
   const color = input.color === undefined ? undefined : colorInput(input.color);
@@ -575,7 +573,7 @@ async function monosMake(
       return {
         ...current,
         ...(name ? { name } : {}),
-        ...(job ? { job } : {}),
+        ...intro,
         ...(mascot ? { mascot } : {}),
         ...(color ? { color } : {}),
         ...(projects ? { projects } : {}),

@@ -361,7 +361,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ["learn.roadmap.save", ["pack", "mode"]],
   [
     "monos.configure",
-    ["id", "name", "instructions", "expectedSoulHash", "habit"],
+    ["id", "name", "job", "asks", "instructions", "expectedSoulHash", "habit"],
   ],
   ["monos.all", ["id"]],
   ["chats.recent", ["days", "limit", "project"]],
@@ -372,6 +372,7 @@ const FIELDS = new Map<string, readonly string[]>([
       "id",
       "name",
       "job",
+      "asks",
       "mascot",
       "color",
       "projects",

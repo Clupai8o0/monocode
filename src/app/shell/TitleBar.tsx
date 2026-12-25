@@ -1445,8 +1445,10 @@ function TitleBarComponent({
 
 export const TitleBar = memo(TitleBarComponent);
 
-/** In a Mono's view the title bar names it and shows its status. */
+/** In a Mono's view the title bar names it, its status and what it is for. */
 function MonoTitle({ look, state }: { look: MonoLook; state: MonoState }) {
+  // At rest what it does says more than "Idle".
+  const showStatus = state.status !== "idle" || !look.job;
   return (
     <div
       data-mono-title
@@ -1462,14 +1464,26 @@ function MonoTitle({ look, state }: { look: MonoLook; state: MonoState }) {
       <span className="min-w-0 truncate text-[13px] font-medium text-content">
         {look.name}
       </span>
-      <span
-        data-mono-status={state.status}
-        className={`shrink-0 text-[12px] ${
-          state.status === "needs-you" ? "text-accent" : "text-content/45"
-        }`}
-      >
-        {MONO_STATUS_LABEL[state.status]}
-      </span>
+      {showStatus ? (
+        <span
+          data-mono-status={state.status}
+          className={`shrink-0 text-[12px] ${
+            state.status === "needs-you" ? "text-accent" : "text-content/45"
+          }`}
+        >
+          {MONO_STATUS_LABEL[state.status]}
+        </span>
+      ) : null}
+      {look.job ? (
+        <span
+          data-mono-job
+          title={look.job}
+          // Gives way before the name does when the window is narrow.
+          className="min-w-0 shrink-[99] truncate text-[12px] text-content/45"
+        >
+          {look.job}
+        </span>
+      ) : null}
     </div>
   );
 }

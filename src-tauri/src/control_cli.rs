@@ -168,6 +168,9 @@ Actions:
                   or deletion. Client work stays on Claude or Codex.
                   Enable Monos in Settings first. Pass name to create or reuse
                   a same-name Mono, or id from monos.list to edit or rename.
+                  Pass job, one line on what it does (up to 60 characters), and
+                  asks, up to 4 short things to ask it (80 characters each)
+                  shown as bubbles above its input; [] restores the usual ones.
                   New chats inherit your provider, model and permission mode.
                   Optional instructions set SOUL.md and require Full access.
                   To replace it, pass soulHash from monos.list as expectedSoulHash.
@@ -182,11 +185,13 @@ Actions:
                   and the projects on the rail. {"id":"..."} returns one Mono
                   with its SOUL.md text, soulHash and habits.
   monos.make     {"name":"Release Notes","job":"Writes the notes for each release",
+                   "asks":["Write notes for the last release"],
                    "mascot":"robot","color":3,"projects":["app"],
                    "instructions":"<SOUL.md>","habit":{...}}
                   The Coach's chat only. Make a Mono, or pass "id" to
                   change one; omitted fields stay. job is the line under its
-                  name (up to 60 characters). color is a palette index or
+                  name (up to 60 characters). asks are up to 4 bubbles above
+                  its input (80 characters each). color is a palette index or
                   a 6-digit hex; projects replaces its list (paths or names
                   from the rail). instructions need Full access, and replacing
                   an existing SOUL.md needs expectedSoulHash from monos.all.

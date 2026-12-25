@@ -41,13 +41,25 @@ export function MonoHeader({
         </h2>
       </div>
       {greeting ? (
-        <p className="mt-3 max-w-sm text-[13px] leading-relaxed text-content/50">
-          {agent.projects.length
-            ? `I can see every session, note and folder in ${monoProjectsPhrase(agent.projects)}. Ask what’s going on, or hand me work.`
-            : agent.job
-              ? `${agent.job}. Just ask, or add the projects I should work on in my settings.`
-              : "Add the projects I should work on in my settings, or just ask me something."}
-        </p>
+        <>
+          {agent.job ? (
+            <p
+              data-mono-job
+              className="mt-3 max-w-sm text-[14px] font-medium text-content/85"
+            >
+              {agent.job}
+            </p>
+          ) : null}
+          <p
+            className={`${agent.job ? "mt-1" : "mt-3"} max-w-sm text-[13px] leading-relaxed text-content/50`}
+          >
+            {agent.projects.length
+              ? `I can see every session, note and folder in ${monoProjectsPhrase(agent.projects)}. Ask what’s going on, or hand me work.`
+              : agent.job
+                ? "Just ask, or add the projects I should work on in my settings."
+                : "Add the projects I should work on in my settings, or just ask me something."}
+          </p>
+        </>
       ) : (
         <MonoStatus
           state={state}

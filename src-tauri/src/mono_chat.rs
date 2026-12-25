@@ -33,12 +33,23 @@ const HEIGHT: f64 = 560.0;
 pub struct MonoEntry {
     id: String,
     name: String,
+    /// What it does, in one line, and what to offer above its input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
+    #[serde(default)]
+    asks: Vec<MonoAsk>,
     mascot: String,
     color: String,
     session_id: Option<String>,
     /// Drives the rail's status circle; the tray menu ignores it.
     #[serde(default)]
     status: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+pub struct MonoAsk {
+    label: String,
+    prompt: String,
 }
 
 #[derive(Clone, Deserialize)]

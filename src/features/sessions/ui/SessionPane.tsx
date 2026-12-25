@@ -66,6 +66,7 @@ import {
 } from "../model/transcriptJump";
 import { EmptySession } from "./EmptySession";
 import {
+  monoDisplayState,
   monoForSession,
   monoLook,
   monosSnapshot,
@@ -73,6 +74,7 @@ import {
 } from "../../monos/model/mono";
 import { MonoHeader } from "../../monos/ui/MonoHeader";
 import { MonoComposer } from "../../monos/ui/MonoComposer";
+import { monoAsks, monoRested } from "../../monos/suggest/monoAsks";
 import { MonoSuggestionChip } from "../../monos/suggest/MonoSuggestionChip";
 import {
   useMonoSuggestion,
@@ -1399,6 +1401,13 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     onFocus={() => onFocus(session.id)}
                     onSubmit={(text, attachments) =>
                       onSubmit(session.id, text, attachments)
+                    }
+                    asks={
+                      mono &&
+                      monoDisplayState(session).status === "idle" &&
+                      monoRested(session.blocks)
+                        ? monoAsks(mono)
+                        : undefined
                     }
                     // The plan's usage, as the session footer shows it,
                     // which a Mono in full view covers. Its account moves
