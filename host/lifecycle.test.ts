@@ -5,7 +5,9 @@ import { Duplex } from "node:stream";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineIdentity, parseStopReason, requestLifecycle, stopIfIdle, waitForHostStop } from "./lifecycle";
+import {
+  IDLE_STOP_WINDOW_MS, engineIdentity, idleStopInTime, parseStopReason, requestLifecycle, stopIfIdle, waitForHostStop,
+} from "./lifecycle";
 import { recordHostStop } from "./boot";
 
 const directories: string[] = [];
@@ -83,8 +85,27 @@ describe("stopIfIdle", () => {
 
   it("stops an idle engine with the question and the stop in one request", async () => {
     const { asked, ask } = engine({ busy: [idle], stop: ['{"stopping":true}'] });
-    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("stopping");
-    expect(stops(asked)).toEqual([{ action: "stop", reason: "update", ifIdle: true }]);
+    expect(await stopIfIdle(state, "update", ask, () => true, () => 1_000)).toBe("stopping");
+    // Good for less time than the answer is waited for (5 s).
+    expect(stops(asked)).toEqual([
+      { action: "stop", reason: "update", ifIdle: true, before: 1_000 + IDLE_STOP_WINDOW_MS },
+    ]);
+    expect(IDLE_STOP_WINDOW_MS).toBeLessThan(5_000);
+  });
+
+  it("only carries out an idle stop while its asker still waits", () => {
+    expect(idleStopInTime(2_000, 1_999)).toBe(true);
+    expect(idleStopInTime(2_000, 2_000)).toBe(true);
+    expect(idleStopInTime(2_000, 2_001)).toBe(false);
+    // One that names no time, or not a time, is never carried out.
+    for (const before of [undefined, null, "2000", Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(idleStopInTime(before, 0)).toBe(false);
+    }
+  });
+
+  it("is told when its stop was read too late", async () => {
+    const { ask } = engine({ busy: [idle], stop: ['{"late":true}'] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("unsure");
   });
 
   it("leaves a busy engine alone without sending a stop", async () => {
@@ -117,9 +138,15 @@ describe("stopIfIdle", () => {
     expect(stops(asked)).toEqual([]);
   });
 
-  it("does not take a lost answer to the stop as a yes", async () => {
-    const { ask } = engine({ busy: [idle], stop: [new Error("timed out")] });
-    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("unsure");
+  it.each([
+    ["no answer", new Error("timed out")],
+    ["an answer that is not JSON", "{}{"],
+    ["an empty answer", "null"],
+    ["an answer that says neither", "{}"],
+  ])("takes %s to the stop as neither a yes nor a no", async (_name, reply) => {
+    // The engine may have stopped, so it is not reported as left running.
+    const { ask } = engine({ busy: [idle], stop: [reply] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("lost");
   });
 });
 

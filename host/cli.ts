@@ -37,8 +37,8 @@ import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
 import { recordHostBoot, recordHostStop } from "./boot";
 import {
-  HOST_BUSY_EXIT, HOST_UNSURE_EXIT, askHost, engineIdentity, parseStopReason, requestLifecycle, stopIfIdle,
-  waitForHostStop, type StopReason,
+  HOST_BUSY_EXIT, HOST_UNSURE_EXIT, askHost, engineIdentity, idleStopInTime, parseStopReason, requestLifecycle,
+  stopIfIdle, waitForHostStop, type StopReason,
 } from "./lifecycle";
 import { startControlServer } from "./control-server";
 
@@ -175,6 +175,10 @@ Connect another computer using an SSH forward to the loopback port.`);
       // An update nobody asked for: the service stays as it is unless the
       // engine itself says no turn is running.
       const outcome = await stopIfIdle(state, reason);
+      if (outcome === "lost") {
+        // Neither "left running" nor "stopped" is known to be true, so it is reported as neither.
+        throw new Error("The host was asked to stop if no turn is running, and did not answer.");
+      }
       if (outcome === "busy" || outcome === "unsure") {
         console.error(
           outcome === "busy"
@@ -513,6 +517,11 @@ Connect another computer using an SSH forward to the loopback port.`);
           }
           const parsedReason = action === "stop" ? parseStopReason(reason) : undefined;
           if (action === "stop" && command.ifIdle === true) {
+            // Read too late, the asker has given up and said the engine was left running.
+            if (!idleStopInTime(command.before)) {
+              response.end(JSON.stringify({ late: true }));
+              return;
+            }
             // Checked and closed in one step: a turn cannot start in between.
             if (engine && !engine.closeIfIdle()) {
               response.end(JSON.stringify({ busy: engine.busyCount }));

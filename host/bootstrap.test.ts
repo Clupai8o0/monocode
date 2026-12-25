@@ -112,6 +112,10 @@ case "$1" in
       if [ -f "$HOME/signal" ]; then kill -TERM "$PPID"; fi
       if [ -f "$HOME/idle-stop" ]; then exit "$(cat "$HOME/idle-stop")"; fi ;;
     esac
+    # One start that fails, as when the engine it finds is on its way down.
+    if [ "$2" = install ] && [ -f "$HOME/start-fails-once" ]; then
+      rm "$HOME/start-fails-once"; exit 1
+    fi
     # One slow start, to hold the installer's lock for a while.
     if [ "$2" = install ] && [ -f "$HOME/slow" ]; then
       slow=$(cat "$HOME/slow"); rm "$HOME/slow"; sleep "$slow"
@@ -362,6 +366,68 @@ unix.each([
     "second service uninstall --reason update --only-if-idle",
     "first service install --port 3775",
   ]);
+});
+
+unix("an engine that was on its way down when asked is started on the second try", () => {
+  // The stop reached it and the answer was lost. The first start finds it
+  // still closing and gives up; by the second it has gone.
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "1");
+  writeFileSync(join(home, "start-fails-once"), "");
+  const before = log().length;
+  const second = payload("second");
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("could not be stopped for the update");
+  expect(active()).toBe(original);
+  expect(log().slice(before)).toEqual([
+    "second service uninstall --reason update --only-if-idle",
+    "first service install --port 3775",
+    "first service install --port 3775",
+  ]);
+});
+
+unix("an update the app began itself is dropped once the app has let go of it", () => {
+  const { active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  const before = log().length;
+  const second = payload("second");
+  // Nobody reads what it says any more, as after a person's own setup called
+  // it off: the engine is not even asked, and the machine is free at once.
+  run(second, true, sha256(second), true, { deaf: true });
+  expect(log().slice(before)).toEqual([]);
+  expect(active()).toBe(original);
+  // With the app still there the same update goes through.
+  const attached = run(second, true, sha256(second), true);
+  expect(attached.status, attached.stderr).toBe(0);
+  expect(active()).not.toBe(original);
+});
+
+unix("a lock left behind long ago, by a machine that lost power, is taken over", () => {
+  const dir = mkdtempSync(join(tmpdir(), "monocode-lock-"));
+  directories.push(dir);
+  const block = template.slice(template.indexOf("# lock:begin"), template.indexOf("# lock:end"));
+  // A machine with neither flock nor shlock, where the lock is a folder that
+  // nothing clears after a restart.
+  const script = `set -eu\nBASE='${dir}'\nLOCK_WAIT=0\ncommand() { return 1; }\n${block}echo held\n`;
+  const take = () => spawnSync(shell, ["-s"], { input: script, encoding: "utf8", timeout: 10_000 });
+  const lock = join(dir, "install.lock.d");
+  mkdirSync(lock);
+  const recent = new Date(Date.now() - 10 * 60_000);
+  utimesSync(lock, recent, recent);
+  const refused = take();
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("Another host installation is running");
+  const old = new Date(Date.now() - 31 * 60_000);
+  utimesSync(lock, old, old);
+  const taken = take();
+  expect(taken.status, taken.stderr).toBe(0);
+  expect(taken.stdout).toBe("held\n");
+  // The lock is its own now, made afresh.
+  expect(Date.now() - statSync(lock).mtimeMs).toBeLessThan(60_000);
 });
 
 unix("a signal while the engine is being asked does not restart a busy engine", () => {

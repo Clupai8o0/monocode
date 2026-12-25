@@ -29,6 +29,13 @@ fail() {
   exit 1
 }
 
+# An update the app began by itself is dropped once the app has let go of it:
+# the connection it wrote to is gone. Someone else may be waiting for this
+# machine. Only asked while nothing here has changed yet.
+called_off() {
+  [ "$ONLY_IF_IDLE" = 1 ] && ! ( echo >&2 )
+}
+
 # Keep these pins in sync with host/package.mjs (checked by bootstrap.test.ts).
 NODE_VERSION=24.21.0
 case "$(uname -s)" in
@@ -84,6 +91,7 @@ install_node() {
     fi
   done
   stem="node-v$NODE_VERSION-$TARGET"
+  if called_off; then exit 1; fi
   download "https://nodejs.org/dist/v$NODE_VERSION/$stem.tar.gz" "$TMP/node.tar.gz" ||
     fail "Could not download Node.js $NODE_VERSION for $TARGET."
   verify "$TMP/node.tar.gz" "$NODE_SHA256" 'Node.js'
@@ -169,8 +177,10 @@ stop_if_idle() {
       cat "$TMP/idle-stop" >&2 || :
       # The asking itself broke, so nobody knows whether the engine stopped.
       # Starting it does nothing to one still running, and it is never stopped
-      # here: that would cut off its turns.
-      "$ENTRY" service install --port "$HOST_PORT" >/dev/null || :
+      # here: that would cut off its turns. One that is on its way down is not
+      # started by the first try, which waits for it; the second starts it.
+      "$ENTRY" service install --port "$HOST_PORT" >/dev/null ||
+        "$ENTRY" service install --port "$HOST_PORT" >/dev/null || :
       fail 'The running engine could not be stopped for the update.' ;;
   esac
   # Nothing on the machine has changed; the unpacked runtime stays for the next try.
@@ -387,7 +397,13 @@ take_lock() {
   case "$lock_type" in
     fd) flock -n 9 ;;
     pid) shlock -p "$$" -f "$BASE/install.pid" ;;
-    *) mkdir "$BASE/install.lock.d" 2>/dev/null ;;
+    *)
+      if mkdir "$BASE/install.lock.d" 2>/dev/null; then return 0; fi
+      # Nothing clears this kind after a power cut. One far older than any
+      # setup takes was left behind, and would block this machine for good.
+      [ -n "$(find "$BASE/install.lock.d" -prune -mmin +30 2>/dev/null)" ] || return 1
+      rmdir "$BASE/install.lock.d" 2>/dev/null || :
+      mkdir "$BASE/install.lock.d" 2>/dev/null ;;
   esac
 }
 drop_lock() {
@@ -489,6 +505,7 @@ activate() {
   done
   stopped=0
   if [ "$ONLY_IF_IDLE" = 1 ] && [ -n "$PREVIOUS" ] && [ "$FORCE_UPGRADE" = 1 ]; then
+    if called_off; then exit 1; fi
     # A signal while the engine is being asked waits for its answer. Putting the
     # previous engine "back" before then would restart one that is busy.
     signalled=0
