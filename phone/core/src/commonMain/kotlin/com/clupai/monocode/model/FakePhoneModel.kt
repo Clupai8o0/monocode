@@ -539,7 +539,7 @@ class FakePhoneModel(
             } else {
                 sampleSession.copy(
                     projectId = summary.projectId,
-                    meta = sampleSession.meta.copy(id = summary.id, title = summary.title),
+                    meta = sampleSession.meta.copy(id = summary.id, title = summary.title, cwd = folder(summary.projectId)),
                 )
             }
         }
@@ -552,6 +552,8 @@ class FakePhoneModel(
             title = summary.title,
         )
     }
+
+    private fun folder(projectId: String): String = _projects.value?.find { it.id == projectId }?.cwd.orEmpty()
 
     private var under: Screen? = null
 
@@ -701,6 +703,7 @@ class FakePhoneModel(
                 title = title,
                 harness = pick.harness,
                 model = pick.model,
+                cwd = folder(summary.projectId),
             ),
             blocks = if (firstMessage.isNotBlank()) {
                 listOf(
