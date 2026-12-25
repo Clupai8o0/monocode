@@ -1,3 +1,4 @@
+import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostCommand, HostSession, HostSessionSummary } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
@@ -292,7 +293,8 @@ export function startPublisher(options: Options) {
       }
       if (signal.aborted) return;
       const sessions = chats.flatMap(chat => entries.get(chat.row.id) ?? []);
-      const params = { nodeId, name, projects: projectsFor(sessions), sessions };
+      const here = machineId === LOCAL_ENGINE_MACHINE_ID || undefined;
+      const params = { nodeId, name, here, projects: projectsFor(sessions), sessions };
       const budget = MAX_PUBLISH_BODY - RPC_OVERHEAD - bytes(params);
       if (budget < 0) throw new Error("Chat summaries exceed the hub request limit");
       let remaining = budget;

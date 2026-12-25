@@ -35,7 +35,7 @@ function projectFromRow(row: Record<string, unknown>): HostProject {
     id: String(row.id),
     cwd: String(row.cwd),
     name: String(row.name),
-    ...(row.origin === "cli" || row.origin === "app" ? { origin: row.origin } : {}),
+    ...(row.origin === "cli" ? { origin: "cli" as const } : {}),
     ...(row.created_at != null ? { createdAt: Number(row.created_at) } : {}),
   };
 }
@@ -120,11 +120,29 @@ export class HostStore {
     return projectFromRow(row);
   }
 
+  /** Without the ones only this computer's window uses: see `windowProject`. */
   projects(): HostProject[] {
     return this.db
-      .prepare("SELECT * FROM projects ORDER BY name")
+      .prepare("SELECT * FROM projects WHERE origin IS NOT 'window' ORDER BY name")
       .all()
       .map(projectFromRow);
+  }
+
+  /** The project of a folder this computer's window has chats in. Until
+   * something happens in it here, only phones hear of it. */
+  windowProject(cwd: string, name: string): HostProject {
+    this.db.prepare("INSERT OR IGNORE INTO projects (id, cwd, name, origin, created_at) VALUES (?, ?, ?, 'window', ?)")
+      .run(randomUUID(), cwd, name, Date.now());
+    return projectFromRow(this.db.prepare("SELECT * FROM projects WHERE cwd=?").get(cwd)!);
+  }
+
+  windowProjects(): HostProject[] {
+    return this.db.prepare("SELECT * FROM projects WHERE origin='window' ORDER BY name").all().map(projectFromRow);
+  }
+
+  /** Makes a window's project an ordinary one. True when it wasn't yet. */
+  adoptProject(id: string, origin?: HostProject["origin"]): boolean {
+    return this.db.prepare("UPDATE projects SET origin=? WHERE id=? AND origin='window'").run(origin ?? null, id).changes > 0;
   }
 
   addProject(cwd: string, name: string, origin?: HostProject["origin"]): HostProject {
@@ -139,8 +157,9 @@ export class HostStore {
     const inserted = this.db
       .prepare("INSERT OR IGNORE INTO projects (id, cwd, name, origin, created_at) VALUES (?, ?, ?, ?, ?)")
       .run(randomUUID(), cwd, name, origin ?? null, Date.now());
-    const row = this.db.prepare("SELECT * FROM projects WHERE cwd=?").get(cwd)!;
-    return { project: projectFromRow(row), added: inserted.changes > 0 };
+    const find = () => projectFromRow(this.db.prepare("SELECT * FROM projects WHERE cwd=?").get(cwd)!);
+    const added = inserted.changes > 0 || this.adoptProject(find().id, origin);
+    return { project: find(), added };
   }
 
   private remember(value: HostSession): HostSession {

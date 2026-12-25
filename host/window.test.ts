@@ -1,0 +1,228 @@
+// What the MonoCode window on this computer shares with the engine here, and
+// how it manages the phones that then see it.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { HostEngine } from "./engine";
+import { saveRelayConfig } from "./relay/config";
+import { RelayLink } from "./relay/link";
+import { createHostRpc } from "./server";
+import { HostStore, type HostDevice } from "./store";
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+function setup() {
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "monocode-window-")));
+  const store = new HostStore(join(directory, "host.db"));
+  const start = () => {
+    const engine = new HostEngine(store, {
+      codex: { send: async () => {}, stop: async () => {}, cancel: async () => {}, bind() {}, approve() {}, answer() {} },
+    });
+    let link: RelayLink | undefined;
+    const rpc = createHostRpc(engine, ["codex"], { phones: () => link });
+    link = new RelayLink(store, rpc);
+    const as = (device: () => HostDevice | undefined) => async (method: string, params: unknown = {}) => {
+      const { status, body } = await rpc(
+        { version: 1, environmentId: store.environmentId, method, params }, { device }, new AbortController().signal,
+      );
+      const { result, error } = JSON.parse(body) as { result?: any; error?: string };
+      if (error) throw Object.assign(new Error(error), { status });
+      return result;
+    };
+    const phone = store.usePhoneCode(store.addPhoneCode(["chat", "files"]).secret, `key-${Math.random()}`, "Phone")!;
+    return { engine, link, window: as(() => ({ id: "window", name: "Window" })), phone: as(() => store.phone({ id: phone.id })) };
+  };
+  let running = start();
+  cleanups.push(async () => {
+    running.link.stop();
+    await running.engine.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const folder = (name: string) => {
+    mkdirSync(join(directory, name), { recursive: true });
+    return join(directory, name);
+  };
+  const restart = async () => {
+    await running.engine.close();
+    running = start();
+    return running;
+  };
+  return { directory, store, folder, restart, ...running };
+}
+
+/** One project with one chat, the way publisher.ts sends it. */
+function shared(cwd: string, change: Record<string, unknown> = {}) {
+  const meta = { projectId: "p", revision: 5, createdAt: 1, updatedAt: 5, status: "running", runId: "turn-1", ...change };
+  const summary = { ...meta, id: "chat", title: "Fix", harness: "claude", cwd, needsInput: true };
+  const session = {
+    id: "chat", title: "Fix", harness: "claude", cwd, worktreeCwd: change.worktreeCwd, model: "opus", modelSettings: {},
+    runtimeMode: "supervised", blocks: [],
+  };
+  return {
+    nodeId: "here", name: "Mac", here: true, projects: [{ id: "p", name: "Shop", cwd }],
+    sessions: [{ summary, contentKey: `v${meta.updatedAt}`, content: { ...meta, session } }],
+  };
+}
+
+it("shows a phone the window's chats in the engine's own project, and the window nothing new", async () => {
+  const { window, phone, folder, engine, store } = setup();
+  const cwd = folder("shop");
+  await window("node.publish", shared(cwd));
+  expect(await window("projects.list")).toEqual([]);
+  expect(store.projects()).toEqual([]);
+
+  const [project, ...others] = await phone("projects.list");
+  expect(others).toEqual([]);
+  expect(project).toMatchObject({ name: "shop", cwd, machine: { id: store.environmentId, online: true } });
+  expect(await phone("sessions.list", { projectId: project.id }))
+    .toMatchObject([{ id: "node:here:chat", projectId: project.id, repo: "shop", status: "running", needsInput: true }]);
+  expect(await phone("sessions.sync", { sessionId: "node:here:chat" }))
+    .toMatchObject({ kind: "snapshot", value: { projectId: project.id, status: "running", runId: "turn-1" } });
+
+  // Starting a chat there needs no window, and makes it a project like any other.
+  const { sessionId } = await phone("commands.dispatch", {
+    type: "create", commandId: "new", projectId: project.id, harness: "codex", model: "m", runtimeMode: "supervised",
+  });
+  expect((await phone("sessions.list", { projectId: project.id })).map(({ id }: { id: string }) => id).sort())
+    .toEqual([sessionId, "node:here:chat"].sort());
+  expect(await window("projects.list")).toMatchObject([{ id: project.id, cwd }]);
+  expect((await window("sessions.list", { projectId: project.id })).map(({ id }: { id: string }) => id)).toEqual([sessionId]);
+  await window("node.publish", shared(cwd));
+  expect(await phone("projects.list")).toHaveLength(1);
+  expect(engine.store.windowProjects()).toEqual([]);
+});
+
+it("keeps one project for a folder the engine already has, also through a link", async () => {
+  const { window, phone, folder, directory } = setup();
+  const cwd = folder("shop");
+  const own = await window("projects.open", { cwd });
+  symlinkSync(cwd, join(directory, "link"));
+  await window("node.publish", shared(join(directory, "link")));
+  expect((await phone("projects.list")).map(({ id }: { id: string }) => id)).toEqual([own.id]);
+  expect(await phone("sessions.list", { projectId: own.id })).toHaveLength(1);
+});
+
+it("lets a phone still read the chats of a folder that is gone", async () => {
+  const { window, phone, directory } = setup();
+  await window("node.publish", shared(join(directory, "gone")));
+  expect(await window("projects.list")).toEqual([]);
+  expect(await phone("projects.list")).toMatchObject([{ id: "node:here:p", name: "Shop", machine: { name: "Mac", online: true } }]);
+  expect(await phone("sessions.list", { projectId: "node:here:p" })).toHaveLength(1);
+});
+
+it("drops a window's project from the phone once its chats are gone", async () => {
+  const { window, phone, folder } = setup();
+  const update = shared(folder("shop"));
+  await window("node.publish", update);
+  await window("node.publish", { ...update, projects: [], sessions: [] });
+  expect(await phone("projects.list")).toEqual([]);
+});
+
+it("ends the window's turns with the window, also when the engine restarts", async () => {
+  const { window, phone, folder, restart } = setup();
+  const cwd = folder("shop");
+  vi.useFakeTimers();
+  await window("node.publish", shared(cwd));
+  const [{ id: projectId }] = await phone("projects.list");
+  const chat = async (ask = phone) => (await ask("sessions.list", { projectId }))[0];
+  const before = await chat();
+  await vi.advanceTimersByTimeAsync(46_000);
+  const after = await chat();
+  expect(after).toMatchObject({ status: "interrupted", runId: null, needsInput: false });
+  expect(after.revision).toBeGreaterThan(before.revision);
+  expect(await phone("sessions.sync", { sessionId: after.id, revision: before.revision }))
+    .toMatchObject({ kind: "snapshot", value: { status: "interrupted", runId: null } });
+  await expect(phone("commands.dispatch", { type: "send", commandId: "late", sessionId: after.id, text: "hi" }))
+    .rejects.toThrow("needs the MonoCode window");
+
+  // It was only asleep: the same chat, without its text again, is running as before.
+  const update = shared(cwd);
+  await window("node.publish", { ...update, sessions: update.sessions.map(({ content: _content, ...entry }) => entry) });
+  expect(await chat()).toMatchObject({ status: "running", runId: "turn-1", needsInput: true });
+  expect(await phone("sessions.sync", { sessionId: after.id })).toMatchObject({ value: { status: "running", runId: "turn-1" } });
+
+  const next = await restart();
+  expect(await chat(next.phone)).toMatchObject({ status: "interrupted", needsInput: false });
+});
+
+it("hides the window's chats like the engine's own", async () => {
+  const { window, phone, folder, store, directory } = setup();
+  const cwd = folder("private/shop");
+  await window("node.publish", shared(cwd));
+  const [{ id: projectId }] = await phone("projects.list");
+  const known = { "node:here:chat": 1 };
+  store.setHiddenFolders([join(directory, "private")]);
+  const gone = async () => {
+    await expect(phone("sessions.sync", { sessionId: "node:here:chat" })).rejects.toThrow("Session not found on this machine");
+    await expect(phone("commands.dispatch", { type: "send", commandId: "x", sessionId: "node:here:chat", text: "hi" }))
+      .rejects.toThrow("Session not found on this machine");
+    expect((await phone("sessions.watch", { known, timeoutMs: 0 })).changed).toEqual([{ id: "node:here:chat", revision: -1 }]);
+  };
+  expect(await phone("projects.list")).toEqual([]);
+  await expect(phone("sessions.list", { projectId })).rejects.toThrow("Project is not registered on this machine");
+  await gone();
+
+  // Only the chat's own worktree is hidden.
+  store.setHiddenFolders([folder("trees")]);
+  await window("node.publish", shared(cwd, { worktreeCwd: folder("trees/fix"), updatedAt: 6 }));
+  expect(await phone("sessions.list", { projectId })).toEqual([]);
+  await gone();
+
+  // The same for what another computer shares.
+  store.setHiddenFolders(["/elsewhere/private"]);
+  await window("node.publish", { ...shared("/elsewhere/private/shop"), nodeId: "other", here: undefined });
+  expect(await window("projects.list")).toMatchObject([{ id: "node:other:p" }]);
+  expect((await phone("projects.list")).map(({ id }: { id: string }) => id)).toEqual([projectId]);
+  await expect(phone("sessions.list", { projectId: "node:other:p" })).rejects.toThrow("Project not found on this machine");
+  await expect(phone("sessions.sync", { sessionId: "node:other:chat" })).rejects.toThrow("Session not found on this machine");
+});
+
+it("never makes a project of a client's folder", async () => {
+  const { window, folder, store, directory } = setup();
+  const client = folder("Documents/projects/upwork/acme");
+  symlinkSync(client, join(directory, "link"));
+  await expect(window("node.publish", shared(client))).rejects.toThrow("Client projects cannot be mirrored");
+  await window("node.publish", shared(join(directory, "link")));
+  expect(store.windowProjects()).toEqual([]);
+});
+
+it("manages phones for the window", async () => {
+  const { window, phone, store, directory, folder } = setup();
+  const [{ id, name }] = store.devices();
+  expect((await window("environment.describe")).capabilities).toContain("phones");
+  expect((await phone("environment.describe")).capabilities).not.toContain("phones");
+  expect(await window("phones.get")).toEqual({
+    state: "off", hidden: [], phones: [{ id, name, rights: ["chat", "files"], online: false }],
+  });
+  await expect(window("phones.code", { allow: ["chat"] })).rejects.toThrow("switched off");
+  await expect(window("phones.setup", { relay: "http://example.com" })).rejects.toThrow("https://");
+  await expect(window("phones.setup", { off: "yes" })).rejects.toThrow("Invalid switch");
+
+  // Nothing listens there, so it only tries.
+  saveRelayConfig(directory, { relay: "http://127.0.0.1:9", name: "Test Mac" });
+  expect(await window("phones.setup", { join: "key" })).toMatchObject({ state: "connecting", relay: "http://127.0.0.1:9", name: "Test Mac" });
+  const code = await window("phones.code", { allow: ["edit"] });
+  expect(new URL(code.link).searchParams.get("s")).toBe(code.secret);
+  expect(await window("phones.used", { secret: code.secret })).toBeNull();
+  const used = store.usePhoneCode(code.secret, "another-key", "New phone")!;
+  expect(await window("phones.used", { secret: code.secret })).toEqual({ id: used.id, name: "New phone" });
+  expect(used.rights).toEqual(["files", "edit"]);
+  await expect(window("phones.used", { secret: "nope" })).rejects.toThrow("no longer valid");
+  await expect(window("phones.code", { allow: ["admin"] })).rejects.toThrow('Unknown right "admin"');
+  expect(JSON.stringify(await window("phones.setup", { off: true }))).not.toContain('"key"');
+
+  expect((await window("phones.remove", { id })).phones.map((left: { id: string }) => left.id)).toEqual([used.id]);
+  await expect(phone("projects.list")).rejects.toThrow("revoked");
+  await expect(window("phones.remove", { id })).rejects.toThrow("already gone");
+
+  const secret = folder("secret");
+  expect((await window("phones.hide", { folder: secret })).hidden).toEqual([secret]);
+  await expect(window("phones.hide", { folder: `${secret}s` })).rejects.toThrow("Folder not found");
+  expect((await window("phones.hide", { folder: secret, hidden: false })).hidden).toEqual([]);
+});

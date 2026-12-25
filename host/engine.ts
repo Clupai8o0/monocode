@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute } from "node:path";
 import { renameHostWorktreeBranch, resolveHostWorktree } from "./git-worktrees";
 import {
@@ -52,6 +53,7 @@ import { accountEnv } from "./accounts";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
 import { runReviewText } from "./orchestration-review";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
+import { isClientPath } from "../src/features/sync/model/projectKeys";
 import type { QuickLaunch } from "../src/features/quick-composer/model/quickComposer";
 import { addHandback, handbackFromWorker } from "../src/features/sessions/model/sessionHandback";
 
@@ -425,6 +427,23 @@ export class HostEngine {
     return project;
   }
 
+  /** Takes in what a MonoCode window has open. The projects of the window on
+   * this computer are folders here, so a phone can go on in them by itself. */
+  async publish(params: Record<string, unknown>): Promise<{ need: string[] }> {
+    if (params.here !== true || !Array.isArray(params.projects)) return this.mirror.publish(params);
+    const own = new Map<string, string>();
+    for (const project of params.projects as { id: string; cwd: string }[]) {
+      try {
+        const cwd = await realpath(project.cwd.replace(/^~(?=\/)/, homedir()));
+        if (!isClientPath(project.cwd) && !isClientPath(cwd) && (await stat(cwd)).isDirectory())
+          own.set(project.id, this.store.windowProject(cwd, basename(cwd)).id);
+      } catch {
+        // The folder is gone. Its chats can still be read.
+      }
+    }
+    return this.mirror.publish(params, own);
+  }
+
   async withIdleProject<T>(
     projectId: string,
     action: () => Promise<T>,
@@ -653,6 +672,7 @@ export class HostEngine {
         }
         accountEnv(this.store.directory, command.harness, command.accountId);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
+        this.store.adoptProject(project.id);
         const now = Date.now();
         value = {
           projectId: project.id,

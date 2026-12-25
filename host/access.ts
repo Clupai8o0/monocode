@@ -4,6 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { checkWatch } from "./session-watch";
 import type { SessionWatchResult } from "../src/features/connections/model/protocol";
+import type { NodeMirror } from "./node-mirror";
 import type { HostStore, PhoneRight } from "./store";
 
 type Params = Record<string, unknown>;
@@ -62,6 +63,12 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "node.publish": "never",
   "node.ack": "never",
   "node.commands": "never",
+  "phones.get": "never",
+  "phones.setup": "never",
+  "phones.code": "never",
+  "phones.used": "never",
+  "phones.remove": "never",
+  "phones.hide": "never",
 };
 
 const WHAT: Record<PhoneRight, string> = {
@@ -71,7 +78,7 @@ const WHAT: Record<PhoneRight, string> = {
 };
 
 /** Capabilities a phone would only be refused. */
-const COMPUTER_ONLY = new Set(["accounts", "secrets", "settings", "projects.browse", "workspace.run"]);
+const COMPUTER_ONLY = new Set(["accounts", "secrets", "settings", "projects.browse", "workspace.run", "phones"]);
 
 export class NotAllowed extends Error {}
 
@@ -143,7 +150,11 @@ export class PhoneAccess {
   private readonly parts: { shared: string; inside: string }[] = [];
   private readonly known = new Map<string, boolean>();
 
-  constructor(private readonly store: HostStore, private readonly rights: readonly PhoneRight[]) {
+  constructor(
+    private readonly store: HostStore,
+    private readonly nodes: Pick<NodeMirror, "folders">,
+    private readonly rights: readonly PhoneRight[],
+  ) {
     this.folders = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()].flatMap((folder) => {
       const actual = real(folder);
       const around = checkout(actual);
@@ -195,17 +206,19 @@ export class PhoneAccess {
     for (const value of [projectId, sessionId, params.cwd, params.worktreeCwd]) {
       if (value != null && typeof value !== "string") throw new Error("Invalid request");
     }
-    // Another machine's projects arrive without its client folders (node-mirror.ts).
     const places = [params.cwd, params.worktreeCwd].filter((cwd): cwd is string => typeof cwd === "string" && !!cwd);
-    if (typeof projectId === "string" && !projectId.startsWith("node:")) {
+    if (typeof projectId === "string" && projectId.startsWith("node:")) {
+      if (this.nodes.folders({ projectId }).some((cwd) => this.hides(cwd))) {
+        throw new Error("Project not found on this machine");
+      }
+    } else if (typeof projectId === "string") {
       const { cwd } = this.store.project(projectId);
       if (this.hides(cwd)) throw new Error("Project is not registered on this machine");
-      if (places.some((place) => this.hides(place))) throw new Error("Choose an available worktree of this project");
-      if (/^(?:files|git)\./.test(String(method)) && [cwd, ...places].some((place) => this.holdsHidden(place))) {
-        throw new NotAllowed("This project has a hidden folder in it, so its files stay on the computer");
-      }
-    } else if (places.some((place) => this.hides(place))) {
-      throw new Error("Choose an available worktree of this project");
+      places.unshift(cwd);
+    }
+    if (places.some((place) => this.hides(place))) throw new Error("Choose an available worktree of this project");
+    if (/^(?:files|git)\./.test(String(method)) && places.some((place) => this.holdsHidden(place))) {
+      throw new NotAllowed("This project has a hidden folder in it, so its files stay on the computer");
     }
     if (typeof sessionId === "string" && this.hidesSession(sessionId)) {
       throw new Error(method === "sessions.syncChunk"
@@ -225,8 +238,7 @@ export class PhoneAccess {
   }
 
   private hidesSession(id: string): boolean {
-    if (id.startsWith("node:")) return false;
-    const place = this.store.sessionPlace(id);
+    const place = id.startsWith("node:") ? this.nodes.folders({ sessionId: id }) : this.store.sessionPlace(id);
     return !!place && place.some((cwd) => this.hides(cwd));
   }
 
@@ -250,11 +262,10 @@ export class PhoneAccess {
         };
       }
       case "projects.list":
-        return (result as { id: string; cwd: string }[])
-          .filter((project) => project.id.startsWith("node:") || !this.hides(project.cwd));
+        return (result as { cwd: string }[]).filter((project) => !this.hides(project.cwd));
       case "sessions.list":
-        return (result as { id: string; cwd?: string }[])
-          .filter((session) => session.id.startsWith("node:") || !session.cwd || !this.hides(session.cwd));
+        return (result as { cwd?: string; worktreeCwd?: string }[]).filter((session) =>
+          ![session.cwd, session.worktreeCwd].some((cwd) => cwd && this.hides(cwd)));
       case "sessions.watch": {
         const news = result as SessionWatchResult;
         return {

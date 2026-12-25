@@ -423,6 +423,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       prewarmModels: true,
       unavailableProviders,
       build: { version: build.version, id: buildId },
+      phones: () => relay,
     };
     // Phones and local clients share it: one model list, one set of transfers.
     const rpc = createHostRpc(engine, available, options);

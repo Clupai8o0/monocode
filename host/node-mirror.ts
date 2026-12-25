@@ -24,11 +24,15 @@ const MIRROR_CONTENT_BYTES = 64 * 1024 * 1024;
 type Params = Record<string, unknown>;
 type Entry = { summary: HostSessionSummary; contentKey: string; content?: HostSession };
 type Row = Entry & { revision: number };
+/** `own` is the engine's project for the same folder (see `HostEngine.publish`). */
+type NodeProject = HostProject & { own?: string };
 type NodeState = {
   nodeId: string;
   name: string;
+  /** The window on this computer, which only phones need to hear of. */
+  here?: boolean;
   lastSeenAt: number;
-  projects: HostProject[];
+  projects: NodeProject[];
   sessions: Map<string, Row>;
 };
 type Receipt = {
@@ -114,6 +118,7 @@ function checkEntry(entry: Entry, projects: Set<string>): void {
 }
 
 function offlineMessage(node: NodeState): string {
+  if (node.here) return "This chat needs the MonoCode window, which is closed on this computer";
   const date = new Date(node.lastSeenAt);
   const time = [date.getHours(), date.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
   return `${node.name} is offline since ${time}`;
@@ -153,7 +158,8 @@ export class NodeMirror {
       if (!Number.isSafeInteger(saved.revision)) throw new Error("Invalid mirror revision");
       const nodes = new Map<string, NodeState>();
       for (const node of saved.nodes) {
-        const projects = readProjects(node.projects);
+        const projects = readProjects(node.projects)
+          .map((project, index): NodeProject => ({ ...project, own: node.projects[index].own }));
         const ids = new Set(projects.map((project) => project.id));
         const sessions = new Map<string, Row>();
         for (const row of node.sessions) {
@@ -166,6 +172,7 @@ export class NodeMirror {
       this.pruneReceipts();
       this.revision = saved.revision;
       this.nodes = nodes;
+      for (const node of nodes.values()) this.settle(node);
       this.trimContent();
       // No live deadlines or queued commands survive a restart. A node must
       // publish again before a poll can keep its projects online.
@@ -254,17 +261,34 @@ export class NodeMirror {
     if (previous) clearTimeout(previous);
     const timer = setTimeout(() => {
       this.expiry.set(nodeId, null);
+      this.settle(this.nodes.get(nodeId));
       this.changed();
     }, Math.max(0, node.lastSeenAt + ONLINE_MS - Date.now()));
     timer.unref?.();
     this.expiry.set(nodeId, timer);
   }
 
-  publish(params: Params): { need: string[] } {
+  /** Turns end with the window they ran in. Another computer that is out of
+   * reach may well go on, so there the last known state stays. */
+  private settle(node: NodeState | undefined): void {
+    if (!node?.here) return;
+    for (const [id, row] of node.sessions) {
+      const { summary } = row;
+      if (summary.status !== "running" && !summary.needsInput) continue;
+      node.sessions.set(id, {
+        ...row,
+        summary: { ...summary, status: "interrupted", runId: null, needsInput: false },
+        revision: ++this.revision,
+      });
+    }
+  }
+
+  /** `own` has the engine's project for each project of the window here. */
+  publish(params: Params, own?: ReadonlyMap<string, string>): { need: string[] } {
     if (this.closed) throw new Error("Host is stopping");
     const nodeId = nodeIdOf(params.nodeId);
     const name = identifier(params.name || "Mac", "node name", 256);
-    const projects = readProjects(params.projects);
+    const projects = readProjects(params.projects).map((project): NodeProject => ({ ...project, own: own?.get(project.id) }));
     const ids = new Set(projects.map((project) => project.id));
     if (!Array.isArray(params.sessions) || params.sessions.length > 200) {
       throw new Error("A node can publish up to 200 sessions");
@@ -283,7 +307,7 @@ export class NodeMirror {
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
-    const node = { nodeId, name, projects, sessions, lastSeenAt: Date.now() };
+    const node: NodeState = { nodeId, name, here: own && true, projects, sessions, lastSeenAt: Date.now() };
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
     const withdrawn: Pending[] = [];
@@ -324,11 +348,27 @@ export class NodeMirror {
     return { need };
   }
 
-  projects() {
-    return [...this.nodes.values()].flatMap((node) => {
+  /** With `here`, also what the window on this computer has open and the
+   * engine has no project of its own for. */
+  projects(here = false) {
+    return [...this.nodes.values()].filter((node) => here || !node.here).flatMap((node) => {
       const machine = { id: node.nodeId, name: node.name, online: this.online(node), lastSeenAt: node.lastSeenAt };
-      return node.projects.map((project) => ({ ...project, id: prefix(node.nodeId, project.id), machine }));
+      return node.projects.filter((project) => !project.own)
+        .map(({ own: _own, ...project }) => ({ ...project, id: prefix(node.nodeId, project.id), machine }));
     });
+  }
+
+  /** The chats of the window on this computer in one of the engine's projects. */
+  windowSummaries(projectId: string): HostSessionSummary[] {
+    return [...this.nodes.values()].flatMap((node) => {
+      const ids = new Set(node.projects.filter((project) => project.own === projectId).map((project) => project.id));
+      return ids.size ? this.rowsOf(node, projectId, (summary) => ids.has(summary.projectId)) : [];
+    });
+  }
+
+  private rowsOf(node: NodeState, projectId: string, takes: (summary: HostSessionSummary) => boolean): HostSessionSummary[] {
+    return [...node.sessions.values()].filter(({ summary }) => takes(summary))
+      .map(({ summary, revision }) => ({ ...summary, id: prefix(node.nodeId, summary.id), projectId, revision }));
   }
 
   summaries(projectId: string): HostSessionSummary[] {
@@ -336,11 +376,23 @@ export class NodeMirror {
     const node = key && this.nodes.get(key.nodeId);
     const project = node?.projects.find((item) => item.id === key?.local);
     if (!node || !project) throw new Error("Project not found on this machine");
-    return [...node.sessions.values()]
-      .filter(({ summary }) => summary.projectId === project.id)
-      .map(({ summary, revision }) => ({
-        ...summary, id: prefix(node.nodeId, summary.id), projectId, revision, repo: summary.repo ?? project.name,
-      }));
+    return this.rowsOf(node, projectId, (summary) => summary.projectId === project.id)
+      .map((summary) => ({ ...summary, repo: summary.repo ?? project.name }));
+  }
+
+  /** The folders behind a project or chat, for what a phone may see. */
+  folders({ projectId, sessionId }: { projectId?: string; sessionId?: string }): string[] {
+    const key = splitId(projectId ?? sessionId ?? "");
+    const node = key && this.nodes.get(key.nodeId);
+    if (!node) return [];
+    if (projectId !== undefined) return node.projects.filter(({ id }) => id === key.local).map(({ cwd }) => cwd);
+    const row = node.sessions.get(key.local);
+    if (!row) return [];
+    const { summary, content } = row;
+    return [
+      node.projects.find(({ id }) => id === summary.projectId)?.cwd,
+      summary.cwd, summary.worktreeCwd, content?.session.cwd, content?.session.worktreeCwd,
+    ].filter((folder): folder is string => !!folder);
   }
 
   private row(id: string): Row | undefined {
@@ -358,7 +410,8 @@ export class NodeMirror {
     if (!key || !row) throw new Error("Session not found on this machine");
     const { revision, summary, content } = row;
     if (known === revision) return { kind: "unchanged", revision };
-    const projectId = prefix(key.nodeId, summary.projectId);
+    const projectId = this.nodes.get(key.nodeId)?.projects.find(({ id }) => id === summary.projectId)?.own ??
+      prefix(key.nodeId, summary.projectId);
     if (!content) {
       // Between need[] and the follow-up publish, never show a stale approval.
       // Filling the blocks assigns another revision and wakes this viewer.
@@ -371,7 +424,7 @@ export class NodeMirror {
       } };
     }
     return { kind: "snapshot", value: {
-      ...content, projectId, revision, session: { ...content.session, id },
+      ...content, status: summary.status, runId: summary.runId, projectId, revision, session: { ...content.session, id },
     } };
   }
 

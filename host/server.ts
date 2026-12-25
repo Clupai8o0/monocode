@@ -18,6 +18,8 @@ import {
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
 import { NotAllowed, PhoneAccess } from "./access";
+import type { RelayLink } from "./relay/link";
+import { answerPhones } from "./relay/phones";
 import { HostEngine } from "./engine";
 import type { HostDevice } from "./store";
 import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
@@ -150,6 +152,8 @@ type HostRpcOptions = {
   prewarmModels?: boolean;
   unavailableProviders?: Partial<Record<RemoteProvider, string>>;
   build?: HostDescriptor["build"];
+  /** This machine's connection to its phones. */
+  phones?: () => RelayLink | undefined;
 };
 /** Who is asking. It is looked up again while a request runs, because the
  * device may be revoked in the meantime. */
@@ -400,6 +404,7 @@ export function createHostRpc(
             // Leads call back through the app's CLI, so only an engine
             // started with --cli-path (the app's own) can run them.
             ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
+            ...(options.phones ? ["phones"] : []),
           ],
         };
         break;
@@ -414,7 +419,7 @@ export function createHostRpc(
       }
       // Any full device may publish: pairings have no trusted device role.
       case "node.publish":
-        result = engine.mirror.publish(params);
+        result = await engine.publish(params);
         break;
       case "node.ack":
         result = engine.mirror.ack(params);
@@ -423,12 +428,22 @@ export function createHostRpc(
         const machine = {
           id: engine.store.environmentId, name: hostname(), online: true, lastSeenAt: Date.now(),
         };
+        // This computer's own window doesn't need its chats back; a phone does.
+        const phone = !!device.rights;
         result = [
-          ...engine.store.projects().map((project) => ({ ...project, machine })),
-          ...engine.mirror.projects(),
-        ];
+          ...engine.store.projects(),
+          ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
+        ].map((project): object => ({ ...project, machine })).concat(engine.mirror.projects(phone));
         break;
       }
+      case "phones.get":
+      case "phones.setup":
+      case "phones.code":
+      case "phones.used":
+      case "phones.remove":
+      case "phones.hide":
+        result = answerPhones(engine.store, options.phones?.(), method, params);
+        break;
       case "projects.browse":
         result = await browseHostDirectories(params.path);
         break;
@@ -478,13 +493,17 @@ export function createHostRpc(
           }).then(({ stdout }) => stdout.trim()).catch(() => "");
           return [cwd, branch] as const;
         })));
-        result = summaries.map((session) => ({
+        const own = summaries.map((session) => ({
           ...session,
           repo: project.name,
           branch: branches.get(session.cwd ?? project.cwd) || undefined,
           worktreeCwd: session.cwd && session.cwd !== project.cwd
             ? session.cwd : undefined,
         }));
+        result = device.rights
+          ? [...own, ...engine.mirror.windowSummaries(projectId).map((session) => ({ ...session, repo: project.name }))]
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+          : own;
         break;
       }
       case "sessions.update": {
@@ -817,7 +836,7 @@ export function createHostRpc(
           ? (input.params as Record<string, unknown>)
           : {};
       if (device.rights) {
-        access = new PhoneAccess(engine.store, device.rights);
+        access = new PhoneAccess(engine.store, engine.mirror, device.rights);
         params = access.check(input.method, params);
       }
       let result = await dispatch(input.method, params, device, caller, signal);

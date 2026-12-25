@@ -96,9 +96,8 @@ export type SessionWatchResult = {
   timedOut: boolean;
 };
 export const SESSION_WATCH_MAX_MS = 25_000;
-/** `origin: "cli"` marks a project the `monocode` CLI made (slot 10), and "app"
- * one the engine knows only because this computer's window has chats in it. */
-export type HostProject = { id: string; cwd: string; name: string; origin?: "cli" | "app"; createdAt?: number };
+/** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
+export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
 
 /** What a phone connected through a relay may do besides reading. */
 export type HostPhoneRight = "chat" | "files" | "edit";
