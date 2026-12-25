@@ -127,11 +127,11 @@ struct FeedChatRow: View {
 
     var body: some View {
         let row = chat.row
-        let mark: ChatMark = row.needsInput ? .needsYou : row.running ? .working : .agent(row.harness)
+        let mark: ChatMark = row.needsInput ? .needsYou : chat.working ? .working : .agent(row.harness)
         Button(action: open) {
             ChatLine(title: chat.title, line: line, mark: mark,
                      // A chat that works was always changed just now.
-                     age: row.running && !row.needsInput ? nil : ChatAge.text(row.updatedAt, now: now),
+                     age: chat.working && !row.needsInput ? nil : ChatAge.text(row.updatedAt, now: now),
                      finished: chat.finished, cwd: showsProject ? chat.project?.cwd ?? "" : nil)
                 .equatable()
         }
@@ -139,11 +139,18 @@ struct FeedChatRow: View {
         .accessibilityIdentifier("chat-row-\(row.id)")
     }
 
-    private var line: String {
+    /// In place of what a chat did last, when its machine went off in the middle of it.
+    static func away(_ machine: String) -> String
+    {
+        "\(machine) can't be reached"
+    }
+
+    var line: String {
         let row = chat.row
         if row.needsInput {
             return row.request.flatMap { $0.question?.prompt.nonBlank ?? $0.title.nonBlank } ?? "Needs you"
         }
+        if row.running && chat.offline { return Self.away(chat.machine) }
         if let line = row.line.nonBlank { return line }
         if row.draft { return "Draft" }
         if row.status == "interrupted" { return "Stopped" }

@@ -129,7 +129,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
             subtitle = listOfNotNull(project?.displayName, project?.machine?.name ?: hostName).joinToString(" · "),
-            running = working,
+            running = working && away == null,
         ) {
             val folder = session?.let { open -> project?.let(open.meta::folder) }
             val place = workPlace(feed.projects, machines.firstOrNull { it.current }?.id, chat.projectId, folder)

@@ -5,8 +5,10 @@ import java.time.ZoneOffset
 import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -88,6 +90,19 @@ class ChatTextTest
         assertEquals("monocode · Mac", rowLine(chat(row()), true))
         assertEquals("Claude", rowLine(chat(row()), false))
         assertEquals("mystery", rowLine(chat(row(harness = "mystery")), false))
+    }
+
+    @Test
+    fun aChatThatRanOnAMachineThatIsOffSaysSo()
+    {
+        val ran = chat(row(status = "running", line = "Reading"))
+        assertTrue(ran.working)
+        assertEquals("Reading", rowLine(ran, true))
+        val away = ran.copy(offline = true)
+        assertFalse(away.working)
+        assertEquals("Mac can't be reached", rowLine(away, true))
+        assertEquals("Done", rowLine(chat(row(line = "Done")).copy(offline = true), true))
+        assertEquals("Needs you", rowLine(chat(row(status = "running", needsInput = true)).copy(offline = true), true))
     }
 
     @Test

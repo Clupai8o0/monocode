@@ -246,6 +246,23 @@ class ChatsFirstTest
         assertEquals(1, phone.feed.value.machines.count { it.link is Link.Offline })
     }
 
+    @Test fun aChatThatRanOnAMachineThatWentOffDoesNotCountAsWorking() = withTwo { phone, first, _ ->
+        fun counts() = phone.feed.value.projects.associate { it.machine to it.working }
+        assertEquals(mapOf("anvil" to 1, "birch" to 1), counts())
+        first.down = true
+        phone.refresh()
+        awaitIo { chat(phone, "a2")?.offline == true }
+        val feed = phone.feed.value
+        assertEquals(listOf("a1"), ids(feed.needsYou))
+        assertEquals(listOf("b1"), ids(feed.working))
+        assertEquals(listOf("b2", "a2", "a3"), ids(feed.earlier))
+        assertEquals(mapOf("anvil" to 0, "birch" to 1), counts())
+        first.down = false
+        phone.refresh()
+        awaitIo { chat(phone, "a2")?.working == true }
+        assertEquals(setOf("a2", "b1"), ids(phone.feed.value.working).toSet())
+    }
+
     @Test fun workingChatsKeepTheirPlaceAndANewOneGoesFirst() = withTwo { phone, first, second ->
         val before = ids(phone.feed.value.working)
         // The one that is last now becomes the newest.

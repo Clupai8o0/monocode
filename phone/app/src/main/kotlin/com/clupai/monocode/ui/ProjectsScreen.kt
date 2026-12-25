@@ -238,7 +238,12 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
                     FeedChatRow(chat, now, showsProject = false) { ui.openChat(chat) }
                 }
                 items(older, key = { "older/${it.id}" }, contentType = { "chat" }) { summary ->
-                    OlderChatRow(summary, { model.modelDisplayName(summary.projectId, summary.harness, summary.model) }, now) {
+                    OlderChatRow(
+                        summary,
+                        project.machine.takeIf { project.offline },
+                        { model.modelDisplayName(summary.projectId, summary.harness, summary.model) },
+                        now,
+                    ) {
                         ui.openSession(summary)
                     }
                 }

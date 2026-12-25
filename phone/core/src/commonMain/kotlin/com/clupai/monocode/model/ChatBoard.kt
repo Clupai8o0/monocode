@@ -57,6 +57,8 @@ data class FeedChat(
 )
 {
     val id: String get() = "$machineId/${row.id}"
+    /** It writes now. A machine that went off in the middle of a turn never says that the turn ended. */
+    val working: Boolean get() = row.running && !offline
 }
 
 /** What the phone may do in a project, besides its chats. A machine seen through another one only shares those. */
@@ -240,7 +242,7 @@ internal class ChatBoard(
             arrived && chats.none { it.id == answer.chat && it.row.request?.key == answer.key }
         }
         val (needsYou, others) = chats.sortedByDescending { it.row.updatedAt }.partition { it.row.needsInput }
-        val (working, earlier) = others.partition { it.row.running }
+        val (working, earlier) = others.partition { it.working }
         val place = workingOrder.withIndex().associate { (at, id) -> id to at }
         val inPlace = working.sortedBy { place[it.id] ?: -1 }
         workingOrder = inPlace.map { it.id }
@@ -259,7 +261,7 @@ internal class ChatBoard(
                         project = project,
                         offline = entry.offline || project.machine?.online == false,
                         needsYou = own.count { it.row.needsInput },
-                        working = own.count { it.row.running && !it.row.needsInput },
+                        working = own.count { it.working && !it.row.needsInput },
                         rights = projectRights(project, rights),
                     ) to (own.maxOfOrNull { it.row.updatedAt } ?: 0L)
                 }

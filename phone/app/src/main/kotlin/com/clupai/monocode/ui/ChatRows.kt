@@ -85,12 +85,16 @@ sealed interface ChatMark
     data class Agent(val harness: String) : ChatMark
 }
 
+/** In place of what a chat did last, when its machine went off in the middle of it. */
+private fun awayText(machine: String): String = "$machine can't be reached"
+
 /** What a row says under the chat's title. */
 internal fun rowLine(chat: FeedChat, showsProject: Boolean): String
 {
     val row = chat.row
     return when {
         row.needsInput -> row.request?.let { it.question?.prompt.nonBlank() ?: it.title.nonBlank() } ?: "Needs you"
+        row.running && chat.offline -> awayText(chat.machine)
         row.line.isNotBlank() -> row.line
         row.draft -> "Draft"
         row.status == "interrupted" -> "Stopped"
@@ -108,11 +112,11 @@ fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, open: () -> Un
         line = rowLine(chat, showsProject),
         mark = when {
             row.needsInput -> ChatMark.NeedsYou
-            row.running -> ChatMark.Working
+            chat.working -> ChatMark.Working
             else -> ChatMark.Agent(row.harness)
         },
         // A chat that works was always changed just now.
-        age = if (row.running && !row.needsInput) null else chatAge(row.updatedAt, now),
+        age = if (chat.working && !row.needsInput) null else chatAge(row.updatedAt, now),
         finished = chat.finished,
         cwd = if (showsProject) chat.project?.cwd.orEmpty() else null,
         tag = "chat-row-${row.id}",
@@ -120,20 +124,23 @@ fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, open: () -> Un
     )
 }
 
+/** [away] is the name of its machine while that can't be reached. */
 @Composable
-fun OlderChatRow(summary: SessionSummary, modelName: () -> String, now: Long, open: () -> Unit)
+fun OlderChatRow(summary: SessionSummary, away: String?, modelName: () -> String, now: Long, open: () -> Unit)
 {
+    val running = summary.status == "running"
     ChatLine(
         title = sessionDisplayTitle(summary.title, summary.harness),
         line = when {
             summary.needsInput -> "Needs you"
+            running && away != null -> awayText(away)
             summary.draft -> "Draft"
             summary.status == "interrupted" -> "Stopped"
             else -> modelName()
         },
         mark = when {
             summary.needsInput -> ChatMark.NeedsYou
-            summary.status == "running" -> ChatMark.Working
+            running && away == null -> ChatMark.Working
             else -> ChatMark.Agent(summary.harness)
         },
         age = chatAge(summary.updatedAt, now),
