@@ -1,7 +1,7 @@
 import type { Checklist } from "../../checklist/model/types";
 import {
+  clipChecklistHeading,
   clipChecklistText,
-  MAX_CHECKLIST_GROUP,
 } from "../../checklist/model/checklist";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
@@ -211,7 +211,7 @@ function restoreChecklist(value: unknown): Checklist | undefined {
         ...(typeof item.who === "string" && item.who ? { who: clipChecklistText(item.who, 40) } : {}),
         ...(typeof item.by === "string" && item.by ? { by: clipChecklistText(item.by, 40) } : {}),
         ...(typeof item.group === "string" && item.group.trim()
-          ? { group: clipChecklistText(item.group.trim(), MAX_CHECKLIST_GROUP) }
+          ? { group: clipChecklistHeading(item.group) }
           : {}),
         ...(typeof item.rank === "number" && Number.isInteger(item.rank) && item.rank >= 0 && item.rank < 200
           ? { rank: item.rank }

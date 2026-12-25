@@ -1957,17 +1957,17 @@ export async function handleAgentApp(
     case "checklist": {
       if (!host.checklist)
         throw new Error("checklist is not available here");
+      if (
+        input.action === "group" &&
+        input.group !== undefined &&
+        typeof input.group !== "string"
+      )
+        throw new Error('group must be a string; "" removes the heading');
       const op = sanitizeChecklistOp(input);
       if (!op || !CHECKLIST_ACTIONS.includes(String(op.action)))
         throw new Error(
           "action must be set, add, check, uncheck, remove, move, group or clear",
         );
-      if (
-        op.action === "group" &&
-        input.group !== undefined &&
-        typeof input.group !== "string"
-      )
-        throw new Error('group must be a string; "" removes the heading');
       const list = host.checklist(source.id, op);
       return {
         title: list.title,

@@ -247,6 +247,24 @@ describe("groups", () => {
     expect(() => encodeURIComponent(list.items[0].group ?? "")).not.toThrow();
   });
 
+  it("cuts a long heading the same way before and after a restart", () => {
+    // The 80th character is a space: kept, it would be trimmed off on restore.
+    const heading = `${"x".repeat(79)} yz`;
+    const list = fold({ action: "set", items: [{ text: "A", group: heading }] });
+    expect(list.items[0].group).toBe("x".repeat(79));
+    const again = applyChecklistOp(rankChecklistRows(list, [0]), { action: "group", number: 1, group: heading });
+    // Still the same heading, so the dragged place is kept.
+    expect(again.items[0]).toEqual({ text: "A", done: false, group: "x".repeat(79), rank: 0 });
+  });
+
+  it("drops a heading call whose heading is not text", () => {
+    expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: 5 })).toBeUndefined();
+    expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: ["Ship"] })).toBeUndefined();
+    // Left out, or empty: take the heading off.
+    expect(sanitizeChecklistOp({ action: "group", numbers: [1] })).toEqual({ action: "group", numbers: [1] });
+    expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: "" })).toEqual({ action: "group", numbers: [1], group: "" });
+  });
+
   it("refuses a heading call with a bad step number, whole", () => {
     const abc = fold({ action: "set", items: ["A", "B", "C"] });
     expect(applyChecklistOp(abc, { action: "group", numbers: [1, 1.5], group: "Ship" })).toBe(abc);
@@ -263,11 +281,17 @@ describe("checklistOwner", () => {
     for (const who of ["agent", "Agent", " the agent ", "Claude", "codex", "assistant"]) {
       expect(checklistOwner({ text: "x", done: false, who })).toBe("agent");
     }
-    // Every harness the app runs, by id and by the name it shows.
-    for (const id of HARNESSES) {
+    // Every harness the app runs, by id and by the name it shows, except
+    // the two that are also people's names: those steps stay with the user.
+    const people = ["devin", "hermes"];
+    for (const id of HARNESSES.filter((one) => !people.includes(one))) {
       expect(checklistOwner({ text: "x", done: false, who: id })).toBe("agent");
       expect(checklistOwner({ text: "x", done: false, who: HARNESS_TITLE[id] })).toBe("agent");
     }
+    for (const who of ["Devin", "devin", "Hermes"]) {
+      expect(checklistOwner({ text: "x", done: false, who })).toBe("you");
+    }
+    expect(checklistOwner({ text: "x", done: false, who: "Hermes Agent" })).toBe("agent");
     for (const who of [undefined, "", "you", "me", "Priya", "agent smith"]) {
       expect(checklistOwner({ text: "x", done: false, ...(who === undefined ? {} : { who }) })).toBe("you");
     }

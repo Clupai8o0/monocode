@@ -24,6 +24,16 @@ export function sanitizeChecklistOp(value: unknown): ChecklistOp | undefined {
   }
   const rec = value as Record<string, unknown>;
   if (typeof rec.action !== "string") return undefined;
+  // A heading that is not text is a bad call. Kept without it, it would read
+  // as "take the heading off".
+  if (
+    rec.action === "group" &&
+    rec.group !== undefined &&
+    rec.group !== null &&
+    typeof rec.group !== "string"
+  ) {
+    return undefined;
+  }
   const op: ChecklistOp = { action: rec.action };
   if (typeof rec.title === "string") op.title = rec.title;
   if (Array.isArray(rec.items)) op.items = rec.items;
@@ -68,9 +78,16 @@ export function clipChecklistText(text: string, max: number): string {
 
 /** A heading as it is stored: trimmed and capped; "" means no heading. */
 function groupName(raw: unknown): string {
-  return typeof raw === "string"
-    ? clipChecklistText(raw.trim(), MAX_CHECKLIST_GROUP)
-    : "";
+  return typeof raw === "string" ? clipChecklistHeading(raw) : "";
+}
+
+/**
+ * Trimmed, capped, and trimmed again: a cut that ends on a space would
+ * otherwise come back one character shorter after a restart, and the same
+ * heading would then show twice.
+ */
+export function clipChecklistHeading(raw: string): string {
+  return clipChecklistText(raw.trim(), MAX_CHECKLIST_GROUP).trimEnd();
 }
 
 function wholeNumber(raw: unknown): number | undefined {
@@ -250,20 +267,28 @@ export function toggleChecklistItem(
 export type ChecklistOwner = "you" | "agent";
 
 /**
+ * Harness names that are also people's names. A step for a teammate called
+ * Devin must stay with the user's steps; an agent says "agent" for its own.
+ */
+const PERSON_NAMES = new Set(["devin", "hermes"]);
+
+/**
  * `who` values that mean the agent does the step itself: the general words,
  * and every harness the app runs, by id and by the name it shows.
  */
-const AGENT_NAMES = new Set([
-  "agent",
-  "the agent",
-  "assistant",
-  "ai",
-  "bot",
-  "mono",
-  "gemini",
-  ...HARNESSES,
-  ...HARNESSES.map((id) => HARNESS_TITLE[id].toLowerCase()),
-]);
+const AGENT_NAMES = new Set(
+  [
+    "agent",
+    "the agent",
+    "assistant",
+    "ai",
+    "bot",
+    "mono",
+    "gemini",
+    ...HARNESSES,
+    ...HARNESSES.map((id) => HARNESS_TITLE[id].toLowerCase()),
+  ].filter((name) => !PERSON_NAMES.has(name)),
+);
 
 /** Whose step it is: the agent's when `who` names it, otherwise the user's. */
 export function checklistOwner(item: ChecklistItem): ChecklistOwner {

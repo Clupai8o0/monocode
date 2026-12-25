@@ -206,6 +206,48 @@ describe("ChecklistPane", () => {
     expect(pane().hasAttribute("data-collapsed")).toBe(false);
   });
 
+  it("catches up on a fold made while no pane was showing", () => {
+    const show = () =>
+      act(() => {
+        root.render(<ChecklistPane checklist={STEPS} onToggle={() => {}} />);
+      });
+    const pane = () => container.querySelector("[data-checklist-pane]")!;
+    show();
+    expect(pane().hasAttribute("data-collapsed")).toBe(false);
+    // No pane on screen: nothing hears the other window fold it.
+    act(() => root.render(null));
+    localStorage.setItem("monocode.checklistCollapsed", "1");
+    window.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: "monocode.checklistCollapsed",
+      }),
+    );
+    show();
+    expect(pane().hasAttribute("data-collapsed")).toBe(true);
+  });
+
+  it("keeps a fold that could not be saved when the pane comes back", () => {
+    const blocked = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("blocked");
+      });
+    const show = () =>
+      act(() => {
+        root.render(<ChecklistPane checklist={STEPS} onToggle={() => {}} />);
+      });
+    show();
+    act(() => foldButton().click());
+    act(() => root.render(null));
+    show();
+    expect(
+      container
+        .querySelector("[data-checklist-pane]")!
+        .hasAttribute("data-collapsed"),
+    ).toBe(true);
+    blocked.mockRestore();
+  });
+
   it("shows the user's steps apart from the agent's, under their headings", () => {
     act(() => {
       root.render(<ChecklistPane checklist={MIXED} onToggle={() => {}} />);
