@@ -189,7 +189,7 @@ function sharedBy(home: string): string {
 }
 
 /** "owner/name" of the repository a checkout was copied from, as a person reads it: a space, not "%20". */
-function originOf(shared: string): string | undefined {
+function originOf(shared: string): string[] | undefined {
   try {
     const section = readFileSync(join(shared, "config"), "utf8").match(/^\[remote "origin"\]\r?\n((?:[^[].*\n?)*)/m)?.[1];
     // git puts quotes around an address with a "#" or ";" in it.
@@ -197,15 +197,20 @@ function originOf(shared: string): string | undefined {
     if (/^[a-z]:[\\/]/i.test(url)) return undefined;
     const path = url.match(/^[a-z+]+:\/\/[^/]+\/([^?#]+)/i)?.[1]
       ?? url.match(/^(?:[^/:@]+@)?(?:\[[^\]]*\]|[^/:]+):(?!\/\/)(.+)$/)?.[1] ?? "";
-    return repoName(decodeURIComponent(path).replace(/\/+$/, "").replace(/\.git$/i, "")) || undefined;
+    const names = repoNames(decodeURIComponent(path).replace(/\/+$/, "").replace(/\.git$/i, ""));
+    return names[0] ? names : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** "owner/name" in one spelling. Azure puts a "_git" between them in a web address, and none in the other kind. */
-function repoName(path: string): string {
-  return path.split("/").filter((part) => part && part !== "_git").slice(-2).join("/").normalize("NFC").toLowerCase();
+/** "owner/name" in one spelling. Azure puts a "_git" between them in a web address, and can leave the owner out when it
+ * is called the same. The address alone doesn't tell whether it did, so both readings are given then. */
+function repoNames(path: string): string[] {
+  const parts = path.normalize("NFC").toLowerCase().split("/").filter(Boolean);
+  const [owner, between, name] = [parts.at(-3), parts.at(-2), parts.at(-1)];
+  if (between !== "_git") return [parts.slice(-2).join("/")];
+  return [...(owner ? [`${owner}/${name}`] : []), ...(parts.length < 4 ? [`${name}/${name}`] : [])];
 }
 
 /** What one phone may do and see. Made for each request, so a right or folder
@@ -270,8 +275,8 @@ export class PhoneAccess {
 
   /** Whether a repository, by its path on its server, is one of those kept in a hidden folder. */
   hidesRepo(name: string): boolean {
-    const path = repoName(name);
-    return isClientPath(`/${name}`) || this.repos().has(path) || this.repos().has(path.split("/").at(-1)!);
+    return isClientPath(`/${name}`)
+      || repoNames(name).some((path) => this.repos().has(path) || this.repos().has(path.split("/").at(-1)!));
   }
 
   private hiddenRepos?: Set<string>;
@@ -283,7 +288,7 @@ export class PhoneAccess {
     const look = (folder: string, depth: number) => {
       const own = checkout(folder);
       if (own?.root === folder && own.shared) {
-        found.add(originOf(own.shared) ?? repoName(basename(folder)));
+        for (const name of originOf(own.shared) ?? repoNames(basename(folder))) found.add(name);
         return;
       }
       if (!depth) return;

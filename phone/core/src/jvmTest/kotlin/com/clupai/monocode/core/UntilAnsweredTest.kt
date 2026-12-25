@@ -19,7 +19,7 @@ class UntilAnsweredTest
     private var asked = 0
 
     /** Each try takes one of [tries] and gets no answer. The one after the last of them does. */
-    private suspend fun TestScope.ask(tries: List<Duration>, heard: () -> Boolean = { false }): String
+    private suspend fun TestScope.ask(tries: List<Duration>, heard: suspend () -> Boolean = { false }): String
     {
         asked = 0
         return untilAnswered(45.seconds, { heard() }, testTimeSource) {
@@ -58,6 +58,13 @@ class UntilAnsweredTest
         // After a long break there is as much time as at first.
         assertEquals("done", ask(listOf(30.seconds, 10.hours, 30.seconds, 10.seconds)))
         assertEquals("done", ask(listOf(43.seconds, 10.hours, 40.seconds)))
+        // Also when it goes into the pocket while the machine is looked for.
+        assertEquals("done", ask(List(4) { 40.seconds }) {
+            if (asked == 3) {
+                delay(1.hours)
+            }
+            false
+        })
     }
 
     @Test fun anotherSignOfTheMachineStartsTheTimeAnew() = runTest {

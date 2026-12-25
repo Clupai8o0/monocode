@@ -179,7 +179,8 @@ internal suspend fun <T> untilAnswered(
             if (!error.unsure) {
                 throw error
             }
-            if (began.elapsedNow() >= STOOD_STILL || heard()) {
+            // The break can also come while it is looked for.
+            if (heard() || began.elapsedNow() >= STOOD_STILL) {
                 silent = Duration.ZERO
                 failures = 0
                 delay(retryDelay(0))

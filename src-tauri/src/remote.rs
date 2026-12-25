@@ -1311,6 +1311,9 @@ mod tests {
                 let mut buffer = [0u8; 4096];
                 let _ = stream.read(&mut buffer);
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                // Closing with part of the request unread would reset the connection and lose the answer.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
             });
             url
         };
