@@ -783,6 +783,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
                     return@launch
                 }
                 host.value = described
+                showMachines()
                 runCatching {
                     prefs.put(mapOf("host" to HostJson.encodeToString(HostDescriptor.serializer(), described)))
                 }

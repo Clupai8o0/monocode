@@ -177,7 +177,7 @@ export function createHostRpc(
   const transfers = new SyncTransfers();
   const workspace = new WorkspaceCommands(
     engine.store,
-    (projectId, action) => engine.withIdleProject(projectId, action),
+    (projectId, action, folder) => engine.withIdleProject(projectId, action, folder),
   );
   // A project's models can differ (project-local extensions), so the stored
   // list is kept per folder as well as per harness.
@@ -663,6 +663,7 @@ export function createHostRpc(
         const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
         result = await engine.withIdleProject(project.id, () =>
           switchHostBranch(cwd, params.branch, params.remote),
+          cwd,
         );
         break;
       }
@@ -673,6 +674,7 @@ export function createHostRpc(
         const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
         result = await engine.withIdleProject(project.id, () =>
           createHostBranch(cwd, params.branch),
+          cwd,
         );
         break;
       }
@@ -811,6 +813,7 @@ export function createHostRpc(
               params.message,
               params.content,
             ),
+            cwd,
           )) ?? null;
         break;
       }

@@ -433,7 +433,8 @@ export class HostStore {
   addPhoneCode(rights: readonly PhoneRight[], lifetime = PHONE_CODE_MS): { secret: string; expiresAt: number; lasts: number } {
     const secret = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + lifetime;
-    this.db.prepare("DELETE FROM phone_codes WHERE expires_at<=? OR device IS NULL").run(Date.now());
+    // A used one stays a while: whoever showed it may still have to ask who used it.
+    this.db.prepare("DELETE FROM phone_codes WHERE expires_at<=? OR device IS NULL").run(Date.now() - PHONE_CODE_MS);
     this.db.prepare("INSERT INTO phone_codes (secret, rights, expires_at) VALUES (?, ?, ?)")
       .run(secret, JSON.stringify(rights), expiresAt);
     return { secret, expiresAt, lasts: lifetime };
@@ -451,9 +452,10 @@ export class HostStore {
       .all(Date.now()).map((row) => String(row.secret));
   }
 
-  /** Who used a code; null while it waits, undefined once it is gone. */
+  /** Who used a code, also after it expired; null while it waits, undefined once it is gone. */
   phoneCodeUse(secret: string): HostDevice | null | undefined {
-    const row = this.db.prepare("SELECT device FROM phone_codes WHERE secret=? AND expires_at>?").get(secret, Date.now());
+    const row = this.db.prepare("SELECT device FROM phone_codes WHERE secret=? AND (device IS NOT NULL OR expires_at>?)")
+      .get(secret, Date.now());
     if (!row) return undefined;
     return row.device == null ? null : this.phone({ id: String(row.device) }) ?? undefined;
   }

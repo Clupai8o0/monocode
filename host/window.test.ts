@@ -288,3 +288,36 @@ it("manages phones for the window", async () => {
   await expect(window("phones.hide", { folder: `${secret}s` })).rejects.toThrow("Folder not found");
   expect((await window("phones.hide", { folder: secret, hidden: false })).hidden).toEqual([]);
 });
+
+it("switches no branch under a chat running in the window", async () => {
+  const { window, phone, folder, engine } = setup();
+  const cwd = folder("shop");
+  await window("node.publish", shared(cwd));
+  const [{ id }] = await phone("projects.list");
+  const action = vi.fn(async () => {});
+  await expect(engine.withIdleProject(id, action, cwd)).rejects.toThrow("Wait for running host sessions");
+  expect(action).not.toHaveBeenCalled();
+
+  // A new worktree, or another one than the chat's, is not in its way.
+  const other = folder("shop-worktrees/fix");
+  await engine.withIdleProject(id, action);
+  await engine.withIdleProject(id, action, other);
+  expect(action).toHaveBeenCalledTimes(2);
+  await window("node.publish", shared(cwd, { worktreeCwd: other, updatedAt: 6 }));
+  await expect(engine.withIdleProject(id, action, other)).rejects.toThrow("Wait for running host sessions");
+  await engine.withIdleProject(id, action, cwd);
+
+  // Deeper in the same checkout still counts.
+  for (const repo of [cwd, other]) mkdirSync(join(repo, ".git"));
+  await window("node.publish", shared(cwd, { worktreeCwd: folder("shop/src"), updatedAt: 7 }));
+  await expect(engine.withIdleProject(id, action, cwd)).rejects.toThrow("Wait for running host sessions");
+
+  // So does a chat in another project of the window, in a folder of the same checkout.
+  const inside = folder("shop/packages/app");
+  await window("node.publish", shared(inside, { updatedAt: 8 }));
+  await expect(engine.withIdleProject(id, action, cwd)).rejects.toThrow("Wait for running host sessions");
+  await engine.withIdleProject(id, action, other);
+  await window("node.publish", shared(inside, { status: "idle", updatedAt: 9 }));
+  await engine.withIdleProject(id, action, cwd);
+  expect(action).toHaveBeenCalledTimes(5);
+});

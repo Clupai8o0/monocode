@@ -373,6 +373,12 @@ export class NodeMirror {
     });
   }
 
+  /** All chats of the window on this computer, also those in folders the engine doesn't have. */
+  windowChats(): HostSessionSummary[] {
+    return [...this.nodes.values()].filter((node) => node.here)
+      .flatMap((node) => [...node.sessions.values()].map(({ summary }) => summary));
+  }
+
   private rowsOf(node: NodeState, projectId: string, takes: (summary: HostSessionSummary) => boolean): HostSessionSummary[] {
     return [...node.sessions.values()].filter(({ summary }) => takes(summary))
       .map(({ summary, revision }) => ({ ...summary, id: prefix(node.nodeId, summary.id), projectId, revision }));
