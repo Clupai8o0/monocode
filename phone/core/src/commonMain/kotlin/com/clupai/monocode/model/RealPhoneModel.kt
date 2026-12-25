@@ -171,6 +171,9 @@ class RealPhoneModel(
 
     private var sheet: SheetTarget? = null
     /** The first message typed for no project in particular. It belongs to no machine, so it has a folder of its own. */
+    /** Those with a step under way, by machine and folder. */
+    private val runningChanges = mutableMapOf<Pair<String, WorkFolder>, ChangesModel>()
+    /** What isn't about one chat: a new one's first message, and what is written for commits. */
     private val newChatDraft = lazy { Drafts(scope, cacheThread, Path(cacheRoot, NEW_CHAT)) {} }
     /**
      * Creates on the open sheet that got no answer -> their command id, keyed by host, project and pick, so a retry is
@@ -1300,9 +1303,39 @@ class RealPhoneModel(
         }
     }
 
-    /** A full disk or a vanished folder must not crash the app; the cache is only a head start. */
-    override fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel? =
-        clients[machineId]?.let { ChangesModel(it, scope, WorkFolder(projectId, cwd)) }
+    override fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel?
+    {
+        val client = clients[machineId] ?: return null
+        val folder = WorkFolder(projectId, cwd)
+        runningChanges[machineId to folder]?.let {
+            it.open()
+            return it
+        }
+        return ChangesModel(client, scope, folder, ChangesKept(machineId, folder))
+    }
+
+    private inner class ChangesKept(private val machineId: String, private val folder: WorkFolder) : ChangesKeeper
+    {
+        private val draft = "commit:$machineId:${folder.projectId}:${folder.cwd.orEmpty()}"
+
+        override var message: String
+            get() = newChatDraft.value.draft(draft)
+            set(text) = newChatDraft.value.save(draft, text)
+
+        override fun busy(model: ChangesModel, busy: Boolean)
+        {
+            if (busy) {
+                runningChanges[machineId to folder] = model
+            } else {
+                runningChanges.remove(machineId to folder)
+            }
+        }
+
+        override fun failed(said: String)
+        {
+            notice.value = said
+        }
+    }
 
     override fun files(machineId: String, projectId: String, cwd: String?): FilesModel? =
         clients[machineId]?.let { FilesModel(it, scope, WorkFolder(projectId, cwd)) }
@@ -1321,6 +1354,7 @@ class RealPhoneModel(
         }
     }
 
+    /** A full disk or a vanished folder must not crash the app; the cache is only a head start. */
     private suspend fun saveQuietly(store: DiskCache, write: (DiskCache) -> Unit)
     {
         withContext(cacheThread) {

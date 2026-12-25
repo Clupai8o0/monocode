@@ -14,6 +14,9 @@ import com.clupai.monocode.core.projectCopies
 import com.clupai.monocode.core.projectSources
 import com.clupai.monocode.core.retryDelay
 import com.clupai.monocode.core.stopCopy
+import com.clupai.monocode.core.untilAnswered
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -51,6 +54,7 @@ class NewProjectModel internal constructor(
     private val host: HostClient,
     parent: CoroutineScope,
     private val awake: StateFlow<Boolean>,
+    private val giveUp: Duration = 45.seconds,
     private val asRow: (HostProject) -> FeedProject,
 )
 {
@@ -80,12 +84,15 @@ class NewProjectModel internal constructor(
     {
         val folder = current.value.sources?.folder ?: return
         ask {
-            val before = current.value.copies.mapTo(mutableSetOf()) { it.id }
+            val command = HostClient.newCommandId()
             val copy = try {
-                host.copyProject(from.trim(), folder)
-            } catch (error: HostError.Network) {
-                // The answer can get lost while the copy runs.
-                host.projectCopies().find { it.running && it.id !in before && it.id !in waited } ?: throw error
+                untilAnswered(giveUp) { host.copyProject(from.trim(), folder, command) }
+            } catch (error: HostError) {
+                if (error.unsure) {
+                    // It may be on its way all the same, and shows as soon as the machine is back.
+                    watch()
+                }
+                throw error
             }
             // One that failed has been read by now.
             waited.retainAll(current.value.copies.filter { it.running }.mapTo(mutableSetOf()) { it.id })
@@ -106,7 +113,10 @@ class NewProjectModel internal constructor(
     fun create(name: String)
     {
         val folder = current.value.sources?.folder ?: return
-        ask { made(host.createProject(folder, name.trim())) }
+        ask {
+            val command = HostClient.newCommandId()
+            made(untilAnswered(giveUp) { host.createProject(folder, name.trim(), command) })
+        }
     }
 
     /** Null is the person's home folder. */

@@ -224,10 +224,20 @@ data class SessionMeta(
     val worktreeRemoved: Boolean = false,
 )
 {
-    /** The copy of [project]'s folder that this chat works in, or null when it works in the folder itself. */
-    fun ownFolder(project: HostProject): String? =
-        (worktreeCwd ?: cwd).takeIf { it.startsWith('/') && it != project.cwd && !worktreeRemoved }
+    /** Where this chat works. Null when that isn't known, or when its copy of [project]'s folder is gone. */
+    fun folder(project: HostProject): ChatFolder?
+    {
+        val path = worktreeCwd ?: cwd
+        return when {
+            worktreeRemoved || !path.startsWith('/') -> null
+            path == project.cwd -> ChatFolder(null)
+            else -> ChatFolder(path)
+        }
+    }
 }
+
+/** [cwd] is a chat's own copy of the project, or null when it works in the project's folder itself. */
+data class ChatFolder(val cwd: String?)
 
 @Serializable
 data class SessionMove(
@@ -297,11 +307,17 @@ sealed class HostError(message: String, cause: Throwable? = null) : Exception(me
     /** 401: the token was revoked or is wrong. The phone must pair again. */
     class Unauthorized(message: String) : HostError(message)
 
-    /** The host answered `{error}`, e.g. "Host identity changed; reconnect this machine explicitly". */
-    class Remote(message: String) : HostError(message)
+    /**
+     * The host answered `{error}`, e.g. "Host identity changed; reconnect this machine explicitly". [busy]: it had no
+     * room for the question or the answer, and the next try may work.
+     */
+    class Remote(message: String, val busy: Boolean = false) : HostError(message)
 
     /** No answer: offline, timeout, TLS, DNS. Safe to retry. */
     class Network(message: String, cause: Throwable? = null) : HostError(message, cause)
+
+    /** What was asked for may have been done all the same. */
+    internal val unsure: Boolean get() = this is Network || this is Remote && busy
 }
 
 /** Where the phone reaches a host and the credential it uses. */

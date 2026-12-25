@@ -222,6 +222,7 @@ struct ProjectScreen: View {
                 TerminalButton(place: WorkPlace(project))
             }
         }
+        .modifier(CommitKeeper(changes: changes, message: message))
         .onAppear { load(part) }
         .onChange(of: part) { _, part in load(part) }
         .onChange(of: project.rights.files) { _, _ in load(part) }

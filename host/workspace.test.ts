@@ -380,3 +380,85 @@ it("stages selected host diff content without replacing the working file", async
     hostGitAction(root, "stageContents", "../escape", undefined, "x"),
   ).rejects.toThrow("outside");
 });
+
+/** A repository with a project in one of its folders, and a file outside of it. */
+function projectInRepository() {
+  const top = realpathSync.native(mkdtempSync(join(tmpdir(), "monocode-workspace-sub-")));
+  roots.push(top);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: top, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("config", "core.autocrlf", "false");
+  git("config", "user.name", "Workspace Test");
+  git("config", "user.email", "workspace@example.test");
+  const root = join(top, "apps", "web");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "app.ts"), "one\ntwo\n");
+  writeFileSync(join(top, "other.ts"), "other\n");
+  git("add", "-A");
+  git("commit", "-qm", "initial");
+  return { top, root, git };
+}
+
+it("keeps to the project when it is a folder within a repository", async () => {
+  const { top, root, git } = projectInRepository();
+  writeFileSync(join(root, "app.ts"), "one\n2\n");
+  writeFileSync(join(root, "new.ts"), "new\n");
+  writeFileSync(join(top, "other.ts"), "changed\n");
+  writeFileSync(join(top, "staged.ts"), "staged\n");
+  git("add", "staged.ts");
+
+  const index = await hostGitIndex(root);
+  expect(index.files).toEqual([
+    expect.objectContaining({ relative: "app.ts", status: "modified", additions: 1, deletions: 1 }),
+    expect.objectContaining({ relative: "new.ts", status: "untracked", additions: 1 }),
+  ]);
+  expect((await hostGitPatch(root, "app.ts")).patch).toContain("-two\n+2\n");
+  expect(await hostFileDiff(root, "app.ts", false)).toMatchObject({ original: "one\ntwo\n", current: "one\n2\n" });
+
+  await hostGitAction(root, "stageContents", "app.ts", undefined, "one\nhalf\n");
+  expect(git("show", ":apps/web/app.ts")).toBe("one\nhalf\n");
+  expect(await hostFileDiff(root, "app.ts", true)).toMatchObject({ original: "one\ntwo\n", current: "one\nhalf\n" });
+
+  await hostGitAction(root, "commitAll", undefined, "The project's own", (await hostGitIndex(root)).stamp);
+  expect(git("show", "--name-only", "--format=%s", "HEAD").trim().split("\n").filter(Boolean))
+    .toEqual(["The project's own", "apps/web/app.ts", "apps/web/new.ts"]);
+  expect((await hostGitIndex(root)).files).toEqual([]);
+  expect(git("status", "--porcelain")).toBe(" M other.ts\nA  staged.ts\n");
+});
+
+it("commits only the changes that somebody looked at", async () => {
+  const { root, git } = projectInRepository();
+  writeFileSync(join(root, "app.ts"), "one\n2\n");
+  const seen = (await hostGitIndex(root)).stamp;
+  expect((await hostGitIndex(root)).stamp).toBe(seen);
+  writeFileSync(join(root, "late.ts"), "late\n");
+  for (const stamp of [seen, undefined]) {
+    await expect(hostGitAction(root, "commitAll", undefined, "Two files", stamp)).rejects.toThrow("changed since you looked");
+  }
+  expect(git("log", "--format=%s").trim()).toBe("initial");
+  // Nothing was prepared for a commit that didn't happen.
+  expect(git("diff", "--cached", "--name-only")).toBe("");
+  await hostGitAction(root, "commitAll", undefined, "Two files", (await hostGitIndex(root)).stamp);
+  await expect(hostGitAction(root, "commitAll", undefined, "Again", (await hostGitIndex(root)).stamp))
+    .rejects.toThrow("There is nothing to commit");
+});
+
+it("says why a commit or a push failed, without the message it was given", async () => {
+  const { top, root, git } = projectInRepository();
+  const message = "A title\n\nand a longer story";
+  const failure = async (action: string, stamp?: string) =>
+    hostGitAction(root, action, undefined, message, stamp).then(() => "", (error: Error) => error.message);
+  // git answers this one like a result.
+  expect(await failure("commit")).toContain("nothing to commit");
+  expect(await failure("commit")).not.toContain("longer story");
+  const hook = join(top, ".git", "hooks", "pre-commit");
+  mkdirSync(join(top, ".git", "hooks"), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\necho 'the tests failed'\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(root, "app.ts"), "one\n");
+  if (process.platform !== "win32") {
+    expect(await failure("commitAll", (await hostGitIndex(root)).stamp)).toBe("the tests failed");
+  }
+  git("remote", "add", "origin", join(top, "nowhere"));
+  expect(await failure("push")).toContain("does not appear to be a git repository");
+  expect(await failure("push")).not.toContain("Command failed");
+});

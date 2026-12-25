@@ -73,16 +73,19 @@ function link(from: unknown): Link {
     const found = from.match(new RegExp(`^${user}@${host}:([^:].*)$`));
     if (found) parts = { host: found[1], path: found[2] };
   }
-  const path = parts?.path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  // Some servers have names with a space. git writes it out for them.
+  const path = plain(parts?.path)?.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
   // A server would find the same repository, but what is hidden from phones is looked up by its plain name.
   if (!parts || !path || path.startsWith("-") || /[%\\]/.test(path) ||
     path.split("/").some((part) => /^\.{0,2}$/.test(part))) throw bad();
   return { url: from, host: parts.host, path };
 }
 
+const plain = (path?: string) => path?.replaceAll("%20", " ");
+
 /** One spelling for a repository, however its address is written. */
 function repository(host: string, path: string): string {
-  return `${host}/${path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "")}`.toLowerCase();
+  return `${host}/${plain(path)!.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "")}`.toLowerCase();
 }
 
 /** An address already on this machine may carry a user, which `link` refuses. */

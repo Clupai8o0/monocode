@@ -4,9 +4,11 @@ import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.OpenTerminal
 import com.clupai.monocode.core.TerminalOutput
 import com.clupai.monocode.core.WorkFolder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.io.IOException
@@ -22,19 +24,30 @@ class TerminalModelTest
         @Volatile var ended = false
         @Volatile var skip = false
         @Volatile var failReads = 0
+        @Volatile var busyReads = 0
         @Volatile var failWrites = 0
         @Volatile var beforeList: () -> Unit = {}
         @Volatile var hold: CompletableDeferred<Unit>? = null
+        @Volatile var refuseOpen = false
+        @Volatile var busyWrites = false
         val terminals = CopyOnWriteArrayList<OpenTerminal>()
+        /** By command id: asked for again, it is the same one. */
+        val opened = ConcurrentHashMap<String, OpenTerminal>()
 
         val hub = FakeHub { method, params ->
             when (method) {
                 "terminal.open" -> {
-                    if (params.text("reuse") != "true" || terminals.isEmpty()) {
-                        val n = terminals.size + 1
-                        terminals += OpenTerminal("t$n", "p", "/p", startedAt = n.toLong())
+                    if (refuseOpen) {
+                        throw Refused("Close a terminal first")
                     }
-                    HostJson.encodeToString(terminals.last().copy(length = output.length.toLong()))
+                    fun made() = (terminals.size + 1).let { OpenTerminal("t$it", "p", "/p", startedAt = it.toLong()) }
+                        .also { terminals += it }
+                    val terminal = if (params.text("reuse") == "true") {
+                        terminals.lastOrNull() ?: made()
+                    } else {
+                        opened.getOrPut(params.text("commandId")) { made() }
+                    }
+                    HostJson.encodeToString(terminal.copy(length = output.length.toLong()))
                 }
                 "terminal.list" -> {
                     beforeList()
@@ -43,6 +56,9 @@ class TerminalModelTest
                 "terminal.read" -> read(params.text("from").toInt(), params.text("timeoutMs").toLong())
                 "terminal.write" -> {
                     hold?.await()
+                    if (busyWrites) {
+                        throw Busy()
+                    }
                     if (failWrites > 0) {
                         failWrites--
                         throw IOException("lost")
@@ -57,6 +73,10 @@ class TerminalModelTest
         {
             var waited = 0L
             while (true) {
+                if (busyReads > 0) {
+                    busyReads--
+                    throw Busy()
+                }
                 if (failReads > 0) {
                     failReads--
                     throw IOException("lost")
@@ -226,7 +246,7 @@ class TerminalModelTest
         val model = opened(machine, scope)
         model.another()
         until { model.state.value.id == "t2" }
-        assertEquals(listOf("true", "false"), machine.hub.calls("terminal.open").map { it.text("reuse") })
+        assertEquals(listOf("true", ""), machine.hub.calls("terminal.open").map { it.text("reuse") })
         assertEquals(listOf("t1", "t2"), model.state.value.all)
     }
 
@@ -246,8 +266,73 @@ class TerminalModelTest
         delay(20)
         awake.value = true
         until { model.state.value.id == "t2" }
-        assertEquals(listOf("true", "false", "true"), machine.hub.calls("terminal.open").map { it.text("reuse") })
+        val (first, second, third) = machine.hub.calls("terminal.open").map { it.text("commandId") }
+        assertEquals("", first)
+        assertEquals(second, third)
         assertEquals(2, machine.terminals.size)
+        model.another()
+        until { model.state.value.id == "t3" }
+    }
+
+    @Test fun whatIsTypedBeforeItIsOpenArrivesWhenItIs() = modelTest { scope ->
+        val machine = Machine()
+        val model = model(machine, scope)
+        model.type("ls")
+        model.type("\r")
+        model.resize(80, 24)
+        until { machine.written().isNotEmpty() }
+        delay(50)
+        assertEquals(listOf("ls\r"), machine.written())
+        assertEquals("t1", machine.hub.calls("terminal.write").single().text("id"))
+    }
+
+    @Test fun whatWasTypedForOneThatDidNotOpenIsForgotten() = modelTest { scope ->
+        val machine = Machine()
+        machine.refuseOpen = true
+        val model = model(machine, scope)
+        model.type("a")
+        model.resize(80, 24)
+        until { model.state.value.problem != null }
+        assertEquals("Close a terminal first", model.state.value.problem)
+        model.type("b")
+        machine.refuseOpen = false
+        model.another()
+        until { model.state.value.id != null }
+        model.type("c")
+        until { machine.written().isNotEmpty() }
+        assertEquals(listOf("c"), machine.written())
+    }
+
+    @Test fun whatWasTypedLastStillArrivesWhenThePageCloses() = modelTest { scope ->
+        val machine = Machine()
+        val model = opened(machine, scope)
+        val gate = CompletableDeferred<Unit>()
+        machine.hold = gate
+        model.type("a")
+        until { machine.written().size == 1 }
+        model.type("b\r")
+        model.close()
+        gate.complete(Unit)
+        until { machine.written().size == 2 }
+        assertEquals(listOf("a", "b\r"), machine.written())
+        // Nothing of it stays behind.
+        scope.coroutineContext[Job]!!.children.forEach { it.join() }
+    }
+
+    @Test fun aMachineThatIsTooBusyIsAskedAgain() = modelTest { scope ->
+        val machine = Machine()
+        val model = opened(machine, scope)
+        machine.busyReads = 1
+        machine.output = "abc"
+        until { machine.busyReads == 0 }
+        delay(50)
+        assertFalse(model.state.value.ended)
+        until { screen.text == "abc" }
+        machine.busyWrites = true
+        model.type("x")
+        until { failures.isNotEmpty() }
+        assertEquals(listOf("What you typed may not have arrived."), failures)
+        assertFalse(model.state.value.ended)
     }
 
     @Test fun asleepItStopsReadingAndGoesOnFromTheSamePlace() = modelTest { scope ->

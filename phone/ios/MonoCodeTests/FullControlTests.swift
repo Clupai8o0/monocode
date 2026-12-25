@@ -81,6 +81,35 @@ nonisolated final class FullControlTests: XCTestCase {
         }
     }
 
+    @MainActor func testWhatIsWrittenForACommitStaysWithItsFolder() async throws
+    {
+        let (model, _) = demo()
+        let project = try XCTUnwrap(model.feed.value.projects.first)
+        let field = UITextView()
+        do {
+            let changes = try XCTUnwrap(model.changes(machineId: project.machineId, projectId: project.project.id, cwd: nil))
+            let message = CommitMessage()
+            message.follow(changes)
+            XCTAssertEqual(message.text, "")
+            field.text = "Half a"
+            message.textViewDidChange(field)
+            changes.close()
+        }
+        let changes = try XCTUnwrap(model.changes(machineId: project.machineId, projectId: project.project.id, cwd: nil))
+        let message = CommitMessage()
+        message.field = field
+        message.follow(changes)
+        XCTAssertEqual(message.text, "Half a")
+        changes.load()
+        try await wait { changes.state.value.index != nil }
+        changes.commit()
+        try await wait { changes.state.value.commits == 1 }
+        message.follow(changes)
+        XCTAssertEqual(message.text, "")
+        XCTAssertEqual(field.text, "")
+        changes.close()
+    }
+
     @MainActor func testAModelClosesWithItsPage() async throws
     {
         let (model, _) = demo()

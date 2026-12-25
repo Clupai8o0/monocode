@@ -137,11 +137,22 @@ it("lets a phone with full control add projects, but shows no hidden folder", as
 
   // What it adds shows up in the window here too.
   const opened = (await call("projects.open", { cwd: open })).result;
-  const made = (await call("projects.create", { folder: work, name: "fresh" })).result;
+  const fresh = { folder: work, name: "fresh", commandId: "tap-1" };
+  const made = (await call("projects.create", fresh)).result;
+  // Its answer got lost, so it is asked for again.
+  expect((await call("projects.create", fresh)).result).toEqual(made);
+  expect(await call("projects.create", { ...fresh, commandId: "tap-2" })).toMatchObject({ status: 400 });
   expect(engine.store.projects()).toMatchObject([
     { id: made.id, cwd: join(work, "fresh"), origin: "cli" }, { id: opened.id, cwd: open, origin: "cli" },
   ]);
   expect((await call("projects.clones")).result).toEqual([]);
+  // One that was hidden while it was being copied.
+  vi.spyOn(engine.sources, "stop").mockResolvedValue();
+  vi.spyOn(engine.sources, "clones").mockReturnValue(["private", "shown"].map((name) => (
+    { id: name, name, cwd: join(work, name), state: "running" as const })));
+  for (const method of ["projects.clones", "projects.cloneStop"]) {
+    expect((await call(method, { id: "other" })).result, method).toMatchObject([{ id: "shown" }]);
+  }
 });
 
 it("knows a hidden folder by every path that leads to it", async () => {
@@ -200,6 +211,11 @@ it("keeps a terminal to its phone, for as long as that one may have it", async (
     from = result.next;
   }
   expect((await call("terminal.list")).result).toMatchObject([{ id, projectId: project.id, cwd: project.cwd }]);
+  const tap = { projectId: project.id, ...size, commandId: "tap" };
+  const asked = [await call("terminal.open", tap), await call("terminal.open", tap)].map(({ result }) => result.id);
+  expect(asked[1]).toBe(asked[0]);
+  expect((await call("terminal.list")).result).toHaveLength(2);
+  await call("terminal.close", { id: asked[0] });
   expect((await other.call("terminal.list")).result).toEqual([]);
   expect(await other.call("terminal.read", { id, from: 0, timeoutMs: 0 })).toEqual(closed);
   expect((await call("terminal.open", { projectId: project.id, cwd: folder("elsewhere"), ...size })).error)

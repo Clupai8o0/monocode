@@ -564,18 +564,20 @@ class FakePhoneModel(
 
     override fun openChat(chat: FeedChat)
     {
-        reach(chat.machine, chat.offline)
+        reach(chat.machineId, chat.machine, chat.offline)
         openSession(SessionSummary(chat.row.id, chat.row.projectId, chat.row.title, chat.row.harness, chat.row.model))
     }
 
     override fun openProject(project: FeedProject)
     {
-        reach(project.machine, project.offline)
+        reach(project.machineId, project.machine, project.offline)
         openProject(project.project)
     }
 
-    private fun reach(machine: String, offline: Boolean)
+    private fun reach(id: String, machine: String, offline: Boolean)
     {
+        machines.value = NAMES.map { (key, name) -> PhoneMachine(key, name, "", current = key == id) }
+        _projects.value = feed.value.projects.filter { it.machineId == id }.map { it.project }
         _host.value = _host.value?.copy(name = machine)
         _link.value = if (offline) Link.Offline("Can't reach $machine") else Link.Online
     }
@@ -792,9 +794,17 @@ class FakePhoneModel(
     private val demoScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     private val demoMachine by lazy { demoMachine() }
     private val awake = MutableStateFlow(true)
+    private val demoChanges = object : ChangesKeeper
+    {
+        override var message = ""
+
+        override fun busy(model: ChangesModel, busy: Boolean) = Unit
+
+        override fun failed(said: String) = showNotice(said)
+    }
 
     override fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel? =
-        ChangesModel(demoMachine, demoScope, WorkFolder(projectId, cwd))
+        ChangesModel(demoMachine, demoScope, WorkFolder(projectId, cwd), demoChanges)
 
     override fun files(machineId: String, projectId: String, cwd: String?): FilesModel? =
         FilesModel(demoMachine, demoScope, WorkFolder(projectId, cwd))

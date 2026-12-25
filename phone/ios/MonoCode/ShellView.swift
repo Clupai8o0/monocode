@@ -93,6 +93,9 @@ final class ShellView: TerminalView, TerminalScreen, @preconcurrency TerminalVie
     func clear()
     {
         getTerminal().resetToInitialState()
+        // A program may have hidden the cursor, and a reset doesn't bring it back.
+        feed(text: "\u{1B}[?25h")
+        setNeedsDisplay()
     }
 
     // MARK: - To the machine

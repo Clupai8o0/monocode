@@ -496,7 +496,9 @@ export class HostEngine {
     folder?: string,
   ): Promise<T> {
     if (this.gitStepIn(projectId, folder))
-      throw new Error("A branch switch is already in progress");
+      throw new Error(folder === undefined
+        ? "A branch switch is already in progress"
+        : "Another change to this folder is already in progress");
     // With a folder, only those that work in its checkout: each chat can have a copy of its own.
     const running = (session: HostSessionSummary) =>
       session.status === "running" && (folder === undefined || sameCheckout(session, folder));

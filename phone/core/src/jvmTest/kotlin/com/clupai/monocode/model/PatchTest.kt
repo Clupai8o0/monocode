@@ -68,6 +68,14 @@ class PatchTest
         )
     }
 
+    @Test fun aLoneCarriageReturnIsNoNewLine()
+    {
+        assertEquals(
+            listOf(line(PatchMark.ADDED, 1, "10%\r20%"), line(PatchMark.ADDED, 2, "done")),
+            view("@@ -0,0 +1,2 @@\n+10%\r20%\n+done\r\n").lines,
+        )
+    }
+
     @Test fun aVeryLongPatchStopsWithANote()
     {
         val exact = view("@@ -0,0 +1,3000 @@\n" + "+x\n".repeat(3_000))

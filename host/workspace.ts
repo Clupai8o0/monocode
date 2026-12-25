@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import {
   lstat,
@@ -75,9 +76,28 @@ async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024, ti
       timeout,
       maxBuffer,
       encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
+      // Nobody is there to answer a question about a password.
+      env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
     })
   ).stdout;
+}
+
+/** A step whose failure a person reads. Node's own message holds the whole
+ * command, and with it what was written about the commit. */
+async function said<T>(step: Promise<T>): Promise<T> {
+  try {
+    return await step;
+  } catch (error) {
+    const { code, killed, stdout, stderr } = error as {
+      code?: unknown; killed?: boolean; stdout?: string; stderr?: string;
+    };
+    if (killed && code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      throw new Error("This took too long, so it was stopped");
+    }
+    // "nothing to commit" is an answer to git, not an error.
+    const words = stderr?.trim() || stdout?.trim() || (error instanceof Error ? error.message : String(error));
+    throw new Error(words.slice(-4_000));
+  }
 }
 
 function gitWithInput(
@@ -527,6 +547,11 @@ export async function createHostPath(
   return relative(root, path).split(sep).join("/");
 }
 
+/** Where the project is within its repository: "" at the top, or like "apps/web/". */
+async function repositoryPrefix(root: string): Promise<string> {
+  return (await git(root, ["rev-parse", "--show-prefix"])).replace(/\n$/, "");
+}
+
 function statusName(code: string): string {
   if (code === "??") return "untracked";
   if (code.includes("D")) return "deleted";
@@ -534,16 +559,26 @@ function statusName(code: string): string {
   return "modified";
 }
 
-export async function hostGitIndex(root: string): Promise<GitDiffIndex> {
+/** Says whether a list of changes is still the one somebody looked at. */
+function changesStamp(head: string | null, files: GitChangedFile[]): string {
+  const seen = files.map((file) => [file.relative, file.status, file.additions, file.deletions]);
+  return createHash("sha256").update(JSON.stringify([head, seen])).digest("hex").slice(0, 16);
+}
+
+export async function hostGitIndex(root: string): Promise<GitDiffIndex & { stamp?: string }> {
   // An ordinary folder has an empty Changes view, just as it does locally.
   const repository = await git(root, [
     "rev-parse",
     "--is-inside-work-tree",
+    "--show-prefix",
   ]).catch((error) => {
     if (String(error).includes("not a git repository")) return "";
     throw error;
   });
-  if (repository.trim() !== "true") {
+  // The project can be a folder within a repository. The rest of it is not the project's.
+  const inside = repository.startsWith("true\n");
+  const prefix = repository.slice("true\n".length).replace(/\n$/, "");
+  if (!inside) {
     return {
       branch: null,
       head: null,
@@ -571,12 +606,13 @@ export async function hostGitIndex(root: string): Promise<GitDiffIndex> {
   ] = await Promise.all([
     git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => ""),
     git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => ""),
-    git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+    git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."]),
     git(root, [
       "diff",
       "--no-ext-diff",
       "--no-textconv",
       "--numstat",
+      "--relative",
       "HEAD",
       "--",
     ]).catch(() => ""),
@@ -653,7 +689,7 @@ export async function hostGitIndex(root: string): Promise<GitDiffIndex> {
     const item = parts[index];
     if (!item || item.length < 4) continue;
     const code = item.slice(0, 2);
-    const path = item.slice(3);
+    const path = item.slice(3 + prefix.length);
     if (code.includes("R") || code.includes("C")) index++;
     const count = counts.get(path) ?? { additions: 0, deletions: 0 };
     if (code === "??") {
@@ -680,10 +716,12 @@ export async function hostGitIndex(root: string): Promise<GitDiffIndex> {
     });
   }
   files.sort((a, b) => a.relative.localeCompare(b.relative));
+  const head = headText.trim() || null;
   return {
     branch: branchText.trim() || null,
-    head: headText.trim() || null,
+    head,
     files,
+    stamp: changesStamp(head, files),
     additions: files.reduce((sum, file) => sum + file.additions, 0),
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     remote: remoteText.trim() ? "origin" : null,
@@ -721,10 +759,10 @@ export async function hostFileDiff(
   if (!file) throw new Error("File has no uncommitted changes");
   const original = await gitBlob(
     root,
-    `${staged ? "HEAD" : ""}:${relativePath}`,
+    `${staged ? "HEAD" : ""}:./${relativePath}`,
   );
   const current = staged
-    ? await gitBlob(root, `:${relativePath}`)
+    ? await gitBlob(root, `:./${relativePath}`)
     : await readHostFile(root, relativePath).then(
         (text) => ({ text, binary: false, tooLarge: false }),
         (error) => {
@@ -812,7 +850,8 @@ export async function hostGitAction(
         "--cacheinfo",
         mode,
         hash,
-        path,
+        // The one place where git counts from the top of the repository.
+        `${await repositoryPrefix(root)}${path}`,
       ]);
       return;
     }
@@ -855,23 +894,45 @@ export async function hostGitAction(
         message.length > 100_000
       )
         throw new Error("Enter a commit message");
-      await git(root, ["commit", "-m", message], 1024 * 1024, SLOW_MS);
+      await said(git(root, ["commit", "-m", message], 1024 * 1024, SLOW_MS));
+      return;
+    }
+    // Both at once, so that a phone that leaves in between can't leave half of it.
+    case "commitAll": {
+      if (
+        typeof message !== "string" ||
+        !message.trim() ||
+        message.length > 100_000
+      )
+        throw new Error("Enter a commit message");
+      const index = await hostGitIndex(root);
+      if (!index.files.length) throw new Error("There is nothing to commit");
+      if (index.stamp !== contents)
+        throw new Error("The files changed since you looked. Check them, then commit again");
+      await said(git(root, ["add", "-A", "--", "."], undefined, SLOW_MS));
+      // What was staged elsewhere in the repository isn't on the list, so it stays out.
+      const only = await repositoryPrefix(root) ? ["--", "."] : [];
+      await said(git(root, ["commit", "-m", message, ...only], 1024 * 1024, SLOW_MS));
       return;
     }
     case "push":
-      await git(root, ["push", "-u", "origin", "HEAD"], 1024 * 1024, SLOW_MS);
+      await said(git(root, ["push", "-u", "origin", "HEAD"], 1024 * 1024, SLOW_MS));
       return;
     case "createPr": {
-      const output = await exec("gh", ["pr", "create", "--fill"], {
+      const output = await said(exec("gh", ["pr", "create", "--fill"], {
         cwd: root,
         timeout: 30_000,
         maxBuffer: 1024 * 1024,
+        encoding: "utf8",
         env: {
           ...process.env,
           GH_PROMPT_DISABLED: "1",
           GIT_TERMINAL_PROMPT: "0",
         },
-      });
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") throw new Error("GitHub's command line tool (gh) isn't installed on this machine");
+        throw error;
+      }));
       return output.stdout.trim();
     }
     default:

@@ -109,7 +109,7 @@ private class DemoMachine : HubTransport
     {
         delay(600)
         when (action) {
-            "commit" -> {
+            "commitAll" -> {
                 changed = false
                 ahead = 1
             }

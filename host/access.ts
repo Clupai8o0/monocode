@@ -411,6 +411,7 @@ export class PhoneAccess {
         };
       }
       case "projects.clones":
+      case "projects.cloneStop":
       case "terminal.list":
         return (result as { cwd: string }[]).filter(({ cwd }) => !this.hides(cwd));
       case "sessions.list":

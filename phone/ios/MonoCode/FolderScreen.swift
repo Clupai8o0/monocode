@@ -60,6 +60,7 @@ struct TerminalButton: View {
 /// The changes and files of the folder a chat works in, opened from that chat.
 struct FolderScreen: View {
     @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var board: FeedState
     @Environment(\.scenePhase) private var phase
     let place: WorkPlace
     @StateObject private var changes: Held<ChangesModel, ChangesState>
@@ -110,11 +111,18 @@ struct FolderScreen: View {
                 TerminalButton(place: place)
             }
         }
+        .modifier(CommitKeeper(changes: changes, message: message))
         .onAppear(perform: load)
         .onChange(of: part) { _, _ in load() }
+        // An agent that starts or stops leaves other changes behind.
+        .onChange(of: working) { _, _ in load() }
         .onChange(of: phase) { _, phase in
             if phase == .active { load() }
         }
+    }
+
+    private var working: Int32? {
+        board.feed.projects.first { $0.machineId == place.machineId && $0.project.id == place.projectId }?.working
     }
 
     private func load()

@@ -96,6 +96,7 @@ struct TerminalPage: View {
             }
             if !now.ended {
                 Button("End this terminal", systemImage: "xmark", role: .destructive) { ending = true }
+                    .tint(Mono.error)
             }
         } label: {
             icon("ellipsis")
@@ -124,5 +125,11 @@ private struct Shell: UIViewRepresentable {
 
     func updateUIView(_ view: ShellView, context: Context)
     {
+    }
+
+    static func dismantleUIView(_ view: ShellView, coordinator: Void)
+    {
+        // It draws on a clock that holds on to it.
+        view.updateUiClosed()
     }
 }

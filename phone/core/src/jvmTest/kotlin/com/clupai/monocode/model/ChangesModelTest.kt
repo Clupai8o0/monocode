@@ -11,6 +11,8 @@ import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.parseObject
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +36,10 @@ import org.junit.Test
 
 internal class Refused(message: String) : Exception(message)
 
-/** [handle] gives the result's JSON. It may throw [Refused] or [IOException]. */
+/** The machine has no room for one more question. */
+internal class Busy : Exception()
+
+/** [handle] gives the result's JSON. It may throw [Refused], [Busy] or [IOException]. */
 internal class FakeHub(private val handle: suspend (String, JsonObject) -> String) : HubTransport
 {
     val asked = CopyOnWriteArrayList<Pair<String, JsonObject>>()
@@ -55,6 +60,8 @@ internal class FakeHub(private val handle: suspend (String, JsonObject) -> Strin
             HubAnswer(200, """{"result":${handle(method, params)}}""")
         } catch (error: Refused) {
             HubAnswer(400, buildJsonObject { put("error", error.message) }.toString())
+        } catch (_: Busy) {
+            HubAnswer(503, """{"error":"Host is busy; retry shortly"}""")
         }
     }
 }
@@ -108,12 +115,37 @@ class ChangesModelTest
         fun actions() = hub.calls("git.action").map { it.text("action") }
     }
 
+    private class Kept : ChangesKeeper
+    {
+        override var message = ""
+        var busy: ChangesModel? = null
+        val failures = mutableListOf<String>()
+
+        override fun busy(model: ChangesModel, busy: Boolean)
+        {
+            this.busy = model.takeIf { busy }
+        }
+
+        override fun failed(said: String)
+        {
+            failures += said
+        }
+    }
+
+    private val kept = Kept()
+
     private suspend fun model(repo: Repo, scope: CoroutineScope): ChangesModel
     {
-        val model = ChangesModel(repo.hub.host, scope, WorkFolder("p"))
+        val model = ChangesModel(repo.hub.host, scope, WorkFolder("p"), kept, 100.milliseconds)
         model.load()
         until { model.state.value.index != null }
         return model
+    }
+
+    private fun ChangesModel.commit(text: String)
+    {
+        message = text
+        commit()
     }
 
     private fun next(index: GitIndex, pullRequest: String? = null) =
@@ -132,55 +164,133 @@ class ChangesModelTest
         assertNull(ChangesState().next)
     }
 
-    @Test fun commitStagesAllSendsTheTrimmedMessageAndReadsAgain() = modelTest { scope ->
-        val repo = Repo(clean.copy(files = listOf(file)))
+    @Test fun commitTakesTheListThatWasSeenAndReadsAgain() = modelTest { scope ->
+        val repo = Repo(clean.copy(files = listOf(file), stamp = "s1"))
         repo.act = {
-            if (it == "commit") {
-                repo.index = clean.copy(head = "h2", ahead = 1)
-            }
+            repo.index = clean.copy(head = "h2", ahead = 1)
             "null"
         }
         val model = model(repo, scope)
         model.commit("  Fix it \n")
         assertEquals(GitStep.COMMIT, model.state.value.busy)
         until { model.state.value.busy == null }
-        assertEquals(listOf("stageAll", "commit"), repo.actions())
-        assertEquals("Fix it", repo.hub.calls("git.action").last().text("message"))
+        val sent = repo.hub.calls("git.action").single()
+        assertEquals(listOf("commitAll", "Fix it", "s1"), listOf("action", "message", "stamp").map { sent.text(it) })
         assertEquals(2, repo.hub.calls("git.index").size)
         assertEquals(1, model.state.value.commits)
         assertEquals("h2", model.state.value.index?.head)
         assertNull(model.state.value.error)
+        assertEquals("", kept.message)
     }
 
     @Test fun aRefusedCommitShowsOnlyTheUsefulLine() = modelTest { scope ->
         val repo = Repo(clean.copy(files = listOf(file)))
-        repo.act = {
-            if (it == "commit") {
-                throw Refused("Command failed: git commit -m x\nhint: something\npre-commit: tests failed")
-            }
-            "null"
-        }
+        repo.act = { throw Refused("Command failed: git commit -m x\nhint: something\npre-commit: tests failed") }
         val model = model(repo, scope)
         model.commit("x")
         until { model.state.value.busy == null }
         assertEquals("pre-commit: tests failed", model.state.value.error)
         assertEquals(0, model.state.value.commits)
+        assertEquals("x", kept.message)
+        assertTrue(kept.failures.isEmpty())
         model.dismissError()
         assertNull(model.state.value.error)
     }
 
-    @Test fun aPushThatArrivedWithoutAnAnswerShowsNoError() = modelTest { scope ->
+    @Test fun aStepWhoseAnswerIsLostIsAskedForAgainAsTheSameOne() = modelTest { scope ->
         val repo = Repo(clean.copy(ahead = 1))
         repo.act = {
+            if (repo.actions().size == 1) {
+                throw IOException("lost")
+            }
             repo.index = clean
-            throw IOException("lost")
+            "null"
         }
         val model = model(repo, scope)
         model.push()
         until { model.state.value.busy == null }
         assertNull(model.state.value.error)
         assertNull(model.state.value.next)
-        assertEquals(listOf("push"), repo.actions())
+        val (first, second) = repo.hub.calls("git.action").map { it.text("commandId") }
+        assertEquals(first, second)
+        assertTrue(first.isNotEmpty())
+        model.push()
+        until { repo.actions().size == 3 }
+        assertNotEquals(first, repo.hub.calls("git.action").last().text("commandId"))
+    }
+
+    @Test fun aMachineThatIsGoneIsGivenUp() = modelTest { scope ->
+        val gone = AtomicBoolean()
+        val hub = FakeHub { method, _ ->
+            if (gone.get() || method == "git.action") {
+                gone.set(true)
+                throw IOException("lost")
+            }
+            HostJson.encodeToString(clean.copy(ahead = 1))
+        }
+        val model = ChangesModel(hub.host, scope, WorkFolder("p"), kept, 100.milliseconds)
+        model.load()
+        until { model.state.value.index != null }
+        model.push()
+        until { model.state.value.busy == null }
+        assertNotNull(model.state.value.error)
+        assertEquals(2, hub.calls("git.action").size)
+    }
+
+    @Test fun aStepGoesOnWithoutItsPageAndSaysWhatWentWrong() = modelTest { scope ->
+        val repo = Repo(clean.copy(files = listOf(file)))
+        val gate = CompletableDeferred<Unit>()
+        repo.act = {
+            gate.await()
+            throw Refused("tests failed")
+        }
+        val model = model(repo, scope)
+        model.commit("x")
+        until { repo.actions().isNotEmpty() }
+        assertSame(model, kept.busy)
+        model.close()
+        gate.complete(Unit)
+        until { model.state.value.busy == null }
+        assertEquals(listOf("Couldn't commit: tests failed"), kept.failures)
+        assertNull(kept.busy)
+        assertEquals("x", kept.message)
+    }
+
+    @Test fun aPageThatComesBackShowsTheStepThatRuns() = modelTest { scope ->
+        val repo = Repo(clean.copy(files = listOf(file)))
+        val gate = CompletableDeferred<Unit>()
+        repo.act = {
+            gate.await()
+            repo.index = clean
+            "null"
+        }
+        val model = model(repo, scope)
+        model.commit("x")
+        model.close()
+        model.open()
+        assertEquals(GitStep.COMMIT, model.state.value.busy)
+        gate.complete(Unit)
+        until { model.state.value.busy == null }
+        assertEquals("", kept.message)
+        // It is a page like any other again.
+        repo.index = clean.copy(head = "h9")
+        model.load()
+        until { model.state.value.index?.head == "h9" }
+    }
+
+    @Test fun anErrorStaysUntilTheFolderIsAnotherOne() = modelTest { scope ->
+        val repo = Repo(clean.copy(files = listOf(file), stamp = "s1"))
+        repo.act = { throw Refused("The files changed since you looked. Check them, then commit again.") }
+        val model = model(repo, scope)
+        model.commit("x")
+        until { model.state.value.busy == null }
+        model.load()
+        until { repo.hub.calls("git.index").size == 3 }
+        delay(50)
+        assertNotNull(model.state.value.error)
+        repo.index = repo.index.copy(stamp = "s2")
+        model.load()
+        until { model.state.value.error == null }
     }
 
     @Test fun aPullRequestThatIsThereAlreadyIsTaken() = modelTest { scope ->
@@ -202,7 +312,7 @@ class ChangesModelTest
         model.commit("x")
         model.commit("x")
         until { model.state.value.busy == null }
-        assertEquals(listOf("stageAll", "commit"), repo.actions())
+        assertEquals(listOf("commitAll"), repo.actions())
     }
 
     @Test fun aFoldedOutFileThatIsCommittedIsGone() = modelTest { scope ->
@@ -226,7 +336,7 @@ class ChangesModelTest
             withContext(NonCancellable) { gate.await() }
             HostJson.encodeToString(clean)
         }
-        val model = ChangesModel(hub.host, scope, WorkFolder("p"))
+        val model = ChangesModel(hub.host, scope, WorkFolder("p"), kept)
         model.load()
         until { hub.asked.isNotEmpty() }
         model.close()

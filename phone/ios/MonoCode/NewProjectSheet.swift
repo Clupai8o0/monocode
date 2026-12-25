@@ -121,11 +121,12 @@ private struct NewProjectPage: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
+                    .disabled(now.busy)
                     .accessibilityLabel("Machine: \(machine.name)")
                     .accessibilityIdentifier("new-project-machine")
                 }
                 field
-                if let error = now.error { problem(error) }
+                asked(now)
                 ForEach(now.copies, id: \.id) { copy in row(copy, model) }
                 if let sources = now.sources {
                     choices(sources, now, model)
@@ -184,7 +185,8 @@ private struct NewProjectPage: View {
             choice("Open a folder on \(machine.name)", symbol: "folder", id: "open-folder") { model.browse(path: nil) }
                 .disabled(now.busy)
             choice("New empty project", symbol: "plus", id: "new-empty") {
-                name = ""
+                // After an error the person corrects it, and doesn't write it again.
+                if now.error == nil { name = "" }
                 naming = true
             }
             .disabled(now.busy)
@@ -246,15 +248,19 @@ private struct NewProjectPage: View {
             .padding(.vertical, 6)
     }
 
-    private func problem(_ text: String) -> some View
+    @ViewBuilder private func asked(_ now: NewProjectState) -> some View
     {
-        Text(verbatim: text)
-            .font(.subheadline)
-            .foregroundStyle(Mono.error)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
-            .accessibilityIdentifier("new-project-error")
+        if let error = now.error {
+            Text(verbatim: error)
+                .font(.subheadline)
+                .foregroundStyle(Mono.error)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("new-project-error")
+        } else if now.busy {
+            SlowAnswer(machine: machine.name)
+        }
     }
 
     private func row(_ copy: ProjectCopy, _ model: NewProjectModel) -> some View
@@ -334,7 +340,7 @@ private struct NewProjectPage: View {
                 .buttonStyle(ChatButtonStyle())
                 .accessibilityLabel("Back from \(folder.path)")
                 .accessibilityIdentifier("browse-up")
-                if let error = now.error { problem(error) }
+                asked(now)
                 if folder.entries.isEmpty {
                     PageNote(text: "There are no folders in here.")
                 }
@@ -378,6 +384,30 @@ private struct NewProjectPage: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Mono.surface)
+        }
+    }
+}
+
+/// Says that the machine takes its time, once it does.
+private struct SlowAnswer: View {
+    let machine: String
+    @LocalState private var slow = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if slow {
+                Spinner(size: 16)
+                Text(verbatim: "Waiting for \(machine)")
+                    .font(.subheadline)
+                    .foregroundStyle(Mono.textMuted)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, slow ? 8 : 0)
+        .accessibilityElement(children: .combine)
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            slow = !Task.isCancelled
         }
     }
 }

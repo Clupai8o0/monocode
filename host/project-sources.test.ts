@@ -104,6 +104,7 @@ describe("clone", () => {
     ["ssh://git@example.com:2222/a/app.git", "ssh://git@example.com:2222/a/app.git"],
     ["ssh://example.com/app", "ssh://example.com/app"],
     ["git@example.com:a/app.git", "git@example.com:a/app.git"],
+    ["https://example.com/Our%20Team/app", "https://example.com/Our%20Team/app"],
   ])("accepts %s", async (from, url) => {
     fakeClone("exit 0");
     const one = sources();
@@ -121,7 +122,7 @@ describe("clone", () => {
       "https://example.com/a?x=1", "https://example.com/a#x", "ssh://-oProxyCommand=id/a", "ssh://-u@host/a",
       "ssh://u:p@host/a", "ssh://host/-a", "git@-host:a", "git@host:-a", "-git@host:a", "git@host::a",
       "https://github.com/me//app.git", "https://github.com/me/x/../app.git", "https://github.com/me/./app",
-      "https://github.com/me/a%70p.git", "git@github.com:me//app", "git@github.com:me\\app",
+      "https://github.com/me/a%70p.git", "https://github.com/me/a%2520p", "git@github.com:me//app", "git@github.com:me\\app",
       `me/${"a".repeat(1025)}`, 5, undefined,
     ];
     for (const from of refused) {

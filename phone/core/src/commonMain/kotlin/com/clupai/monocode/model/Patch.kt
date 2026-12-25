@@ -56,7 +56,8 @@ internal fun patchView(patch: GitPatch): PatchView
     var old = 0
     var new = 0
     var inside = false
-    for (raw in patch.patch.lineSequence()) {
+    // Only here does git begin a new line. A lone "\r" is part of one.
+    for (raw in patch.patch.split('\n')) {
         // A file that became a link comes as two patches, each with its own first lines.
         if (raw.startsWith("diff --git ")) {
             inside = false

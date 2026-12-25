@@ -64,8 +64,8 @@ struct ChatScreen: View {
 private final class ChatHeader: ObservableObject {
     @Published var title: String
     @Published var working = false
-    /// The copy of the project that the chat works in. Nil is the project's own folder.
-    @Published var folder: String?
+    /// Where the chat works. Nil until that is known, and when the folder is gone.
+    @Published var folder: ChatFolder?
 
     init(title: String)
     {
@@ -93,10 +93,10 @@ private struct ChatBar: ViewModifier {
     /// Nil when there is nothing the phone may do in it.
     private func folder(_ project: HostProject?) -> WorkPlace?
     {
-        guard let machine = state.machines.first(where: { $0.current })?.id,
+        guard let folder = header.folder, let machine = state.machines.first(where: { $0.current })?.id,
               var place = state.places.first(where: { $0.projectId == projectID && $0.machineId == machine }),
               place.rights.files || place.rights.terminal else { return nil }
-        place.cwd = header.folder
+        place.cwd = folder.cwd
         return place
     }
 
@@ -181,7 +181,7 @@ private final class ChatState: ObservableObject {
             let working = session?.status == "running" || session?.meta.busy == true
             if header.title != title { header.title = title }
             if header.working != working { header.working = working }
-            let folder = model.projects.value?.first { $0.id == chat.projectId }.flatMap { session?.meta.ownFolder(project: $0) }
+            let folder = model.projects.value?.first { $0.id == chat.projectId }.flatMap { session?.meta.folder(project: $0) }
             if header.folder != folder { header.folder = folder }
             composer.update(session: session?.meta, modelName: modelName, working: working, runID: session?.runId)
             question.update(prompt: session?.meta.pendingQuestion, runID: session?.runId)

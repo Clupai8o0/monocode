@@ -71,16 +71,19 @@ class TerminalModel internal constructor(
     /** The size the shell knows. */
     private var fitted: Size? = null
     private val typed = Channel<Typed>(Channel.UNLIMITED)
+    /** Typed while the terminal is still on its way. */
+    private val early = StringBuilder()
     private var following: Job? = null
-    /** The next one to open is a new one, not the one that still runs there. */
-    private var fresh = false
+    /** The next one to open is a new one, not the one that still runs there: the id it is asked for with. */
+    private var fresh: String? = null
     /** How much of the output is on screen, and up to where it is from before. */
     private var at = 0L
     private var old = 0L
 
     init
     {
-        scope.launch { sendTyped() }
+        // What was typed still arrives when the screen closes right after it.
+        parent.launch { sendTyped() }
         scope.launch {
             size.collectLatest {
                 // Turning the phone goes through a few sizes.
@@ -110,15 +113,20 @@ class TerminalModel internal constructor(
         }
         size.value = Size(cols, rows)
         if (following == null) {
-            follow(fresh = false)
+            follow()
         }
     }
 
     fun type(text: String)
     {
-        val id = current.value.id
-        if (id != null && text.isNotEmpty() && !current.value.ended) {
-            typed.trySend(Typed(id, text))
+        val now = current.value
+        if (text.isEmpty() || now.ended || now.problem != null) {
+            return
+        }
+        if (now.id != null) {
+            typed.trySend(Typed(now.id, text))
+        } else if (early.length < MAX_WRITE) {
+            early.append(text)
         }
     }
 
@@ -130,7 +138,7 @@ class TerminalModel internal constructor(
         }
         current.update { it.copy(id = null, ended = false, problem = null) }
         begin(0)
-        follow(fresh = true)
+        follow(fresh = HostClient.newCommandId())
     }
 
     fun pick(id: String)
@@ -145,8 +153,9 @@ class TerminalModel internal constructor(
                 if (picked == null) {
                     current.update { it.copy(all = it.all - id) }
                 } else {
+                    early.clear()
                     use(picked, there)
-                    follow(fresh = false)
+                    follow()
                 }
             } catch (error: HostError) {
                 failed(inWords(error))
@@ -158,6 +167,7 @@ class TerminalModel internal constructor(
     fun end()
     {
         val id = current.value.id ?: return
+        forgetTyped()
         parent.launch {
             try {
                 host.closeTerminal(id)
@@ -174,6 +184,7 @@ class TerminalModel internal constructor(
     fun close()
     {
         screen = null
+        typed.close()
         job.cancel()
     }
 
@@ -189,11 +200,11 @@ class TerminalModel internal constructor(
         val id = current.value.id
         begin(maxOf(old, at))
         if (id != null) {
-            follow(fresh = false)
+            follow()
         }
     }
 
-    private fun follow(fresh: Boolean)
+    private fun follow(fresh: String? = null)
     {
         following?.cancel()
         this.fresh = fresh
@@ -227,13 +238,14 @@ class TerminalModel internal constructor(
                 if (output.ended) {
                     return
                 }
-            } catch (error: HostError.Network) {
-                // The machine may have opened it: then the newest one there is the one.
-                fresh = false
-                current.update { it.copy(offline = true) }
-                delay(retryDelay(failures))
-                failures = (failures + 1).coerceAtMost(4)
             } catch (error: HostError) {
+                if (error.unsure) {
+                    current.update { it.copy(offline = error is HostError.Network) }
+                    delay(retryDelay(failures))
+                    failures = (failures + 1).coerceAtMost(4)
+                    continue
+                }
+                early.clear()
                 current.update {
                     if (it.id == null) it.copy(offline = false, problem = inWords(error))
                     else it.copy(offline = false, ended = true)
@@ -246,9 +258,9 @@ class TerminalModel internal constructor(
     private suspend fun open(): String
     {
         val wanted = size.value ?: Size(80, 24)
-        val opened = host.openTerminal(folder, wanted.cols, wanted.rows, reuse = !fresh)
-        fresh = false
+        val opened = host.openTerminal(folder, wanted.cols, wanted.rows, fresh)
         use(opened, host.terminals())
+        fresh = null
         fitted = wanted
         return opened.id
     }
@@ -262,6 +274,10 @@ class TerminalModel internal constructor(
             it.copy(id = terminal.id, all = here.sortedBy { one -> one.startedAt }.map { one -> one.id },
                 ended = false, offline = false, problem = null)
         }
+        if (early.isNotEmpty()) {
+            typed.trySend(Typed(terminal.id, early.toString()))
+            early.clear()
+        }
     }
 
     private suspend fun fit()
@@ -270,7 +286,10 @@ class TerminalModel internal constructor(
         val wanted = size.value ?: return
         if (wanted != fitted) {
             host.resizeTerminal(id, wanted.cols, wanted.rows)
-            fitted = wanted
+            // Another one can have taken its place meanwhile.
+            if (id == current.value.id) {
+                fitted = wanted
+            }
         }
     }
 
@@ -279,7 +298,7 @@ class TerminalModel internal constructor(
     {
         var next: Typed? = null
         while (true) {
-            val first = next ?: typed.receive()
+            val first = next ?: typed.receiveCatching().getOrNull() ?: return
             next = null
             val text = StringBuilder(first.text)
             while (text.length < MAX_WRITE) {
@@ -294,16 +313,23 @@ class TerminalModel internal constructor(
                 for (piece in pieces(text.toString())) {
                     host.writeTerminal(first.id, piece)
                 }
-            } catch (error: HostError.Network) {
-                // It may have arrived, so it is never sent twice: that could run a command twice.
-                next = null
-                while (typed.tryReceive().isSuccess) {
-                    // What came after it makes no sense without it.
+            } catch (error: HostError) {
+                if (error.unsure) {
+                    // It may have arrived, so it is never sent twice: that could run a command twice. What came after
+                    // it makes no sense without it.
+                    next = null
+                    forgetTyped()
+                    failed("What you typed may not have arrived.")
                 }
-                failed("What you typed may not have arrived.")
-            } catch (_: HostError) {
-                // The terminal is gone. Reading says so.
+                // Otherwise the terminal is gone. Reading says so.
             }
+        }
+    }
+
+    private fun forgetTyped()
+    {
+        while (typed.tryReceive().isSuccess) {
+            // One after the other.
         }
     }
 

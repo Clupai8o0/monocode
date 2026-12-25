@@ -103,6 +103,8 @@ const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
 // A 1 MiB text file can expand to 6 MiB when JSON escapes control characters.
 // Existing files.write sends both the original and replacement contents.
 const MAX_BODY = 16 * 1024 * 1024;
+/** For how long a phone can ask again for an answer that got lost. */
+const KEEP_ANSWER_MS = 10 * 60_000;
 const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel[]>> = {
   codex: discoverCodexModels,
   claude: discoverClaudeModels,
@@ -324,6 +326,22 @@ export function createHostRpc(
       ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
     ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
   };
+  /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice. */
+  const steps = new Map<string, Promise<unknown>>();
+  const once = (device: string, id: unknown, run: () => Promise<unknown>): Promise<unknown> => {
+    if (id === undefined) return run();
+    if (typeof id !== "string" || !id || id.length > 64) throw new Error("Invalid request");
+    const key = `${device} ${id}`;
+    let step = steps.get(key);
+    if (!step) {
+      step = run();
+      steps.set(key, step);
+      const forget = () => void setTimeout(() => steps.delete(key), KEEP_ANSWER_MS).unref();
+      step.then(forget, forget);
+    }
+    return step;
+  };
+
   const dispatch = async (
     method: unknown,
     params: Record<string, unknown>,
@@ -533,8 +551,8 @@ export function createHostRpc(
           [...engine.store.projects(), ...engine.store.windowProjects()].map(({ cwd }) => cwd), access ?? NO_LIMITS);
         break;
       case "projects.clone":
-        result = await engine.sources.clone(
-          device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS);
+        result = await once(device.id, params.commandId, () => engine.sources.clone(
+          device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS));
         break;
       case "projects.clones":
         result = engine.sources.clones(device.id);
@@ -544,12 +562,16 @@ export function createHostRpc(
         result = engine.sources.clones(device.id);
         break;
       case "projects.create":
-        result = await engine.sources.create({ folder: params.folder, name: params.name }, access ?? NO_LIMITS);
+        result = await once(device.id, params.commandId, () => engine.sources.create(
+          { folder: params.folder, name: params.name }, access ?? NO_LIMITS));
         break;
       case "terminal.open": {
         const project = engine.store.project(String(params.projectId ?? ""));
-        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-        result = engine.terminals.open(device.id, { projectId: project.id, cwd }, params.cols, params.rows, params.reuse === true);
+        result = await once(device.id, params.commandId, async () => {
+          const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+          return engine.terminals.open(
+            device.id, { projectId: project.id, cwd }, params.cols, params.rows, params.reuse === true);
+        });
         break;
       }
       case "terminal.list":
@@ -925,11 +947,14 @@ export function createHostRpc(
         const project = engine.store.project(
           String(params.projectId ?? ""),
         );
-        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-        const act = () => hostGitAction(cwd, params.action, params.path, params.message, params.content);
+        const act = (cwd: string) => hostGitAction(cwd, params.action, params.path, params.message,
+          params.action === "commitAll" ? params.stamp : params.content);
         // These two leave the folder as it is, so nobody has to wait for them.
         const shares = params.action === "push" || params.action === "createPr";
-        result = (await (shares ? act() : engine.withIdleProject(project.id, act, cwd))) ?? null;
+        result = await once(device.id, params.commandId, async () => {
+          const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+          return (await (shares ? act(cwd) : engine.withIdleProject(project.id, () => act(cwd), cwd))) ?? null;
+        });
         break;
       }
       default:

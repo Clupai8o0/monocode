@@ -4,6 +4,7 @@ import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.ProjectCopy
 import com.clupai.monocode.core.ProjectSources
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,25 +23,40 @@ class NewProjectModelTest
         @Volatile var copies = emptyList<ProjectCopy>()
         @Volatile var started: ProjectCopy? = null
         @Volatile var loseClone = false
+        @Volatile var loseCreate = false
+        val names = mutableSetOf<String>()
+        /** By command id: asked for again, it is the same answer. */
+        val answers = mutableMapOf<String, String>()
 
         val hub = FakeHub { method, params ->
             when (method) {
                 "projects.sources" -> HostJson.encodeToString(ProjectSources("/code", "ready"))
                 "projects.clones" -> HostJson.encodeToString(copies)
-                "projects.clone" -> {
+                "projects.clone" -> answers.getOrPut(params.text("commandId")) {
                     val copy = started ?: throw Refused("No such repository")
                     copies = listOf(copy)
+                    HostJson.encodeToString(copy)
+                }.also {
                     if (loseClone) {
+                        loseClone = false
                         throw IOException("lost")
                     }
-                    HostJson.encodeToString(copy)
                 }
                 "projects.cloneStop" -> {
                     copies = copies.filter { it.id != params.text("id") }
                     HostJson.encodeToString(copies)
                 }
-                "projects.create" ->
+                "projects.create" -> answers.getOrPut(params.text("commandId")) {
+                    if (!names.add(params.text("name"))) {
+                        throw Refused("There is something with this name already")
+                    }
                     HostJson.encodeToString(HostProject("p2", "/code/${params.text("name")}", params.text("name")))
+                }.also {
+                    if (loseCreate) {
+                        loseCreate = false
+                        throw IOException("lost")
+                    }
+                }
                 else -> throw Refused("not here")
             }
         }
@@ -50,7 +66,7 @@ class NewProjectModelTest
 
     private suspend fun loaded(machine: Machine, scope: CoroutineScope): NewProjectModel
     {
-        val model = NewProjectModel(machine.hub.host, scope, MutableStateFlow(true), ::row)
+        val model = NewProjectModel(machine.hub.host, scope, MutableStateFlow(true), 100.milliseconds, ::row)
         model.load()
         until { model.state.value.sources != null && machine.hub.calls("projects.clones").isNotEmpty() }
         return model
@@ -132,6 +148,29 @@ class NewProjectModelTest
         assertEquals(listOf(running), model.state.value.copies)
         machine.copies = listOf(done)
         until { model.state.value.made != null }
+    }
+
+    @Test fun aSmallCopyThatIsDoneBeforeItsAnswerArrivesIsOpened() = modelTest { scope ->
+        val machine = Machine()
+        machine.started = running
+        machine.loseClone = true
+        val model = loaded(machine, scope)
+        model.copy("a/b")
+        until { !machine.loseClone }
+        machine.copies = listOf(done)
+        until { model.state.value.made != null }
+        assertNull(model.state.value.error)
+    }
+
+    @Test fun aNewFolderWhoseAnswerIsLostIsOpened() = modelTest { scope ->
+        val machine = Machine()
+        machine.loseCreate = true
+        val model = loaded(machine, scope)
+        model.create("notes")
+        until { !model.state.value.busy }
+        assertNull(model.state.value.error)
+        assertEquals("/code/notes", model.state.value.made?.project?.cwd)
+        assertEquals(2, machine.hub.calls("projects.create").size)
     }
 
     @Test fun twoQuickTapsStartOneCopy() = modelTest { scope ->

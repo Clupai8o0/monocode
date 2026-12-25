@@ -1,5 +1,8 @@
 package com.clupai.monocode.core
 
+import kotlin.time.Duration
+import kotlin.time.TimeSource
+import kotlinx.coroutines.delay
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -50,6 +53,8 @@ data class GitIndex(
     val behind: Int = 0,
     val aheadOfDefault: Int = 0,
     val headPushed: Boolean = false,
+    /** Which list this is. A commit sends it along, so it takes no change that isn't on it. */
+    val stamp: String? = null,
 )
 
 /** Answer to `git.patch`. */
@@ -148,12 +153,56 @@ internal suspend fun HostClient.gitIndex(folder: WorkFolder): GitIndex =
 internal suspend fun HostClient.gitPatch(folder: WorkFolder, path: String): GitPatch =
     ask("git.patch", GitPatch.serializer(), folder) { put("path", path) }
 
-/** What the action said, if anything: "createPr" answers the address. */
-internal suspend fun HostClient.gitAction(folder: WorkFolder, action: String, message: String? = null): String? =
+/**
+ * Asks again when the answer got lost or the machine was busy, until it says how it went, or for [giveUp] says nothing
+ * at all. [heard] looks for another sign of it. Only for what the machine does once, however often it is asked: that
+ * is what a command id is for.
+ */
+internal suspend fun <T> untilAnswered(
+    giveUp: Duration,
+    heard: suspend () -> Boolean = { false },
+    ask: suspend () -> T,
+): T
+{
+    var last = TimeSource.Monotonic.markNow()
+    var failures = 0
+    while (true) {
+        try {
+            return ask()
+        } catch (error: HostError) {
+            if (!error.unsure) {
+                throw error
+            }
+            if (heard()) {
+                last = TimeSource.Monotonic.markNow()
+                failures = 0
+            } else if (last.elapsedNow() > giveUp) {
+                throw error
+            }
+        }
+        delay(retryDelay(failures))
+        failures = (failures + 1).coerceAtMost(4)
+    }
+}
+
+/** One thing to do with git. Asked for again with the same [id], it isn't done again but answers how it went. */
+internal data class GitCommand(
+    val action: String,
+    val message: String? = null,
+    val stamp: String? = null,
+    val id: String = HostClient.newCommandId(),
+)
+
+/** What the command said, if anything: "createPr" answers the address. */
+internal suspend fun HostClient.gitAction(folder: WorkFolder, command: GitCommand): String? =
     ask("git.action", String.serializer().nullable, folder) {
-        put("action", action)
-        if (message != null) {
-            put("message", message)
+        put("action", command.action)
+        put("commandId", command.id)
+        if (command.message != null) {
+            put("message", command.message)
+        }
+        if (command.stamp != null) {
+            put("stamp", command.stamp)
         }
     }
 
@@ -179,8 +228,9 @@ internal suspend fun HostClient.openFolder(path: String): HostProject =
     ask("projects.open", HostProject.serializer()) { put("cwd", path) }
 
 /** [from] is "owner/name" or a link. */
-internal suspend fun HostClient.copyProject(from: String, folder: String): ProjectCopy =
+internal suspend fun HostClient.copyProject(from: String, folder: String, commandId: String): ProjectCopy =
     ask("projects.clone", ProjectCopy.serializer()) {
+        put("commandId", commandId)
         put("from", from)
         put("folder", folder)
     }
@@ -192,18 +242,23 @@ internal suspend fun HostClient.projectCopies(): List<ProjectCopy> =
 internal suspend fun HostClient.stopCopy(id: String): List<ProjectCopy> =
     ask("projects.cloneStop", ListSerializer(ProjectCopy.serializer())) { put("id", id) }
 
-internal suspend fun HostClient.createProject(folder: String, name: String): HostProject =
+internal suspend fun HostClient.createProject(folder: String, name: String, commandId: String): HostProject =
     ask("projects.create", HostProject.serializer()) {
+        put("commandId", commandId)
         put("folder", folder)
         put("name", name)
     }
 
-/** With [reuse], the newest one this phone already has there. */
-internal suspend fun HostClient.openTerminal(folder: WorkFolder, cols: Int, rows: Int, reuse: Boolean): OpenTerminal =
+/** The newest one this phone already has there, or with a [commandId] a new one. */
+internal suspend fun HostClient.openTerminal(folder: WorkFolder, cols: Int, rows: Int, commandId: String?): OpenTerminal =
     ask("terminal.open", OpenTerminal.serializer(), folder) {
         put("cols", cols)
         put("rows", rows)
-        put("reuse", reuse)
+        if (commandId == null) {
+            put("reuse", true)
+        } else {
+            put("commandId", commandId)
+        }
     }
 
 /** This phone's, everywhere on the machine. */

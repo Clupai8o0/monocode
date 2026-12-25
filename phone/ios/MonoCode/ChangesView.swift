@@ -198,8 +198,11 @@ private struct PatchRow: View {
 
 /// What the changes need next, one step at a time: a commit, a push, then a pull request.
 struct ChangesDock: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var changes: Held<ChangesModel, ChangesState>
     @ObservedObject var message: CommitMessage
+    // The next step takes the place of the one before it, right under the finger.
+    @LocalState private var taps = AnswerGuard()
 
     var body: some View {
         if let state = changes.value, let index = state.index, let model = changes.model,
@@ -223,12 +226,7 @@ struct ChangesDock: View {
             .padding(.top, 20)
             .padding(.bottom, 4)
             .background { FloorFade() }
-            .onChange(of: state.commits) { _, _ in message.clear() }
-            .onChange(of: state.busy) { before, busy in
-                guard before != nil, busy == nil else { return }
-                UINotificationFeedbackGenerator().notificationOccurred(state.error == nil ? .success : .error)
-                if let error = state.error { AccessibilityNotification.Announcement(error).post() }
-            }
+            .onChange(of: state.busy ?? state.next, initial: true) { _, _ in taps.moved() }
         }
     }
 
@@ -248,28 +246,38 @@ struct ChangesDock: View {
                     }
                 }
             StepButton(title: count == 1 ? "Commit 1 file" : "Commit \(count) files", busy: state.busy == nil ? nil : "Committing") {
+                guard taps.settled else { return }
                 message.field?.resignFirstResponder()
-                model.commit(message: message.text)
+                model.commit()
             }
             .disabled(message.text.nonBlank == nil)
             .accessibilityIdentifier("commit")
         case .push:
-            StepButton(title: "Push", detail: ahead(index), busy: state.busy == nil ? nil : "Pushing", action: model.push)
+            StepButton(title: "Push", detail: ahead(index), busy: state.busy == nil ? nil : "Pushing") {
+                if taps.settled { model.push() }
+            }
                 .accessibilityIdentifier("push")
         case .pullRequest:
             StepButton(title: "Open a pull request",
                        detail: index.branch.map { "\($0) into \(shortBranch(index.defaultBranch))" },
-                       busy: state.busy == nil ? nil : "Opening it", action: model.openPullRequest)
+                       busy: state.busy == nil ? nil : "Opening it") {
+                if taps.settled { model.openPullRequest() }
+            }
                 .accessibilityIdentifier("pull-request")
         case nil:
             if let address = state.pullRequest.flatMap(URL.init(string:)) {
-                Link(destination: address) {
+                Button {
+                    if taps.settled { openURL(address) }
+                } label: {
                     Label("See the pull request", systemImage: "arrow.up.right")
                         .font(.headline)
                         .foregroundStyle(Mono.text)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(Mono.surfaceRaised, in: .mono(Mono.radiusField))
                 }
+                .buttonStyle(ChatButtonStyle())
+                .accessibilityRemoveTraits(.isButton)
+                .accessibilityAddTraits(.isLink)
                 .accessibilityIdentifier("see-pull-request")
             }
         }
@@ -314,19 +322,45 @@ private struct StepButton: View {
     }
 }
 
+/// What was written for a commit stays with its folder, and how a step went is told, also while the page shows another
+/// part or the dock is away.
+struct CommitKeeper: ViewModifier {
+    @ObservedObject var changes: Held<ChangesModel, ChangesState>
+    let message: CommitMessage
+
+    func body(content: Content) -> some View
+    {
+        content
+            .onAppear { message.follow(changes.model) }
+            .onChange(of: changes.value?.commits) { _, _ in message.follow(changes.model) }
+            .onChange(of: changes.value?.busy) { before, busy in
+                guard before != nil, busy == nil else { return }
+                let error = changes.value?.error
+                UINotificationFeedbackGenerator().notificationOccurred(error == nil ? .success : .error)
+                if let error { AccessibilityNotification.Announcement(error).post() }
+            }
+    }
+}
+
 final class CommitMessage: NSObject, ObservableObject, UITextViewDelegate {
     weak var field: UITextView?
     @Published private(set) var text = ""
+    private var model: ChangesModel?
 
     func textViewDidChange(_ textView: UITextView)
     {
         text = textView.text
         textView.accessibilityValue = text
+        model?.message = text
     }
 
-    func clear()
+    /// Shows what the folder has now.
+    func follow(_ model: ChangesModel?)
     {
-        text = ""
-        if let field { ComposerText.set("", in: field, style: .body) }
+        self.model = model
+        let kept = model?.message ?? ""
+        guard kept != text else { return }
+        text = kept
+        if let field { ComposerText.set(kept, in: field, style: .body) }
     }
 }

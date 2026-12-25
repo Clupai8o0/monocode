@@ -1079,5 +1079,18 @@ describe("remote host API", () => {
     expect(
       (await s.call("git.index", { projectId: project.id })).value.result.files,
     ).toEqual([]);
+
+    // An answer that got lost is asked for again.
+    writeFileSync(join(project.cwd, "src/app.ts"), "from a phone\n");
+    const { stamp } = (await s.call("git.index", { projectId: project.id })).value.result;
+    const step = { projectId: project.id, action: "commitAll", message: "phone commit", stamp, commandId: "tap-1" };
+    const answers = await Promise.all([s.call("git.action", step), s.call("git.action", step)]);
+    answers.push(await s.call("git.action", step));
+    expect(answers.map((answer) => [answer.status, answer.value.result])).toEqual([[200, null], [200, null], [200, null]]);
+    expect(execFileSync("git", ["log", "-2", "--format=%s"], { cwd: project.cwd, encoding: "utf8" }))
+      .toBe("phone commit\nremote commit\n");
+    // Asked for anew, it is a new step.
+    expect((await s.call("git.action", { ...step, commandId: "tap-2" })).value.error).toBe("There is nothing to commit");
+    expect((await s.call("git.action", { ...step, commandId: 5 })).value.error).toBe("Invalid request");
   });
 });

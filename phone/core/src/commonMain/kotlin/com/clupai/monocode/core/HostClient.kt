@@ -402,10 +402,10 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
         val envelope = HostJson.parseToJsonElement(text).jsonObject
         val error = envelope["error"]
         if (error != null && error != JsonNull) {
-            throw HostError.Remote(error.jsonPrimitive.content)
+            throw HostError.Remote(error.jsonPrimitive.content, busy = status == 503)
         }
         if (status !in 200..299) {
-            throw HostError.Remote("Host returned HTTP $status")
+            throw HostError.Remote("Host returned HTTP $status", busy = status == 503)
         }
         return envelope.required("result")
     }

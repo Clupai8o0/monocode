@@ -1,5 +1,6 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.GitCommand
 import com.clupai.monocode.core.GitIndex
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostError
@@ -7,10 +8,11 @@ import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.gitAction
 import com.clupai.monocode.core.gitIndex
 import com.clupai.monocode.core.gitPatch
+import com.clupai.monocode.core.untilAnswered
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,11 +21,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 
 /** What the person does with changes, one after the other. */
-enum class GitStep
+enum class GitStep(internal val failure: String)
 {
-    COMMIT,
-    PUSH,
-    PULL_REQUEST,
+    COMMIT("Couldn't commit"),
+    PUSH("Couldn't push"),
+    PULL_REQUEST("Couldn't open the pull request"),
 }
 
 data class ChangesState(
@@ -67,23 +69,47 @@ data class ChangesState(
     }
 }
 
+/** What stays of a folder's changes when their page is closed. */
+internal interface ChangesKeeper
+{
+    /** What was written for the next commit. */
+    var message: String
+
+    /** While a step runs, coming back shows [model] again, not a button to start it once more. */
+    fun busy(model: ChangesModel, busy: Boolean)
+
+    /** A step went wrong and no page is there to say so. */
+    fun failed(said: String)
+}
+
 /** What changed in a project's folder or in a chat's own copy of it, and the way from there to GitHub. Main thread only. */
 class ChangesModel internal constructor(
     private val host: HostClient,
-    parent: CoroutineScope,
+    private val parent: CoroutineScope,
     private val folder: WorkFolder,
+    private val keeper: ChangesKeeper,
+    private val giveUp: Duration = 45.seconds,
 )
 {
-    private val job = Job(parent.coroutineContext[Job])
-    private val scope = parent + job
+    private var pages = 1
+    private var page = Job(parent.coroutineContext[Job])
     private val current = MutableStateFlow(ChangesState())
     val state: StateFlow<ChangesState> = current.asStateFlow()
     private var reading: Job? = null
 
+    /** What the person wrote for the next commit. It outlives the page. */
+    var message: String by keeper::message
+
     fun load()
     {
         reading?.cancel()
-        reading = scope.launch { read() }
+        reading = (parent + page).launch {
+            val before = current.value.index?.stamp
+            if (read()) {
+                // What went wrong stays on screen, unless it was about the folder as it was.
+                current.update { if (it.index?.stamp != before || it.error == AGENT_WORKS) it.copy(error = null) else it }
+            }
+        }
     }
 
     fun fold(path: String)
@@ -92,34 +118,31 @@ class ChangesModel internal constructor(
             current.update { it.copy(open = it.open - path) }
         } else {
             current.update { it.copy(open = it.open + (path to PatchView())) }
-            scope.launch { readPatch(path) }
+            (parent + page).launch { readPatch(path) }
         }
     }
 
-    /** Commits every change. */
-    fun commit(message: String)
+    /** Commits the changes that are on the list, and none that came since. */
+    fun commit()
     {
-        step(GitStep.COMMIT) {
-            host.gitAction(folder, "stageAll")
-            host.gitAction(folder, "commit", message.trim())
+        val text = message.trim()
+        step(GitStep.COMMIT, GitCommand("commitAll", text, current.value.index?.stamp)) {
+            if (message.trim() == text) {
+                message = ""
+            }
+            current.update { it.copy(commits = it.commits + 1) }
         }
     }
 
     fun push()
     {
-        step(GitStep.PUSH) { host.gitAction(folder, "push") }
+        step(GitStep.PUSH, GitCommand("push")) {}
     }
 
     fun openPullRequest()
     {
-        step(GitStep.PULL_REQUEST) {
-            val address = try {
-                host.gitAction(folder, "createPr")
-            } catch (error: HostError.Remote) {
-                // There is one already: that is as good as a new one.
-                error.message.orEmpty().takeIf { "already exists" in it } ?: throw error
-            }
-            current.update { it.copy(pullRequest = address?.let(PULL_REQUEST::find)?.value) }
+        step(GitStep.PULL_REQUEST, GitCommand("createPr")) { said ->
+            current.update { it.copy(pullRequest = said?.let(PULL_REQUEST::find)?.value) }
         }
     }
 
@@ -128,56 +151,56 @@ class ChangesModel internal constructor(
         current.update { it.copy(error = null) }
     }
 
-    /** The screen is gone. A step that is under way still ends on the machine. */
-    fun close()
+    /** One more page shows it. */
+    internal fun open()
     {
-        job.cancel()
+        pages++
+        if (!page.isActive) {
+            page = Job(parent.coroutineContext[Job])
+        }
     }
 
-    private fun step(step: GitStep, run: suspend () -> Unit)
+    /** The page is gone. A step that is under way goes on. */
+    fun close()
     {
-        val before = current.value
-        if (before.busy != null) {
+        pages--
+        if (pages == 0) {
+            page.cancel()
+        }
+    }
+
+    private fun step(step: GitStep, command: GitCommand, done: (String?) -> Unit)
+    {
+        if (current.value.busy != null) {
             return
         }
         reading?.cancel()
         current.update { it.copy(busy = step, error = null) }
-        scope.launch {
+        keeper.busy(this, true)
+        parent.launch {
             var error: String? = null
             try {
-                run()
+                // A project's own checks can take longer than a phone waits for one answer.
+                done(untilAnswered(giveUp, heard = ::read) { host.gitAction(folder, command) })
                 read()
-            } catch (failure: HostError.Network) {
-                error = if (arrived(step, before.index)) null else inWords(failure)
             } catch (failure: HostError) {
-                error = inWords(failure)
-                read()
+                // There is one already: that is as good as a new one.
+                if (step == GitStep.PULL_REQUEST && "already exists" in failure.message.orEmpty()) {
+                    done(failure.message)
+                } else {
+                    error = inWords(failure)
+                }
             }
-            val committed = if (step == GitStep.COMMIT && error == null) 1 else 0
-            current.update { it.copy(busy = null, error = error, commits = it.commits + committed) }
+            current.update { it.copy(busy = null, error = error) }
+            keeper.busy(this@ChangesModel, false)
+            if (error != null) {
+                if (pages == 0) {
+                    keeper.failed("${step.failure}: $error")
+                } else {
+                    read()
+                }
+            }
         }
-    }
-
-    /** The answer got lost, or the project's own checks take longer than the phone waits. The folder says how it went. */
-    private suspend fun arrived(step: GitStep, before: GitIndex?): Boolean
-    {
-        repeat(LOOKS) {
-            if (!read()) {
-                return false
-            }
-            val index = current.value.index
-            val done = when (step) {
-                GitStep.COMMIT -> index?.head != before?.head
-                GitStep.PUSH -> current.value.next != GitStep.PUSH
-                // Asking again is safe: it answers the one that is there.
-                GitStep.PULL_REQUEST -> return false
-            }
-            if (done) {
-                return true
-            }
-            delay(LOOK_MS)
-        }
-        return false
     }
 
     private suspend fun read(): Boolean
@@ -195,7 +218,7 @@ class ChangesModel internal constructor(
                 pullRequest = it.pullRequest.takeIf { !moved })
         }
         for (path in current.value.open.keys) {
-            scope.launch { readPatch(path) }
+            (parent + page).launch { readPatch(path) }
         }
         return true
     }
@@ -213,17 +236,17 @@ class ChangesModel internal constructor(
     private companion object
     {
         val PULL_REQUEST = Regex("""https://\S+""")
-        const val LOOKS = 12
-        const val LOOK_MS = 3_000L
     }
 }
+
+private const val AGENT_WORKS = "An agent is working in this folder. Wait until it is done."
 
 /** What a machine or its git said, without the parts only a terminal needs. */
 internal fun inWords(error: HostError): String
 {
     val said = error.message.orEmpty()
     if (said.startsWith("Wait for running host sessions")) {
-        return "An agent is working in this folder. Wait until it is done."
+        return AGENT_WORKS
     }
     if ("[rejected]" in said && ("fetch first" in said || "non-fast-forward" in said)) {
         return "GitHub has newer commits on this branch. Ask an agent to bring them in first."
