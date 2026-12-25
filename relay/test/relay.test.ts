@@ -217,6 +217,24 @@ test("a phone that gets too much loses only its own connection", async () => {
   expect(await nextBinary(calm)).toEqual(Uint8Array.of(7));
 });
 
+test("what was still on its way to a phone that left doesn't end the machine's connection", async () => {
+  const secret = randomSecret();
+  const machine = await connect(wsUrl(relay.url, "/v1/machine"), auth(secret));
+  const room = await roomId(secret);
+  const leaving = await connect(wsUrl(relay.url, `/v1/phone/${room}`));
+  const first = decodeFrame(await nextBinary(machine))?.connection ?? 0;
+  const calm = await connect(wsUrl(relay.url, `/v1/phone/${room}`));
+  const second = decodeFrame(await nextBinary(machine))?.connection ?? 0;
+  leaving.close();
+  expect(decodeFrame(await nextBinary(machine))).toMatchObject({ type: TYPE_CLOSE, connection: first });
+  // More than a machine may send to phones that were never there.
+  for (let i = 0; i < 6_000; i++) {
+    machine.send(encodeFrame(TYPE_DATA, first, Uint8Array.of(9)));
+  }
+  machine.send(encodeFrame(TYPE_DATA, second, Uint8Array.of(7)));
+  expect(await nextBinary(calm)).toEqual(Uint8Array.of(7));
+});
+
 test("a missing or wrong join key is 401 and the right key connects", async () => {
   const keyed = await startRelay({ joinKey: "cabin-key" });
   try {
