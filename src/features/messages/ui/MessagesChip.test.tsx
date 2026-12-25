@@ -168,6 +168,7 @@ describe("Messages", () => {
     recordMessage({ ...app, from: { ...from, cwd: "/work/tempo" }, to: { ...to, cwd: "/work/yap" }, at: 30 });
     recordMessage({ ...app, to: { name: "Peer" }, at: 20 });
     recordMessage({ ...app, kind: "all", from: { name: "You", cwd: "/home" }, at: 10 });
+    recordMessage({ ...app, from: { name: "Mono", cwd: "/Users/me" }, to: { name: "Coach", cwd: "~" }, at: 5 });
     render("/work/tempo");
     click(chip());
     await settle();
@@ -176,6 +177,7 @@ describe("Messages", () => {
       expect.stringContaining("tempo / New title→Yap app / East"),
       expect.stringContaining("home / New title→Peer"),
       expect.stringMatching(/^You→home \/ East/),
+      expect.stringMatching(/^Mono→Coach/),
     ]);
     expect(rows()[0].querySelector('[title="Yap app / East"]')).not.toBeNull();
     expect(rows()[1].querySelectorAll("[data-message-project]")).toHaveLength(1);

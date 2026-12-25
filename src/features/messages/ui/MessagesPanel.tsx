@@ -2,6 +2,7 @@ import { useClientCheck } from "../hooks/useClientCheck";
 import { useMemo, useState } from "react";
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import { useProjectAppearance } from "../../projects/hooks/useProjectAppearance";
+import { looksLikeProject } from "../../projects/model/recents";
 import { openSessionRef } from "../../sessions/model/sessionRefs";
 import { resolveTabGroupLabel } from "../../workspace/model/tabGroups";
 import { recordMessage, type MessageEntry, type MessageParty } from "../model/messageLog";
@@ -26,9 +27,15 @@ const textButton = "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content
 function Party({ project, name }: { project?: string; name: string })
 {
   return (
-    <span className="min-w-0 truncate" title={project ? `${project} / ${name}` : name}>
-      {project ? <span data-message-project className="font-normal text-content/55">{project} / </span> : null}
-      {name}
+    <span className="flex min-w-0" title={project ? `${project} / ${name}` : name}>
+      {project ? (
+        <>
+          {/* Capped, so a long project name never hides the chat's. */}
+          <span data-message-project className="max-w-[45%] shrink-0 truncate font-normal text-content/55">{project}</span>
+          <span className="shrink-0 whitespace-pre font-normal text-content/55">{" / "}</span>
+        </>
+      ) : null}
+      <span className="truncate">{name}</span>
     </span>
   );
 }
@@ -40,9 +47,9 @@ export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: Messag
   const today = new Date().toDateString();
   const label = (party: MessageParty, fallback = "Outside session") =>
     (party.sessionId ? nameOf?.(party.sessionId) : undefined) ?? party.name ?? fallback;
-  // Renamed projects read the same here as in the sidebar.
+  // Renamed projects read the same here as in the sidebar. Monos live in the home folder, which isn't a project.
   const projectOf = ({ cwd }: MessageParty) =>
-    cwd ? resolveTabGroupLabel(projectKey(cwd), groupLabels, projectName(cwd)) : undefined;
+    cwd && looksLikeProject(cwd) ? resolveTabGroupLabel(projectKey(cwd), groupLabels, projectName(cwd)) : undefined;
 
   return (
     <div data-messages-panel className="flex flex-col gap-3.5">
