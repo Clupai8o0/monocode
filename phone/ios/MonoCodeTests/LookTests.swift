@@ -28,16 +28,38 @@ nonisolated final class LookTests: XCTestCase {
         XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "", harness: "claude"), "Untitled session")
     }
 
-    @MainActor func testProjectIsReachableOnlyThroughAnOnlineHub() throws
+    @MainActor func testChatAge() throws
     {
-        let model = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
-        let projects = try XCTUnwrap(model.projects.value)
-        let up = try XCTUnwrap(projects.first { $0.machine?.online != false })
-        let down = try XCTUnwrap(projects.first { $0.machine?.online == false })
-        XCTAssertTrue(up.isReachable(over: LinkOnline.shared))
-        XCTAssertFalse(up.isReachable(over: LinkOffline(message: "timeout")))
-        XCTAssertFalse(up.isReachable(over: LinkConnecting.shared))
-        XCTAssertFalse(down.isReachable(over: LinkOnline.shared))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func age(_ minutes: Int64) -> String?
+        {
+            ChatAge.text(Int64(now.timeIntervalSince1970 * 1_000) - minutes * 60_000, now: now)
+        }
+        XCTAssertNil(ChatAge.text(0, now: now))
+        XCTAssertEqual(age(-3), "now", "A machine's clock can be ahead of the phone's")
+        XCTAssertEqual(age(0), "now")
+        XCTAssertEqual(age(59), "59m")
+        XCTAssertEqual(age(60), "1h")
+        XCTAssertEqual(age(1_439), "23h")
+        let day = now.addingTimeInterval(-3 * 86_400)
+        XCTAssertEqual(age(3 * 1_440), day.formatted(.dateTime.weekday(.abbreviated)))
+        let week = now.addingTimeInterval(-7 * 86_400)
+        XCTAssertEqual(age(7 * 1_440), week.formatted(.dateTime.day().month(.abbreviated)))
+    }
+
+    @MainActor func testMachineNotes() throws
+    {
+        func machine(_ name: String, _ link: any MonoCore.Link, outdated: Bool = false) -> FeedMachine
+        {
+            FeedMachine(id: name, name: name, link: link, outdated: outdated, loaded: true)
+        }
+        let off = LinkOffline(message: "timeout")
+        XCTAssertEqual(MachineNote.notes(for: []), [])
+        XCTAssertEqual(MachineNote.notes(for: [machine("Mac", LinkOnline.shared), machine("Pi", off)]), [])
+        XCTAssertEqual(MachineNote.notes(for: [machine("Mac", off)]).count, 1)
+        XCTAssertEqual(MachineNote.notes(for: [machine("Mac", off), machine("Pi", off)]).count, 1)
+        XCTAssertEqual(MachineNote.notes(for: [machine("Mac", LinkOnline.shared, outdated: true),
+                                               machine("Pi", LinkUnauthorized.shared)]).count, 2)
     }
 
     @MainActor func testSymbolPictureIsDrawnOnceAndFollowsTextSize() throws
@@ -70,15 +92,7 @@ nonisolated final class LookTests: XCTestCase {
 
     @MainActor func testEffortLevel() throws
     {
-        XCTAssertEqual(EffortLevel.bars(for: "high"), 3)
-        XCTAssertNil(EffortLevel.bars(for: "turbo"))
         XCTAssertEqual(EffortLevel.name(for: "high"), "High")
         XCTAssertEqual(EffortLevel.name(for: "xhigh"), "Extra high")
-    }
-
-    func testUnavailableAgentsLine() throws
-    {
-        XCTAssertEqual(NewSessionSheet.unavailable(1), "1 agent unavailable")
-        XCTAssertEqual(NewSessionSheet.unavailable(2), "2 agents unavailable")
     }
 }

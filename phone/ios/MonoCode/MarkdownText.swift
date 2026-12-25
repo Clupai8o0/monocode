@@ -10,7 +10,7 @@ nonisolated struct RowFonts: Equatable, Sendable {
     @MainActor init(category: UIContentSizeCategory)
     {
         let traits = UITraitCollection(preferredContentSizeCategory: category)
-        body = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
+        body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
         headings = [
             UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traits).pointSize,
             UIFontMetrics(forTextStyle: .title3).scaledValue(for: 18, compatibleWith: traits),
@@ -169,8 +169,8 @@ struct MarkdownText: View {
                 Text("▍").foregroundStyle(Mono.textFaint).accessibilityHidden(true)
             }
         }
-        .font(.subheadline)
-        .lineSpacing(2)
+        .font(.body)
+        .lineSpacing(3)
         .tint(Mono.link)
     }
 

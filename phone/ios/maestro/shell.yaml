@@ -2,39 +2,61 @@
 appId: com.clupai.monocode.next
 ---
 - assertVisible:
-    id: "projects-list"
-- assertVisible: "proj"
-- tapOn: "proj"
-- assertVisible:
-    id: "sessions-list"
+    id: "chats-list"
 - tapOn:
-    id: "new-session"
-- assertVisible: "New session"
-- tapOn: "Close"
-- assertNotVisible: "New session"
-- extendedWaitUntil:
-    visible:
-      id: "session-row-.*|sessions-empty"
-    timeout: 15000
+    id: "tab-projects"
+- assertVisible:
+    id: "projects-list"
+- tapOn:
+    id: "project-[0-9a-f]{8}-.*"
+    index: 0
+- assertVisible:
+    id: "project-chats"
+- tapOn:
+    id: "new-chat"
+- assertVisible:
+    id: "new-chat-sheet"
+- tapOn:
+    id: "close"
+- assertNotVisible:
+    id: "new-chat-sheet"
 - runFlow:
     when:
       visible:
-        id: "session-row-.*"
+        id: "chat-row-.*"
     commands:
       - tapOn:
-          id: "session-row-.*"
+          id: "chat-row-.*"
           index: 0
       - assertNotVisible:
-          id: "new-session"
-      - tapOn: "←"
+          id: "new-chat"
+      - tapOn:
+          id: "back"
       - assertVisible:
-          id: "sessions-list"
-- tapOn: "←"
+          id: "project-chats"
+- tapOn:
+    id: "back"
 - assertVisible:
     id: "projects-list"
-- tapOn: "⋯"
-- tapOn: "Remove this machine"
-- tapOn: "Remove"
+- tapOn:
+    id: "tab-more"
+- assertVisible:
+    id: "more-list"
+- tapOn:
+    id: "tab-chats"
+- tapOn:
+    id: "machines"
+- repeat:
+    while:
+      visible:
+        id: "machine-more-.*"
+    commands:
+      - tapOn:
+          id: "machine-more-.*"
+          index: 0
+      - tapOn: "Remove from this phone"
+      - tapOn: "Remove"
+      - waitForAnimationToEnd
 - assertVisible:
     id: "pair-needed"
 - tapOn:

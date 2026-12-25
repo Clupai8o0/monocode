@@ -3,15 +3,34 @@ import SwiftUI
 import UIKit
 
 enum Route: Hashable {
-    case sessions(HostProject)
+    case project(FeedProject)
     case chat(ScreenChat)
+    case machines
     case recall
     case courses
+}
+
+enum HomeTab: CaseIterable {
+    case chats
+    case projects
+    case more
+}
+
+/// Apart from AppState, because it changes every second while agents work and an open chat doesn't show it.
+@MainActor
+final class FeedState: ObservableObject {
+    @Published fileprivate(set) var feed: Feed
+
+    init(_ feed: Feed)
+    {
+        self.feed = feed
+    }
 }
 
 @MainActor
 final class AppState: ObservableObject {
     let model: any PhoneModel
+    let board: FeedState
     @Published private(set) var screen: any Screen
     @Published private(set) var projects: [HostProject]?
     @Published private(set) var sessions: [SessionSummary]?
@@ -23,6 +42,8 @@ final class AppState: ObservableObject {
     @Published private(set) var pairingBusy: Bool
     @Published private(set) var newSession: NewSessionState?
     @Published private(set) var recall: RecallState
+    @Published private(set) var tab = HomeTab.chats
+    @Published private var machinesOpen = false
     @Published private var coursesOpen = false
     private var sheetVisible = false
     @Published private(set) var notice: String?
@@ -33,7 +54,9 @@ final class AppState: ObservableObject {
         didSet { oldValue?.answer(false) }
     }
 
-    private var lastProject: HostProject?
+    /// The project page that is open, also while a chat covers it.
+    private(set) var project: FeedProject?
+    private var chatFromProject = false
     private var poppingFrom: Int?
     private var visibleDepth = 0
     private var running = false
@@ -55,7 +78,7 @@ final class AppState: ObservableObject {
             return arguments.dropFirst(index + 1).first == "true"
         }
         if enabled("demo") {
-            let demo = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
+            let demo = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
             if enabled("bigchat") {
                 demo.enableBigChat()
             }
@@ -69,13 +92,14 @@ final class AppState: ObservableObject {
         let root = URL.applicationSupportDirectory.appending(path: "host-cache", directoryHint: .isDirectory)
         RelayCryptoIosKt.useAppleSeal(seal: PhoneSeal())
         let phone = RealPhoneModel(store: store, cacheRoot: root.path(percentEncoded: false),
-                                   phoneName: UIDevice.current.name)
+                                   phoneName: UIDevice.current.name, chatsFirst: true)
         return AppState(model: phone, launch: launch)
     }
 
     init(model: any PhoneModel, launch: Speed)
     {
         self.model = model
+        board = FeedState(model.feed.value)
         screen = model.screen.value
         projects = model.projects.value
         hostName = model.host.value?.name.nonBlank ?? "MonoCode"
@@ -84,10 +108,13 @@ final class AppState: ObservableObject {
         pairingBusy = model.pairingBusy.value.boolValue
         recall = model.recall.value
         notice = model.notice.value
-        self.launch = screen is ScreenProjects ? launch : nil
+        self.launch = screen is ScreenChats ? launch : nil
         if self.launch == nil { launch.finish(drawn: false) }
+        if screen is ScreenProjects { tab = .projects }
+        if let list = screen as? ScreenSessions { project = known(list.project) }
 
         observe(model.screen) { $0.show($1) }
+        observe(model.feed) { $0.board.feed = $1 }
         observe(model.projects) { $0.projects = $1 }
         observe(model.host) { $0.hostName = $1?.name.nonBlank ?? "MonoCode" }
         observe(model.machines) { $0.machines = $1 }
@@ -95,7 +122,7 @@ final class AppState: ObservableObject {
         observe(model.sessions) { state, rows in
             // The list and screen flows can arrive in either order on a project change.
             if let rows, let current = model.screen.value as? ScreenSessions,
-               current.project.id == state.lastProject?.id,
+               current.project.id == state.project?.project.id,
                rows.first.map({ $0.projectId == current.project.id }) ?? true {
                 state.sessions = rows
             }
@@ -127,7 +154,7 @@ final class AppState: ObservableObject {
         })
     }
 
-    func firstProjectAppeared()
+    func firstChatAppeared()
     {
         if let launch {
             launch.afterFrame()
@@ -138,13 +165,54 @@ final class AppState: ObservableObject {
         }
     }
 
+    func open(_ chat: FeedChat)
+    {
+        openChat { model.openChat(chat: chat) }
+    }
+
     func open(_ summary: SessionSummary)
     {
-        guard model.screen.value is ScreenSessions, poppingFrom == nil else { return }
+        openChat { model.openSession(summary: summary) }
+    }
+
+    private func openChat(_ open: () -> Void)
+    {
+        guard !(model.screen.value is ScreenChat), poppingFrom == nil else { return }
         chatTap = Speed("chat")
         let call = Speed("openSession")
-        model.openSession(summary: summary)
+        open()
         call.finish()
+    }
+
+    func open(_ project: FeedProject)
+    {
+        guard model.screen.value is ScreenProjects, poppingFrom == nil else { return }
+        self.project = project
+        model.openProject(project: project)
+    }
+
+    func select(_ tab: HomeTab)
+    {
+        self.tab = tab
+        switch tab {
+        case .chats: model.openTab(tab: ScreenChats.shared)
+        case .projects: model.openTab(tab: ScreenProjects.shared)
+        case .more: break
+        }
+    }
+
+    func openMachines()
+    {
+        guard path.isEmpty, poppingFrom == nil else { return }
+        machinesOpen = true
+    }
+
+    func remove(machine id: String)
+    {
+        model.openMachine(id: id)
+        if model.machines.value.first(where: { $0.current })?.id == id {
+            model.unpair()
+        }
     }
 
     func update(phase: ScenePhase)
@@ -171,41 +239,64 @@ final class AppState: ObservableObject {
             chatTap?.finish(drawn: false)
             chatTap = nil
         }
-        if let list = next as? ScreenSessions {
-            // Preserve the middle path entry and its rows while returning from chat.
-            if !(screen is ScreenChat && lastProject?.id == list.project.id) {
-                lastProject = list.project
-                sessions = model.sessions.value
-            } else if let rows = model.sessions.value {
+        switch onEnum(of: next) {
+        case .sessions(let list):
+            if let rows = model.sessions.value {
                 sessions = rows
+            } else if !(screen is ScreenChat && project?.project.id == list.project.id) {
+                // Coming back from a chat keeps the rows that were there.
+                sessions = nil
             }
-        } else if next is ScreenPair {
+            if project?.project.id != list.project.id { project = known(list.project) }
+        case .chat(let chat):
+            if !(screen is ScreenChat) {
+                chatFromProject = screen is ScreenSessions && project?.project.id == chat.projectId
+            }
+        case .chats, .projects:
+            if tab != .more { tab = next is ScreenChats ? .chats : .projects }
+        case .pair:
             poppingFrom = nil
             sessions = nil
-            lastProject = nil
+            project = nil
+            machinesOpen = false
+            tab = .chats
+        case .recall:
+            break
         }
         screen = next
         finishPop()
+    }
+
+    private func known(_ project: HostProject) -> FeedProject
+    {
+        let machine = model.machines.value.first { $0.current }
+        return model.feed.value.projects.first { $0.project.id == project.id && $0.machineId == machine?.id }
+            ?? FeedProject(machineId: machine?.id ?? "", machine: machine?.name ?? hostName, project: project,
+                           offline: false, needsYou: 0, working: 0)
     }
 
     var path: [Route] {
         path(for: screen)
     }
 
+    var chatDepth: Int { chatFromProject && project != nil ? 2 : 1 }
+
     private func path(for screen: any Screen) -> [Route]
     {
         switch onEnum(of: screen) {
-        case .pair, .projects:
+        case .pair:
             return []
+        case .chats, .projects:
+            return machinesOpen ? [.machines] : []
         case .recall:
             return coursesOpen ? [.recall, .courses] : [.recall]
         case .sessions(let list):
-            return [.sessions(lastProject ?? list.project)]
+            return [.project(project ?? known(list.project))]
         case .chat(let chat):
-            guard let project = lastProject ?? projects?.first(where: { $0.id == chat.projectId }) else {
-                return []
+            guard chatFromProject, let project else {
+                return [.chat(chat)]
             }
-            return [.sessions(project), .chat(chat)]
+            return [.project(project), .chat(chat)]
         }
     }
 
@@ -217,6 +308,11 @@ final class AppState: ObservableObject {
         poppingFrom = depth
         if coursesOpen && screen is ScreenRecall {
             coursesOpen = false
+            finishPop()
+            return
+        }
+        if machinesOpen && (screen is ScreenChats || screen is ScreenProjects) {
+            machinesOpen = false
             finishPop()
             return
         }
@@ -247,7 +343,7 @@ final class AppState: ObservableObject {
     func sheetDismissed()
     {
         sheetVisible = false
-        if screen is ScreenSessions, let chat = model.screen.value as? ScreenChat {
+        if !(screen is ScreenChat), let chat = model.screen.value as? ScreenChat {
             show(chat)
         }
     }
@@ -271,8 +367,15 @@ final class AppState: ObservableObject {
     {
         model.refresh()
         let deadline = ContinuousClock.now + .seconds(5)
-        while model.link.value is LinkConnecting && !Task.isCancelled && ContinuousClock.now < deadline {
+        while connecting && !Task.isCancelled && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private var connecting: Bool {
+        switch onEnum(of: model.screen.value) {
+        case .chats, .projects, .sessions: model.feed.value.machines.contains { $0.link is LinkConnecting }
+        case .pair, .recall, .chat: model.link.value is LinkConnecting
         }
     }
 }

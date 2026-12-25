@@ -46,23 +46,24 @@ struct ProjectMascotView: View {
     private var bits: UInt64 { MascotTable.sprites[ProjectMascot.spriteIndex(project: seed)].bits }
 
     var body: some View {
-        IconTile(size: size) {
-            // Whole screen pixels per square, or thin seams show between them.
-            let cell = max(1, (size * 0.75 / 8 * displayScale).rounded(.down)) / displayScale
-            Canvas { context, _ in
-                let tint = ProjectMascot.color(project: seed)
-                for row in 0..<8 {
-                    for column in 0..<8 {
-                        let shift = (7 - row) * 8 + (7 - column)
-                        guard bits & (1 << shift) != 0 else { continue }
-                        let rect = CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)
-                        context.fill(Path(rect), with: .color(tint))
-                    }
+        let tint = ProjectMascot.color(project: seed)
+        // Whole screen pixels per square, or thin seams show between them.
+        let cell = max(1, (size * 0.55 / 8 * displayScale).rounded(.down)) / displayScale
+        Canvas { context, _ in
+            for row in 0..<8 {
+                for column in 0..<8 {
+                    let shift = (7 - row) * 8 + (7 - column)
+                    guard bits & (1 << shift) != 0 else { continue }
+                    let rect = CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)
+                    context.fill(Path(rect), with: .color(tint))
                 }
             }
-            .frame(width: cell * 8, height: cell * 8)
-            .accessibilityHidden(true)
         }
+        .frame(width: cell * 8, height: cell * 8)
+        .frame(width: size, height: size)
+        .background(tint.opacity(0.17), in: .mono(size * 0.29))
+        .background(Mono.surface, in: .mono(size * 0.29))
+        .accessibilityHidden(true)
     }
 }
 

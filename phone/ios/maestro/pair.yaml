@@ -9,5 +9,5 @@ appId: com.clupai.monocode.next
     optional: true
 - extendedWaitUntil:
     visible:
-      id: "projects-list"
+      id: "chats-list"
     timeout: 20000

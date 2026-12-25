@@ -3,6 +3,8 @@ import SwiftUI
 
 final class ReplyStatus: ObservableObject {
     @Published var pending: Set<ReplyKey> = []
+    /// Its machine can't be reached, so no answer would arrive.
+    @Published var away = false
 }
 
 struct ReplyButtons: ViewModifier {
@@ -14,7 +16,8 @@ struct ReplyButtons: ViewModifier {
     func body(content: Content) -> some View
     {
         let busy = run.map { status.pending.contains(ReplyKey(runId: $0, requestId: request, question: question)) } ?? false
-        content.disabled(busy).opacity(busy ? 0.45 : 1)
+        let off = busy || status.away
+        content.disabled(off).opacity(off ? 0.45 : 1)
     }
 }
 
@@ -33,7 +36,6 @@ struct ChatButtonStyle: ButtonStyle {
 struct ApprovalCard: View {
     let row: ApprovalRow
     let decide: (Bool) -> Void
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -51,7 +53,7 @@ struct ApprovalCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Mono.fill, in: .mono(Mono.radiusRow))
+                .background(Mono.background, in: .mono(Mono.radiusRow))
             if let detail = row.detail {
                 Text(verbatim: detail)
                     .font(.caption.monospaced())
@@ -59,34 +61,13 @@ struct ApprovalCard: View {
                     .lineLimit(8)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if size.isAccessibilitySize {
-                button(allow: true)
-                button(allow: false)
-            } else {
-                HStack(spacing: 10) {
-                    button(allow: false)
-                    button(allow: true)
-                }
+            ChoiceLayout(spacing: 8) {
+                CardButton(title: "Deny") { decide(false) }
+                CardButton(title: "Allow", main: true) { decide(true) }
             }
+            .modifier(ReplyButtons(run: row.runID, request: row.requestID, question: false))
         }
         .padding(14)
         .background(Mono.surface, in: .mono(Mono.radiusCard))
-        .overlay { RoundedRectangle(cornerRadius: Mono.radiusCard, style: .continuous).strokeBorder(Mono.stroke) }
-    }
-
-    private func button(allow: Bool) -> some View
-    {
-        Button {
-            decide(allow)
-        } label: {
-            Text(allow ? "Allow" : "Deny")
-                .font(.subheadline.weight(allow ? .semibold : .medium))
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(allow ? Mono.onPrimary : Mono.text)
-                .background(allow ? Mono.primary : Mono.fillStrong, in: .mono(Mono.radiusRow))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(ChatButtonStyle())
-        .modifier(ReplyButtons(run: row.runID, request: row.requestID, question: false))
     }
 }

@@ -37,7 +37,7 @@ struct Courses: View {
             }
         }
         .background(Mono.background)
-        .backBar(title: "Courses", depth: 2)
+        .pageBar(title: "Courses", depth: 2)
         .onChange(of: courses.map(\.slug), initial: true) { _, slugs in
             expanded = slugs.count == 1 ? Set(slugs) : []
         }

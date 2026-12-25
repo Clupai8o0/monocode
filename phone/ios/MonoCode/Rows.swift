@@ -20,11 +20,13 @@ struct TranscriptRow: View {
             BubbleLayout {
                 VStack(alignment: .trailing, spacing: 4) {
                     Text(verbatim: text)
-                        .font(.subheadline).lineSpacing(2)
+                        .font(.body).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Mono.surfaceRaised, in: .mono(18))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(Mono.surfaceRaised, in: UnevenRoundedRectangle(
+                            topLeadingRadius: 22, bottomLeadingRadius: 22, bottomTrailingRadius: 7,
+                            topTrailingRadius: 22, style: .continuous))
                     if draft {
                         Text("Draft").font(.caption2).foregroundStyle(Mono.textFaint).padding(.trailing, 6)
                     }

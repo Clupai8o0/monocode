@@ -15,14 +15,15 @@ struct RootView: View {
         }
     }
 
+    // One id for as long as the sheet is up: it stays the same sheet when another project is picked in it.
     private struct Sheet: Identifiable {
         let value: NewSessionState
-        var id: String { value.draftKey }
+        let id = 0
     }
 
     private var sheet: Binding<Sheet?> {
         Binding {
-            state.screen is ScreenSessions ? state.newSession.map(Sheet.init) : nil
+            state.screen is ScreenChat || state.screen is ScreenPair ? nil : state.newSession.map(Sheet.init)
         } set: { presented in
             if presented == nil {
                 state.closeSheet()
@@ -36,11 +37,13 @@ struct RootView: View {
                 PairScreen()
             } else {
                 NavigationStack(path: path) {
-                    ProjectsScreen()
+                    HomeScreen()
                         .navigationDestination(for: Route.self) { route in
                             switch route {
-                            case .sessions(let project):
-                                SessionsScreen(project: project)
+                            case .project(let project):
+                                ProjectScreen(opened: project)
+                            case .machines:
+                                MachinesScreen()
                             case .chat(let chat):
                                 ChatScreen(chat: chat, model: state.model, tap: state.chatTap)
                             case .recall:
@@ -52,13 +55,16 @@ struct RootView: View {
                 }
             }
         }
-        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil && !state.addingMachine))
+        .environmentObject(state.board)
+        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil && !state.addingMachine,
+                                bottom: state.screen is ScreenPair || state.screen is ScreenRecall ? 12 : 88))
         .sheet(isPresented: $state.addingMachine) {
             PairScreen(adding: true)
                 .modifier(PhoneMessages(visible: true))
         }
         .sheet(item: sheet, onDismiss: state.sheetDismissed) { item in
-            NewSessionSheet(initial: item.value, model: state.model)
+            NewChatSheet(initial: item.value, model: state.model)
+                .environmentObject(state.board)
                 .onAppear(perform: state.sheetAppeared)
                 .modifier(PhoneMessages(visible: true))
         }

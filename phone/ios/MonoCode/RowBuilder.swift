@@ -218,7 +218,10 @@ actor RowBuilder {
             let title = block.tool?.title?.nonBlank ?? block.text
             let detail = block.tool?.detail?.nonBlank
             if let approval = block.approval, approval.decided == nil {
-                content = .approval(ApprovalRow(runID: runID, requestID: approval.requestId, title: title, detail: detail))
+                // Claude's detail for a command is the command again, as "Bash: npm test".
+                let again = detail == title || detail == "Bash: \(title)"
+                content = .approval(ApprovalRow(runID: runID, requestID: approval.requestId, title: title,
+                                                detail: again ? nil : detail))
             } else {
                 content = .tool(ToolRow(title: title, detail: detail, kind: block.tool?.kind,
                                         status: block.tool?.status, decision: block.approval?.decided))

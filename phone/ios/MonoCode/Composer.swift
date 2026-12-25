@@ -17,13 +17,13 @@ enum ComposerText {
         input.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func set(_ text: String, in field: UITextView)
+    static func set(_ text: String, in field: UITextView, style: UIFont.TextStyle = .body)
     {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
         let attributes: [NSAttributedString.Key: Any] = [
             .paragraphStyle: paragraph,
-            .font: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: field.traitCollection),
+            .font: UIFont.preferredFont(forTextStyle: style, compatibleWith: field.traitCollection),
             .foregroundColor: UIColor(Mono.text)
         ]
         field.unmarkText()
@@ -125,101 +125,115 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
 struct Composer: View {
     @ObservedObject var state: ComposerState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Why nothing can be sent now, unless something typed waits here.
+    let closed: String?
 
     var body: some View {
-        let run = state.runID
         let ready = state.text.nonBlank != nil
-        VStack(spacing: 0) {
-            MessageField(delegate: state, text: state.text, identifier: "composer", label: "Message",
-                         lines: 6, editable: true, bottomInset: 2) { state.field = $0 }
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .topLeading) {
-                    if state.text.isEmpty { MessagePlaceholder(text: "Message") }
+        Group {
+            // Being offline for a moment must not take the keyboard away.
+            if let closed, !ready, state.field?.isFirstResponder != true {
+                HStack(alignment: .firstTextBaseline, spacing: 11) {
+                    Circle().fill(Mono.textFaint).frame(width: 9, height: 9)
+                    Text(verbatim: closed)
+                        .font(.subheadline)
+                        .foregroundStyle(Mono.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
-            HStack(spacing: 0) {
-                SessionMetaStrip(meta: state.meta, name: state.modelName)
-                    .padding(.trailing, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if ready || !state.working {
-                    action(send: true, ready: ready, perform: state.send)
-                }
-                if state.working {
-                    action(send: false, ready: true) { state.stop(run) }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 15)
+                .background(Mono.surface, in: .mono(20))
+                .padding(.horizontal, 16)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("composer-closed")
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let closed {
+                        Text(verbatim: closed)
+                            .font(.footnote)
+                            .foregroundStyle(Mono.needsYou)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 20)
+                    }
+                    field(ready: ready)
                 }
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 4)
         }
-        .background(Mono.surface, in: .mono(Mono.radiusComposer))
-        .overlay {
-            RoundedRectangle.mono(Mono.radiusComposer).strokeBorder(Mono.stroke).allowsHitTesting(false)
-        }
-        .padding(8)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
         .background(Mono.background)
         .task { await state.restore() }
     }
 
-    private func action(send: Bool, ready: Bool, perform: @escaping () -> Void) -> some View
+    private func field(ready: Bool) -> some View
+    {
+        let run = state.runID
+        return HStack(alignment: .bottom, spacing: 8) {
+            MessageField(delegate: state, text: state.text, identifier: "composer", label: "Message",
+                         lines: 6) { state.field = $0 }
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    if state.text.isEmpty {
+                        HStack(spacing: 12) {
+                            MessagePlaceholder(text: "Message", font: .body)
+                            Spacer(minLength: 0)
+                            RunsOn(meta: state.meta, name: state.modelName)
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+                .background(Mono.surface, in: .mono(Mono.radiusComposer))
+            if state.working {
+                action(send: false) { state.stop(run) }
+            }
+            if ready || !state.working {
+                action(send: true, ready: ready, perform: state.send)
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func action(send: Bool, ready: Bool = true, perform: @escaping () -> Void) -> some View
     {
         Button(action: perform) {
-            SquareIcon(symbol: send ? "arrow.up" : "stop.fill", ready: ready)
+            RoundIcon(symbol: send ? "arrow.up" : "stop.fill", main: send && ready)
+                .opacity(ready ? 1 : 0.5)
         }
         .buttonStyle(ChatButtonStyle())
         .disabled(!ready)
         .accessibilityIdentifier(send ? "send" : "stop")
-        .accessibilityLabel(send ? "↑" : "■")
-        .accessibilityHint(send ? "Sends the message" : "Stops the agent")
-        .accessibilityInputLabels([send ? "Send" : "Stop"])
+        .accessibilityLabel(send ? "Send" : "Stop")
         .transition((reduceMotion ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.9)))
             .animation(.easeOut(duration: 0.15)))
     }
 }
 
-/// What the session runs on. Drops details from the right when there is no room.
-private struct SessionMetaStrip: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
+/// What the chat runs on. Leaves the effort out when there is no room.
+private struct RunsOn: View {
     let meta: SessionMeta?
     let name: String
 
     var body: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                Text(verbatim: name)
-            } else if let meta {
-                ViewThatFits(in: .horizontal) {
-                    strip(meta, effort: true, permission: true)
-                    strip(meta, effort: true, permission: false)
-                    strip(meta, effort: false, permission: false)
-                    Text(verbatim: name)
+        if let meta, !name.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                if let effort = ModelDisplayKt.sessionEffort(settings: meta.modelSettings) {
+                    label(meta, "\(name) · \(EffortLevel.name(for: effort))")
                 }
+                label(meta, name)
+                HarnessIcon(harness: meta.harness, size: 16)
             }
+            .foregroundStyle(Mono.textMuted)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
         }
-        .font(.caption)
-        .foregroundStyle(Mono.textMuted)
-        .lineLimit(1)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
     }
 
-    private func strip(_ meta: SessionMeta, effort: Bool, permission: Bool) -> some View
+    private func label(_ meta: SessionMeta, _ text: String) -> some View
     {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
-                HarnessIcon(harness: meta.harness, size: 14)
-                Text(verbatim: name)
-            }
-            if effort, let value = ModelDisplayKt.sessionEffort(settings: meta.modelSettings) {
-                HStack(spacing: 6) {
-                    if let level = EffortLevel.bars(for: value) { EffortMeterView(level: level) }
-                    Text(verbatim: EffortLevel.name(for: value))
-                }
-            }
-            if permission, let label = NewSessionKt.RUNTIME_MODE_LABELS[meta.runtimeMode] {
-                HStack(spacing: 4) {
-                    PermissionIcon(mode: meta.runtimeMode)
-                    Text(verbatim: label)
-                }
-            }
+        HStack(spacing: 7) {
+            HarnessIcon(harness: meta.harness, size: 14)
+            Text(verbatim: text).font(.footnote.weight(.medium))
         }
         .fixedSize()
     }
@@ -227,13 +241,13 @@ private struct SessionMetaStrip: View {
 
 struct MessagePlaceholder: View {
     let text: String
+    let font: Font
 
     var body: some View {
         Text(verbatim: text)
-            .font(.subheadline)
+            .font(font)
             .foregroundStyle(Mono.textFaint)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .lineLimit(1)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
     }
@@ -244,26 +258,32 @@ struct MessageField: UIViewRepresentable {
     let text: String
     let identifier: String
     let label: String
-    let lines: Int
-    let editable: Bool
-    var bottomInset: CGFloat = 12
+    var lines = 6
+    var editable = true
+    var style = UIFont.TextStyle.body
+    var insets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+    /// Takes all the room it is given, instead of growing with its text.
+    var fills = false
+    /// Opens the keyboard as soon as it is on screen.
+    var focuses = false
     let attach: (UITextView) -> Void
 
     func makeUIView(context: Context) -> UITextView
     {
-        let field = UITextView()
+        let field = FocusingTextView()
+        field.focuses = focuses
         ComposerText.configure(field)
         field.backgroundColor = .clear
         field.textColor = UIColor(Mono.text)
         field.tintColor = UIColor(Mono.accent)
-        field.font = .preferredFont(forTextStyle: .subheadline)
+        field.font = .preferredFont(forTextStyle: style)
         field.adjustsFontForContentSizeCategory = true
-        field.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: bottomInset, right: 16)
+        field.textContainerInset = insets
         field.textContainer.lineFragmentPadding = 0
         field.scrollsToTop = false
         field.accessibilityIdentifier = identifier
         field.accessibilityLabel = label
-        ComposerText.set(text, in: field)
+        ComposerText.set(text, in: field, style: style)
         field.delegate = delegate
         attach(field)
         return field
@@ -273,15 +293,29 @@ struct MessageField: UIViewRepresentable {
     {
         // The delegate owns edits. Reassigning text here interrupts marked input.
         if field.isEditable != editable { field.isEditable = editable }
-        field.invalidateIntrinsicContentSize()
+        if !fills { field.invalidateIntrinsicContentSize() }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView field: UITextView, context: Context) -> CGSize?
     {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        let font = field.font ?? UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: field.traitCollection)
+        if fills { return CGSize(width: width, height: proposal.height ?? 80) }
+        let font = field.font ?? UIFont.preferredFont(forTextStyle: style, compatibleWith: field.traitCollection)
         let measured = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let maximum = ceil(CGFloat(lines) * font.lineHeight) + CGFloat(lines - 1) * 2 + 12 + bottomInset
-        return CGSize(width: width, height: max(36 + bottomInset, min(measured.height, maximum)))
+        let maximum = ceil(CGFloat(lines) * font.lineHeight) + CGFloat(lines - 1) * 2 + insets.top + insets.bottom
+        return CGSize(width: width, height: max(46, min(measured.height, maximum)))
+    }
+}
+
+private final class FocusingTextView: UITextView {
+    var focuses = false
+
+    override func didMoveToWindow()
+    {
+        super.didMoveToWindow()
+        if focuses && window != nil {
+            focuses = false
+            becomeFirstResponder()
+        }
     }
 }

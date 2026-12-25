@@ -74,7 +74,8 @@ export function chatRequest(session: Session, runId: string | null): HostChatReq
   const [block] = approvals;
   if (block) {
     const title = block.tool?.title?.trim() || block.text;
-    const detail = block.tool?.detail && block.tool.detail !== title ? block.tool.detail : undefined;
+    // Claude's detail for a command is the command again, as "Bash: npm test".
+    const detail = block.tool?.detail?.replace(/^Bash: /, "") === title ? undefined : block.tool?.detail;
     // A person decides on what they read, so anything left out is marked.
     const cut = !title || title.length > TITLE || (detail?.length ?? 0) > DETAIL || !!block.tool?.detailOmitted;
     return {

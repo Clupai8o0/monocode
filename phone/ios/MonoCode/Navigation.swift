@@ -1,71 +1,77 @@
 import SwiftUI
 
 extension View {
-    func backBar<Accessory: View>(
+    /// The bar of a page: back, its name, and what the page itself puts on the right.
+    func pageBar<Trailing: View>(
         title: String,
-        truncation: Text.TruncationMode = .tail,
+        subtitle: String = "",
+        running: Bool = false,
         depth: Int = 1,
-        @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() }
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
     ) -> some View
     {
-        modifier(BackBar(title: title, truncation: truncation, depth: depth, accessory: accessory))
+        modifier(PageBar(title: title, subtitle: subtitle, running: running, depth: depth, trailing: trailing))
     }
 }
 
-extension ToolbarContent {
-    @ToolbarContentBuilder
-    func plainBarItem() -> some ToolbarContent
-    {
-        if #available(iOS 26, *) {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
-    }
-}
-
-private struct BackBar<Accessory: View>: ViewModifier {
+private struct PageBar<Trailing: View>: ViewModifier {
     @EnvironmentObject private var state: AppState
     let title: String
-    let truncation: Text.TruncationMode
+    let subtitle: String
+    let running: Bool
     let depth: Int
-    @ViewBuilder let accessory: () -> Accessory
+    @ViewBuilder let trailing: () -> Trailing
 
     func body(content: Content) -> some View
     {
         content
-            .navigationBarBackButtonHidden()
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 6) {
                     Button {
                         state.back(from: depth)
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.headline)
+                            .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(Mono.text)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("←")
-                    .accessibilityHint("Goes back")
-                    .accessibilityInputLabels(["Back"])
+                    .buttonStyle(ChatButtonStyle())
+                    .accessibilityLabel("Back")
                     .accessibilityIdentifier("back")
-                }
-                .plainBarItem()
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        accessory()
-                        Text(verbatim: title)
-                            .font(.headline)
-                            .foregroundStyle(Mono.text)
-                            .lineLimit(1)
-                            .truncationMode(truncation)
+                    if !title.isEmpty {
+                        names
                     }
-                    .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    trailing()
                 }
+                .padding(.horizontal, 8)
+                .frame(minHeight: 52)
+                .background(Mono.background)
             }
+            .toolbarVisibility(.hidden, for: .navigationBar)
             .background(PopGesture())
+    }
+
+    private var names: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: title)
+                .font(.headline)
+                .foregroundStyle(Mono.text)
+            if !subtitle.isEmpty {
+                HStack(spacing: 6) {
+                    if running { RunningDot(size: 7) }
+                    Text(verbatim: subtitle)
+                }
+                .font(.footnote)
+                .foregroundStyle(Mono.textMuted)
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue([subtitle, running ? "Working" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

@@ -521,7 +521,6 @@ class FakePhoneModel(
     {
         if (_sessions.value?.firstOrNull()?.projectId != project.id) {
             val prefix = project.machine?.let { "node:${it.id}:" }.orEmpty()
-            under = Screen.Projects
             _sessions.value = listOfNotNull(bigChat?.takeIf { it.projectId == project.id }) +
                 sampleSessions.map { it.copy(id = prefix + it.id, projectId = project.id) }
         }
@@ -540,6 +539,9 @@ class FakePhoneModel(
                 )
             }
         }
+        if (_screen.value !is Screen.Chat) {
+            under = _screen.value
+        }
         _screen.value = Screen.Chat(
             projectId = summary.projectId,
             sessionId = summary.id,
@@ -547,7 +549,7 @@ class FakePhoneModel(
         )
     }
 
-    private var under: Screen = Screen.Projects
+    private var under: Screen? = null
 
     override val feed = MutableStateFlow(demoFeed(now))
 
@@ -558,11 +560,21 @@ class FakePhoneModel(
 
     override fun openChat(chat: FeedChat)
     {
-        under = _screen.value
+        reach(chat.machine, chat.offline)
         openSession(SessionSummary(chat.row.id, chat.row.projectId, chat.row.title, chat.row.harness, chat.row.model))
     }
 
-    override fun openProject(project: FeedProject) = openProject(project.project)
+    override fun openProject(project: FeedProject)
+    {
+        reach(project.machine, project.offline)
+        openProject(project.project)
+    }
+
+    private fun reach(machine: String, offline: Boolean)
+    {
+        _host.value = _host.value?.copy(name = machine)
+        _link.value = if (offline) Link.Offline("Can't reach $machine") else Link.Online
+    }
 
     override fun approve(chat: FeedChat, decision: Decision) = answered(chat)
 
@@ -582,12 +594,8 @@ class FakePhoneModel(
     {
         return when (val current = _screen.value) {
             is Screen.Chat -> {
-                if (under == Screen.Chats) {
-                    _screen.value = Screen.Chats
-                    return true
-                }
-                val proj = sampleProjects.firstOrNull { it.id == current.projectId } ?: sampleProjects.first()
-                _screen.value = Screen.Sessions(proj)
+                _screen.value = under
+                    ?: Screen.Sessions(sampleProjects.firstOrNull { it.id == current.projectId } ?: sampleProjects.first())
                 true
             }
 

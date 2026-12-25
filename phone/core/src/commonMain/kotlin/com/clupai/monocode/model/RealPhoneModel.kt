@@ -1112,7 +1112,7 @@ class RealPhoneModel(
             // Back leads to the project it was started from, or to the tab.
             val from = screen.value
             val elsewhere = target.client !== client || (from as? Screen.Sessions)?.project?.id != project.id
-            under = if (from is Screen.Sessions && elsewhere) home else from
+            under = if (from is Screen.Sessions && elsewhere) Screen.Projects else from
             dropNewSession()
             if (!switchTo(target.machineId, under)) {
                 return@launch

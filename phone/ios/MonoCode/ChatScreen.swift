@@ -12,7 +12,6 @@ struct ChatScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ChatLinkLine()
-            OfflineMachineLine(projectID: state.chat.projectId)
             GeometryReader { space in
                 VStack(spacing: 0) {
                     Transcript(feed: state.feed) { approval, decision in
@@ -36,10 +35,10 @@ struct ChatScreen: View {
                         .environmentObject(state.feed.replies)
                 }
             }
-            Composer(state: state.composer)
+            ChatComposer(state: state.composer, replies: state.feed.replies, projectID: state.chat.projectId)
         }
         .background(Mono.background)
-        .modifier(ChatBar(header: state.header))
+        .modifier(ChatBar(header: state.header, projectID: state.chat.projectId))
         .task { await state.collect() }
         .task {
             for await pending in state.model.pendingReplies {
@@ -64,8 +63,6 @@ struct ChatScreen: View {
 
 private final class ChatHeader: ObservableObject {
     @Published var title: String
-    @Published var harness = ""
-    @Published var modelName = ""
     @Published var working = false
 
     init(title: String)
@@ -77,58 +74,36 @@ private final class ChatHeader: ObservableObject {
 private struct ChatBar: ViewModifier {
     @EnvironmentObject private var state: AppState
     @ObservedObject var header: ChatHeader
+    let projectID: String
 
     func body(content: Content) -> some View
     {
-        content
-            .navigationBarBackButtonHidden()
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        state.back(from: 2)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.headline)
-                            .foregroundStyle(Mono.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("←")
-                    .accessibilityHint("Goes back")
-                    .accessibilityInputLabels(["Back"])
-                    .accessibilityIdentifier("back")
-                }
-                .plainBarItem()
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        if !header.harness.isEmpty {
-                            HarnessIcon(harness: header.harness, size: 16)
-                        }
-                        VStack(spacing: 2) {
-                            Text(verbatim: header.title)
-                                .font(.headline)
-                                .foregroundStyle(Mono.text)
-                                .lineLimit(1)
-                            Group {
-                                if header.working {
-                                    HStack(spacing: 6) {
-                                        RunningDot(size: 7)
-                                        Text("Working")
-                                    }
-                                } else if !header.modelName.isEmpty {
-                                    Text(verbatim: header.modelName)
-                                }
-                            }
-                            .font(.caption)
-                            .foregroundStyle(Mono.textMuted)
-                            .lineLimit(1)
-                        }
-                    }
-                    .accessibilityAddTraits(.isHeader)
-                }
+        let project = state.projects?.first { $0.id == projectID }
+        let place = [project?.displayName, project?.machine?.name ?? state.hostName].compactMap { $0 }
+        content.pageBar(title: header.title, subtitle: place.joined(separator: " · "), running: header.working,
+                        depth: state.chatDepth)
+    }
+}
+
+private struct ChatComposer: View {
+    @EnvironmentObject private var app: AppState
+    let state: ComposerState
+    let replies: ReplyStatus
+    let projectID: String
+
+    private var away: String? {
+        if app.link is LinkOffline { return app.hostName }
+        let machine = app.projects?.first { $0.id == projectID }?.machine
+        return machine?.online == false ? machine?.name : nil
+    }
+
+    var body: some View {
+        let closed = away.map { "\($0) can't be reached. You can read this chat, but not write in it." }
+        Composer(state: state, closed: closed)
+            .onChange(of: closed, initial: true) { _, text in
+                if replies.away != (text != nil) { replies.away = text != nil }
+                if let text { AccessibilityNotification.Announcement(text).post() }
             }
-            .background(PopGesture())
     }
 }
 
@@ -168,8 +143,6 @@ private final class ChatState: ObservableObject {
             } ?? ""
             let working = session?.status == "running" || session?.meta.busy == true
             if header.title != title { header.title = title }
-            if header.harness != harness { header.harness = harness }
-            if header.modelName != modelName { header.modelName = modelName }
             if header.working != working { header.working = working }
             composer.update(session: session?.meta, modelName: modelName, working: working, runID: session?.runId)
             question.update(prompt: session?.meta.pendingQuestion, runID: session?.runId)

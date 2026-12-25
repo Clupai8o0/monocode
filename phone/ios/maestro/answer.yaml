@@ -1,0 +1,19 @@
+# Allows a practice chat's approval from its card, and checks that its row then shows the result.
+# Needs a chat with "[[fake:approval]]" waiting on the paired dev host.
+appId: com.clupai.monocode.next
+---
+- tapOn:
+    id: "tab-chats"
+- scrollUntilVisible:
+    element:
+      id: "need-allow"
+    direction: UP
+- tapOn:
+    id: "need-allow"
+- extendedWaitUntil:
+    notVisible:
+      id: "need-allow"
+    timeout: 10000
+- extendedWaitUntil:
+    visible: ".*Shell completed.*"
+    timeout: 8000

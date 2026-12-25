@@ -85,6 +85,9 @@ describe("chatRequest", () => {
     expect(chatRequest(session([approval(1, { title: " ", detail: "Run it" }, "Run it")]), "r")).toStrictEqual(
       { kind: "approval", runId: "r", requestId: 1, title: "Run it", count: 1 },
     );
+    expect(chatRequest(session([approval(1, { title: "npm test", detail: "Bash: npm test" })]), "r")).toStrictEqual(
+      { kind: "approval", runId: "r", requestId: 1, title: "npm test", count: 1 },
+    );
   });
 
   it("marks whatever it leaves out", () => {

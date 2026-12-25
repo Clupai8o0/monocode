@@ -100,20 +100,18 @@ nonisolated final class InputTests: XCTestCase {
     {
         for earlyAppearance in [true, false] {
             let model = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
-            let project = try XCTUnwrap(model.projects.value?.first)
-            model.openProject(project: project)
-            let summary = try XCTUnwrap(model.sessions.value?.first)
-            model.openSession(summary: summary)
             let state = AppState(model: model, launch: Speed("test"))
+            let project = try XCTUnwrap(model.feed.value.projects.first { $0.project.name == "monocode" })
+            state.open(project)
+            try await wait { state.path.count == 1 }
+            let summary = try XCTUnwrap(model.sessions.value?.first)
+            state.open(summary)
+            try await wait { state.path.count == 2 }
             state.appeared(depth: 2)
             if earlyAppearance { state.appeared(depth: 1) }
             state.back(from: 2)
             state.back(from: 2)
-            let deadline = ContinuousClock.now + .seconds(1)
-            while state.path.count != 1 && ContinuousClock.now < deadline {
-                await Task.yield()
-            }
-            XCTAssertEqual(state.path.count, 1)
+            try await wait { state.path.count == 1 }
             state.back(from: 2)
             if !earlyAppearance {
                 state.back(from: 1)
@@ -123,5 +121,44 @@ nonisolated final class InputTests: XCTestCase {
             state.open(summary)
             XCTAssertTrue(model.screen.value is ScreenChat)
         }
+    }
+
+    @MainActor func testChatFromATabGoesStraightBackToIt() async throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
+        let state = AppState(model: model, launch: Speed("test"))
+        state.select(.more)
+        XCTAssertEqual(state.tab, .more)
+        let chat = try XCTUnwrap(model.feed.value.needsYou.first)
+        state.open(chat)
+        state.open(chat)
+        try await wait { state.path.count == 1 }
+        XCTAssertEqual(state.chatDepth, 1)
+        state.appeared(depth: 1)
+        state.back(from: 1)
+        try await wait { state.path.isEmpty }
+        XCTAssertEqual(state.tab, .more, "Opening a chat doesn't change the tab under it")
+    }
+
+    @MainActor func testMachinesPageOpensOverATabAndLeavesItAlone() async throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
+        let state = AppState(model: model, launch: Speed("test"))
+        state.openMachines()
+        XCTAssertEqual(state.path, [.machines])
+        state.appeared(depth: 1)
+        state.back(from: 1)
+        XCTAssertEqual(state.path, [])
+        XCTAssertTrue(model.screen.value is ScreenChats)
+        XCTAssertEqual(state.tab, .chats)
+    }
+
+    @MainActor private func wait(until done: () -> Bool) async throws
+    {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !done() && ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        XCTAssertTrue(done())
     }
 }

@@ -37,7 +37,6 @@ enum RecallText {
 struct RecallScreen: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let state = app.recall
@@ -68,36 +67,25 @@ struct RecallScreen: View {
             .accessibilityIdentifier("recall-content")
         }
         .background(Mono.background)
-        .backBar(title: "Recall")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 8) {
-                    Button(action: app.openCourses) {
-                        Text("Courses")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Mono.text)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("recall-courses")
-                    .layoutPriority(1)
-                    if let items = state.queue?.items, !size.isAccessibilitySize {
-                        let fresh = items.count(where: { $0.isNew })
-                        ViewThatFits(in: .horizontal) {
-                            Text(verbatim: RecallText.count(total: items.count, fresh: fresh))
-                                .font(.caption)
-                                .foregroundStyle(Mono.textMuted)
-                                .fixedSize()
-                                .accessibilityIdentifier("recall-count")
-                            Color.clear.frame(width: 0, height: 0)
-                        }
-                    }
-                }
-                .lineLimit(1)
+        .pageBar(title: "Learn", subtitle: count(state.queue)) {
+            Button(action: app.openCourses) {
+                Text("Courses")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Mono.text)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .plainBarItem()
+            .buttonStyle(ChatButtonStyle())
+            .accessibilityIdentifier("recall-courses")
         }
         .refreshable { [app] in await app.refreshRecall() }
+    }
+
+    private func count(_ queue: ReviewQueue?) -> String
+    {
+        guard let items = queue?.items else { return "" }
+        return RecallText.count(total: items.count, fresh: items.count(where: { $0.isNew }))
     }
 }
 

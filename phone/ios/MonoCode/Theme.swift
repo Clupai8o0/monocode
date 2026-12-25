@@ -1,34 +1,38 @@
 import SwiftUI
 
 nonisolated enum Mono {
-    static let background = color(0x171717)
-    static let surface = color(0x1F1F1F)
-    static let surfaceRaised = color(0x262626)
-    static let text = color(0xEBEBEB)
-    static let textMuted = color(0x9A9A9A)
+    static let background = color(0x101012)
+    static let surface = color(0x1C1C1F)
+    static let surfaceRaised = color(0x29292D)
+    static let text = color(0xF2F2F4)
+    static let textMuted = text.opacity(0.66)
     static let textFaint = Color(uiColor: UIColor { traits in
-        let level: CGFloat = traits.accessibilityContrast == .high ? 0x9A : 0x6B
-        return UIColor(white: level / 255, alpha: 1)
+        UIColor(text).withAlphaComponent(traits.accessibilityContrast == .high ? 0.66 : 0.48)
     })
-    static let onPrimary = Color.black
-    static let primary = Color.white
-    static let accent = color(0x4AA3F7)
+    static let onPrimary = background
+    static let primary = text
+    static let accent = color(0x5AAEF8)
     static let link = color(0x7DD3FC)
-    static let needsYou = color(0xF5B942)
-    static let error = color(0xF87171)
-    static let success = color(0x6EE7B7)
+    static let needsYou = color(0xF8BD3E)
+    static let error = color(0xFB7F8F)
+    static let success = color(0x3ECF8E)
+
+    /// What floats over a list.
+    static let bar = color(0x2B2B2F).opacity(0.97)
+
+    /// The picked one among others on `surfaceRaised`.
+    static let selected = color(0x47474C)
 
     static var fill: Color { text.opacity(0.08) }
     static var fillStrong: Color { text.opacity(0.12) }
     static var stroke: Color { text.opacity(0.09) }
     static var strokeStrong: Color { text.opacity(0.35) }
 
-    static let radiusIcon: CGFloat = 6
     static let radiusChip: CGFloat = 8
-    static let radiusRow: CGFloat = 10
-    static let radiusField: CGFloat = 12
-    static let radiusCard: CGFloat = 14
-    static let radiusComposer: CGFloat = 18
+    static let radiusRow: CGFloat = 12
+    static let radiusField: CGFloat = 16
+    static let radiusComposer: CGFloat = 23
+    static let radiusCard: CGFloat = 24
 
     private static func color(_ hex: Int) -> Color
     {
@@ -92,23 +96,6 @@ struct PrimaryButtonStyle: ButtonStyle {
     }
 }
 
-struct SessionRowButtonStyle: ButtonStyle {
-    let highlighted: Bool
-
-    func makeBody(configuration: Configuration) -> some View
-    {
-        configuration.label
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .background {
-                let fill = configuration.isPressed ? Mono.fillStrong : (highlighted ? Mono.fill : Color.clear)
-                RoundedRectangle(cornerRadius: Mono.radiusRow, style: .continuous).fill(fill)
-            }
-    }
-}
-
 struct ListRowStyle: ButtonStyle {
     let minimumHeight: CGFloat
 
@@ -143,29 +130,107 @@ struct RunningDot: View {
     }
 }
 
-struct IconTile<Content: View>: View {
-    let size: CGFloat
-    @ViewBuilder var content: () -> Content
+/// One choice in a card. The main one is the one that lets the agent go on.
+struct CardButton: View {
+    let title: String
+    var detail: String?
+    var main = false
+    let action: () -> Void
 
     var body: some View {
-        content()
-            .frame(width: size, height: size)
-            .background(Mono.fill, in: .mono(Mono.radiusIcon))
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(verbatim: title).font(.headline)
+                if let detail {
+                    Text(verbatim: detail)
+                        .font(.footnote)
+                        .foregroundStyle(main ? Mono.onPrimary : Mono.textMuted)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(main ? Mono.onPrimary : Mono.text)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(main ? Mono.primary : Mono.surfaceRaised, in: .mono(Mono.radiusField))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChatButtonStyle())
     }
 }
 
-/// A 32 pt white square with a black symbol, in a 44 pt touch area.
-struct SquareIcon: View {
+struct RoundIcon: View {
     let symbol: String
-    let ready: Bool
+    var size: CGFloat = 46
+    var main = false
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(ready ? Mono.onPrimary : Mono.textMuted)
-            .frame(width: 32, height: 32)
-            .background(ready ? Mono.primary : Mono.fillStrong, in: .mono(9))
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+            .font(.system(size: size * 0.38, weight: .semibold))
+            .foregroundStyle(main ? Mono.onPrimary : Mono.text)
+            .frame(width: size, height: size)
+            .background(main ? Mono.primary : Mono.surfaceRaised, in: Circle())
+            .contentShape(Circle())
+    }
+}
+
+/// A small turning ring. Core Animation turns it, so a list full of them costs the app nothing.
+struct Spinner: UIViewRepresentable {
+    var size: CGFloat = 13
+
+    func makeUIView(context: Context) -> Ring
+    {
+        Ring(size: size)
+    }
+
+    func updateUIView(_ ring: Ring, context: Context)
+    {
+        ring.turn(every: context.environment.accessibilityReduceMotion ? 3 : 1)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Ring, context: Context) -> CGSize?
+    {
+        CGSize(width: size, height: size)
+    }
+
+    final class Ring: UIView {
+        private let arc = CAShapeLayer()
+        private var seconds: Double?
+
+        init(size: CGFloat)
+        {
+            super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
+            isUserInteractionEnabled = false
+            let line = size / 6
+            let track = CAShapeLayer()
+            for (layer, color) in [(track, Mono.fillStrong), (arc, Mono.accent)] {
+                layer.frame = bounds
+                layer.path = UIBezierPath(ovalIn: bounds.insetBy(dx: line / 2, dy: line / 2)).cgPath
+                layer.fillColor = nil
+                layer.strokeColor = UIColor(color).cgColor
+                layer.lineWidth = line
+                self.layer.addSublayer(layer)
+            }
+            arc.strokeEnd = 0.3
+            arc.lineCap = .round
+        }
+
+        required init?(coder: NSCoder)
+        {
+            nil
+        }
+
+        func turn(every seconds: Double)
+        {
+            guard seconds != self.seconds else { return }
+            self.seconds = seconds
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.toValue = Double.pi * 2
+            turn.duration = seconds
+            turn.repeatCount = .infinity
+            // Else it stands still once the app was in the background.
+            turn.isRemovedOnCompletion = false
+            arc.add(turn, forKey: "turn")
+        }
     }
 }

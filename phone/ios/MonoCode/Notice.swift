@@ -60,6 +60,7 @@ struct PhoneMessages: ViewModifier {
     @EnvironmentObject private var state: AppState
     @LocalState private var presented: PhonePrompt?
     let visible: Bool
+    var bottom: CGFloat = 12
 
     private var prompt: PhonePrompt? {
         visible ? state.discardRecall ?? state.confirmation : nil
@@ -70,7 +71,7 @@ struct PhoneMessages: ViewModifier {
         content
             .overlay(alignment: .bottom) {
                 if visible && !(state.screen is ScreenChat) {
-                    NoticeBubble(bottom: 12)
+                    NoticeBubble(bottom: bottom)
                 }
             }
             .onChange(of: prompt?.id, initial: true) { _, _ in
@@ -115,47 +116,14 @@ struct NoticeBubble: View {
     }
 }
 
-struct OfflineMachineLine: View {
-    @EnvironmentObject private var state: AppState
-    let projectID: String
-
-    var body: some View {
-        if let project = state.projects?.first(where: { $0.id == projectID }), project.machine?.online == false {
-            let message = project.machineLabel(hostName: state.hostName)
-            Text(verbatim: message)
-                .font(.caption)
-                .foregroundStyle(Mono.textMuted)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(Mono.surface)
-                .onChange(of: message, initial: true) { _, text in
-                    AccessibilityNotification.Announcement(text).post()
-                }
-        }
-    }
-}
-
 struct ChatLinkLine: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
-        switch onEnum(of: state.link) {
-        case .connecting, .online:
-            EmptyView()
-        case .offline:
-            Text("Offline · retrying")
-                .font(.caption)
-                .foregroundStyle(Mono.needsYou)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
-                .onAppear { AccessibilityNotification.Announcement("Offline · retrying").post() }
-        case .unauthorized:
+        if state.link is LinkUnauthorized {
             HStack(spacing: 12) {
-                Text("This phone was unpaired.")
-                    .font(.caption)
+                Text(verbatim: "\(state.hostName) no longer lets this phone in.")
+                    .font(.footnote)
                     .foregroundStyle(Mono.error)
                 Spacer(minLength: 0)
                 Button(action: state.model.unpair) {
@@ -166,7 +134,7 @@ struct ChatLinkLine: View {
                         .contentShape(Rectangle())
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
             .onAppear { AccessibilityNotification.Announcement("This phone was unpaired.").post() }
         }
     }

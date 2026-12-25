@@ -32,14 +32,3 @@ struct HarnessIcon: View {
         }
     }
 }
-
-struct PermissionIcon: View {
-    let mode: String
-
-    var body: some View {
-        let full = mode == "full-access"
-        Image(systemName: full ? "exclamationmark.shield" : "checkmark.shield")
-            .foregroundStyle(full ? Mono.needsYou : Mono.textMuted)
-            .accessibilityHidden(true)
-    }
-}

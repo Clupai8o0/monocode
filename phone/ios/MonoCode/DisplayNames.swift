@@ -10,4 +10,9 @@ enum DisplayNames {
     {
         model.modelDisplayName(projectId: projectId, harness: harness, modelId: modelId)
     }
+
+    static func agent(_ harness: String) -> String
+    {
+        NewSessionKt.HARNESS_LABELS[harness] ?? harness
+    }
 }

@@ -8,12 +8,15 @@ import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.MODEL_CATALOG
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.params
 import com.clupai.monocode.core.parseObject
 import com.clupai.monocode.core.result
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -74,6 +77,11 @@ class ChatsFirstTest
         @Volatile var revision = 1L
         @Volatile var down = false
         @Volatile var refuse = false
+        @Volatile var empty = false
+        /** Commands are taken but their answer never arrives. */
+        @Volatile var lose = false
+        /** Commands are answered once this opens. */
+        @Volatile var hold: CountDownLatch? = null
         val asked = CopyOnWriteArrayList<Pair<String, JsonObject>>()
         val server = MockWebServer()
         val url: String get() = server.url("/").toString().trimEnd('/')
@@ -94,7 +102,8 @@ class ChatsFirstTest
                         "environment.describe" ->
                             result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name"))
                         "chats.list" -> result(HostJson.encodeToString(ChatsAnswer(
-                            "boot-1", revision, listOf(HostProject(project, "/$name", "$name project")),
+                            "boot-1", revision,
+                            if (empty) emptyList() else listOf(HostProject(project, "/$name", "$name project")),
                             rows.map { it.id }, rows,
                         )))
                         // A short watch times out; a long one is held until the phone gives it up.
@@ -104,7 +113,10 @@ class ChatsFirstTest
                             }
                             result("""{"bootId":"boot-1","listRevision":$revision,"timedOut":true}""")
                         }
-                        "commands.dispatch" -> if (refuse) {
+                        "models.list" -> result(MODEL_CATALOG.replace("Fake Codex", "Codex on $name"))
+                        "commands.dispatch" -> if (lose) {
+                            return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        } else if (hold?.await(5, TimeUnit.SECONDS) == false || refuse) {
                             """{"error":"not waiting"}"""
                         } else {
                             result("""{"commandId":"c","sessionId":"s","revision":2}""")
@@ -341,5 +353,155 @@ class ChatsFirstTest
         val restored = model()
         assertEquals(setOf("a1", "a2", "a3", "b1", "b2"), ids(all(restored.feed.value)).toSet())
         pauseAndWait(restored)
+    }
+
+    private fun project(phone: RealPhoneModel, name: String) =
+        phone.feed.value.projects.single { it.project.id == "p-$name" }
+
+    private fun current(phone: RealPhoneModel) = phone.machines.value.single { it.current }.name
+
+    private suspend fun openSheet(phone: RealPhoneModel, project: FeedProject?)
+    {
+        phone.openNewChat(project)
+        awaitIo { phone.newSession.value?.let { !it.loading && it.pick != null } == true }
+    }
+
+    private fun shownModel(phone: RealPhoneModel) =
+        phone.newSession.value!!.catalog!!.models.getValue("codex").first().name
+
+    private fun creates(machine: Machine) =
+        machine.commands().filter { it.getValue("type").jsonPrimitive.content == "create" }
+
+    private fun commandIds(machine: Machine) = creates(machine).map { it.getValue("commandId").jsonPrimitive.content }
+
+    @Test fun aNewChatForNoProjectTakesTheOneUsedLastAndStaysOnChats() = withTwo { phone, first, _ ->
+        first.rows = first.rows.map { if (it.id == "a3") it.copy(updatedAt = 100) else it }
+        phone.refresh()
+        awaitIo { phone.feed.value.projects.first().project.id == "p-anvil" }
+        openSheet(phone, null)
+        assertEquals("p-anvil", phone.newSession.value!!.project!!.project.id)
+        assertEquals(project(phone, "anvil").machineId, phone.newSession.value!!.project!!.machineId)
+        assertEquals("Codex on anvil", shownModel(phone))
+        assertEquals(Screen.Chats, phone.screen.value)
+        assertEquals("birch", current(phone))
+    }
+
+    @Test fun movingTheSheetToAnotherMachineKeepsTheTextAndShowsItsCatalog() = withTwo { phone, _, _ ->
+        openSheet(phone, project(phone, "birch"))
+        assertEquals("Codex on birch", shownModel(phone))
+        val key = phone.newSession.value!!.draftKey
+        phone.saveDraft(key, "half typed")
+        openSheet(phone, project(phone, "anvil"))
+        assertEquals("p-anvil", phone.newSession.value!!.project!!.project.id)
+        assertEquals(key, phone.newSession.value!!.draftKey)
+        assertEquals("half typed", phone.draft(key))
+        assertEquals("Codex on anvil", shownModel(phone))
+        assertEquals("birch", current(phone))
+    }
+
+    @Test fun aChatStartedForAnotherMachineIsCreatedThereAndOpened() = withTwo { phone, first, second ->
+        openSheet(phone, project(phone, "anvil"))
+        phone.startNewSession("hello")
+        awaitIo { first.commands().size == 2 }
+        val (create, send) = first.commands()
+        assertEquals("create", create.getValue("type").jsonPrimitive.content)
+        assertEquals("p-anvil", create.getValue("projectId").jsonPrimitive.content)
+        assertEquals("send", send.getValue("type").jsonPrimitive.content)
+        assertEquals("s", send.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("hello", send.getValue("text").jsonPrimitive.content)
+        assertTrue(second.commands().isEmpty())
+        assertEquals("anvil", current(phone))
+        assertEquals(Screen.Chat("p-anvil", "s", "New session"), phone.screen.value)
+        assertNull(phone.newSession.value)
+        assertTrue(phone.back())
+        assertEquals(Screen.Chats, phone.screen.value)
+    }
+
+    @Test fun backFromAChatStartedOnItsProjectsPageLeadsThere() = withTwo { phone, _, _ ->
+        phone.openTab(Screen.Projects)
+        val anvil = project(phone, "anvil")
+        phone.openProject(anvil)
+        openSheet(phone, anvil)
+        phone.startNewSession("")
+        awaitIo { phone.screen.value is Screen.Chat }
+        assertTrue(phone.back())
+        assertEquals(Screen.Sessions(anvil.project), phone.screen.value)
+    }
+
+    @Test fun backFromAChatStartedOnAnotherProjectsPageLeadsToTheTab() = withTwo { phone, _, _ ->
+        phone.openTab(Screen.Projects)
+        phone.openProject(project(phone, "anvil"))
+        openSheet(phone, project(phone, "birch"))
+        phone.startNewSession("")
+        awaitIo { phone.screen.value is Screen.Chat }
+        assertTrue(phone.back())
+        assertEquals(Screen.Projects, phone.screen.value)
+    }
+
+    @Test fun aRetryAfterALostAnswerIsTheSameCommandUntilTheSheetMoves() = withTwo { phone, first, second ->
+        first.lose = true
+        openSheet(phone, project(phone, "anvil"))
+        val pick = phone.newSession.value!!.pick
+        phone.startNewSession("hello")
+        awaitIo { phone.newSession.value?.error != null }
+        phone.startNewSession("hello")
+        awaitIo { phone.newSession.value?.starting == false }
+        assertTrue(creates(first).size >= 2)
+        assertEquals(1, commandIds(first).toSet().size)
+        openSheet(phone, project(phone, "birch"))
+        assertEquals(pick, phone.newSession.value!!.pick)
+        phone.startNewSession("")
+        awaitIo { phone.screen.value is Screen.Chat }
+        assertNotEquals(commandIds(first).first(), commandIds(second).single())
+    }
+
+    @Test fun aStartingSheetStaysOpenAndAFailureKeepsTheText() = withTwo { phone, first, _ ->
+        val gate = CountDownLatch(1)
+        first.hold = gate
+        first.refuse = true
+        openSheet(phone, project(phone, "anvil"))
+        val key = phone.newSession.value!!.draftKey
+        phone.saveDraft(key, "hello")
+        phone.startNewSession("hello")
+        awaitIo { creates(first).size == 1 }
+        phone.closeNewSession()
+        assertTrue(phone.newSession.value!!.starting)
+        gate.countDown()
+        awaitIo { phone.newSession.value?.starting == false }
+        assertEquals("Couldn't start: not waiting", phone.newSession.value!!.error)
+        assertEquals("hello", phone.draft(key))
+        assertEquals(Screen.Chats, phone.screen.value)
+    }
+
+    private fun withEmpty(chatsFirst: Boolean, check: suspend (RealPhoneModel) -> Unit) = runBlocking {
+        Dispatchers.setMain(main)
+        try {
+            Machine("anvil").use { machine ->
+                machine.empty = true
+                val phone = RealPhoneModel(store, folder.root.path, "Phone", chatsFirst = chatsFirst)
+                phone.resume()
+                phone.pair(machine.url, token, "Phone")
+                awaitIo {
+                    !phone.pairingBusy.value && phone.screen.value != Screen.Pair &&
+                        (!chatsFirst || phone.feed.value.machines.any { it.loaded })
+                }
+                check(phone)
+                pauseAndWait(phone)
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun aPhoneWithoutTheListHasNoNewChat() = withEmpty(chatsFirst = false) { phone ->
+        phone.openNewChat(null)
+        assertNull(phone.newSession.value)
+        assertNull(phone.notice.value)
+    }
+
+    @Test fun aNewChatWithNoProjectsSaysSo() = withEmpty(chatsFirst = true) { phone ->
+        phone.openNewChat(null)
+        assertNull(phone.newSession.value)
+        assertEquals("Add a project on your computer first.", phone.notice.value)
     }
 }

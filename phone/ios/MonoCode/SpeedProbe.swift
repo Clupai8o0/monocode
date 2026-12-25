@@ -24,8 +24,10 @@ final class SpeedProbe {
         guard wanted else { return }
         Task {
             try? await Task.sleep(for: .seconds(1.5))
-            guard let project = state.projects?.first(where: { $0.name == "monocode" }) else { return }
-            state.model.openProject(project: project)
+            guard let project = state.board.feed.projects.first(where: { $0.project.name == "monocode" }) else { return }
+            state.select(.projects)
+            try? await Task.sleep(for: .seconds(1))
+            state.open(project)
             try? await Task.sleep(for: .seconds(1))
             guard let chat = state.sessions?.first else { return }
             // The first chat after a launch also pays for loading SwiftUI's navigation.

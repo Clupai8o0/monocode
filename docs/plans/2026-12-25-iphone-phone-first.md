@@ -2,10 +2,10 @@
 
 **In one line:** the phone gets its own design for one hand, does what the Mac does, and reaches each machine from anywhere through one small server.
 
-Tappable drawing: [2026-12-25-iphone-phone-screens.html](2026-12-25-iphone-phone-screens.html). Status: layout picked by the owner (buttons at the bottom, less like the Mac). Nothing is built yet.
+Tappable drawing: [2026-12-25-iphone-phone-screens.html](2026-12-25-iphone-phone-screens.html). Status: layout picked by the owner (buttons at the bottom, less like the Mac). Steps 1 and 2 are built and tested on this Mac and the simulator. They still need the server online and a try on the real iPhone.
 
 ## Decisions
-1. **First screen:** cards you can answer right there (recommended), or a plain list.
+1. **First screen:** picked by the owner: cards you can answer right there.
 2. **Mac link:** picked by the owner: straight to the Mac, so it works with the Vivobook off, but the Mac must be awake. Anyone should be able to connect their own devices, so the link is a small server on the internet, not Tailscale: see [Connect any device](2026-12-25-connect-any-device.md).
 
 ## Where each Mac feature lives
