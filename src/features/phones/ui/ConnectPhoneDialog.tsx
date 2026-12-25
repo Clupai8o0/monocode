@@ -4,6 +4,7 @@ import { Check, Clock, Copy, RefreshCw } from "../../../shared/ui/icons";
 import { Modal } from "../../../shared/ui/Modal";
 import { remoteRequest } from "../../connections/model/connections";
 import type { HostPhoneCode, HostPhoneRight, HostPhones, HostPhoneUse } from "../../connections/model/protocol";
+import { inTurn, showsCode } from "../model/codeTurns";
 
 const iconButton =
   "grid size-7 place-items-center rounded-md text-content/45 hover:bg-content/8 hover:text-content disabled:opacity-40";
@@ -46,16 +47,6 @@ function withRight(current: HostPhoneRight[], right: HostPhoneRight, on: boolean
 /** `deadline` is on this computer's clock; the engine's may differ. */
 type Code = HostPhoneCode & { deadline: number };
 
-/** Per computer, not per dialog: each new code stops the one before it, so a
- * reopened dialog has to wait for what the closed one still has under way. */
-const lines = new Map<string, Promise<void>>();
-
-function inTurn(machineId: string, work: () => Promise<unknown>) {
-  const done = (lines.get(machineId) ?? Promise.resolve()).then(work).then(() => {});
-  lines.set(machineId, done.catch(() => {}));
-  return done;
-}
-
 /** Waits between tries to stop a code, in ms. Together longer than a code lasts. */
 const RETRIES = [1_000, 4_000, 15_000, 40_000, 60_000, 60_000, 60_000, 60_000, 60_000];
 
@@ -73,6 +64,7 @@ export function ConnectPhoneDialog({
   computerName,
   serverState,
   serverError,
+  others,
   onClose,
   onConnected,
 }: {
@@ -80,6 +72,8 @@ export function ConnectPhoneDialog({
   computerName: string;
   serverState?: HostPhones["state"];
   serverError?: string;
+  /** The person's other computers connect to the phone too. */
+  others?: boolean;
   onClose: () => void;
   onConnected: () => void;
 }) {
@@ -123,8 +117,10 @@ export function ConnectPhoneDialog({
   useEffect(() => {
     mounted.current = true;
     heading.current?.focus();
+    const closed = showsCode(machineId);
     return () => {
       mounted.current = false;
+      closed();
       // Read in turn: a request still under way may bring a newer code.
       void inTurn(machineId, async () => {
         if (live.current && await drop(live.current) === undefined) void retry(live.current);
@@ -285,6 +281,7 @@ export function ConnectPhoneDialog({
         </h3>
         <p className="mt-1.5 text-center text-[12px] leading-relaxed text-content/50">
           Point your iPhone's camera at the code and open it in MonoCode.
+          {others ? " Your other computers connect along with it." : null}
         </p>
 
         {/* Always here, so a screen reader hears the text arrive. */}

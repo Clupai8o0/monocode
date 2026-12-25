@@ -484,6 +484,7 @@ export function createHostRpc(
             line: row.line,
             request: row.request,
           })),
+          ...(device.rights && options.phones?.()?.offers.links(device.id).length ? { offers: true as const } : {}),
         } satisfies HostChats;
         break;
       }
@@ -493,10 +494,19 @@ export function createHostRpc(
       case "phones.used":
       case "phones.cancel":
       case "phones.remove":
+      case "phones.offer":
+      case "phones.removed":
       case "phones.hide":
         result = answerPhones(engine.store, options.phones?.(), method, params);
-        if (method === "phones.hide") engine.listsChanged();
+        if (method === "phones.hide" || method === "phones.offer") engine.listsChanged();
         break;
+      case "phones.machines": {
+        const offers = options.phones?.()?.offers;
+        if (!device.rights || !offers) throw new Error("This is only for phones");
+        if (params.have !== undefined) offers.took(device.id, params.have);
+        result = { links: offers.links(device.id) };
+        break;
+      }
       case "projects.browse":
         result = await browseHostDirectories(params.path);
         break;

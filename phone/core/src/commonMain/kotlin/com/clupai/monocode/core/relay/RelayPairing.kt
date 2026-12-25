@@ -61,6 +61,39 @@ data class ConnectCode(
             return ConnectCode(address, room, machineKey, secret, cleanName(name))
         }
 
+        /** A whole link, the way a machine passes one on. */
+        fun parse(link: String): ConnectCode?
+        {
+            if (link.length > 2_048 || !link.startsWith("monocode://connect?")) {
+                return null
+            }
+            val parts = link.substringAfter('?').split('&')
+                .associate { it.substringBefore('=') to percentDecoded(it.substringAfter('=', "")) }
+            return of(parts["v"], parts["r"], parts["i"], parts["m"], parts["s"], parts["n"])
+        }
+
+        private fun percentDecoded(value: String): String?
+        {
+            val raw = value.encodeToByteArray()
+            val bytes = ByteArray(raw.size)
+            var size = 0
+            var at = 0
+            while (at < raw.size) {
+                if (raw[at] == '%'.code.toByte()) {
+                    if (at + 2 >= raw.size) {
+                        return null
+                    }
+                    val high = raw[at + 1].toInt().toChar().digitToIntOrNull(16) ?: return null
+                    val low = raw[at + 2].toInt().toChar().digitToIntOrNull(16) ?: return null
+                    bytes[size++] = (high * 16 + low).toByte()
+                    at += 3
+                } else {
+                    bytes[size++] = raw[at++]
+                }
+            }
+            return bytes.decodeToString(0, size)
+        }
+
         private fun isKey(value: String): Boolean
         {
             if (!keyPattern.matches(value)) {

@@ -145,3 +145,17 @@ A record's plaintext is `kind (1) | stream (4) | payload`, payload up to 32,768 
 
 The machine decides, per phone, on each request. See `host/access.ts`. Over the relay there is no bearer token: the phone's key
 is its identity.
+
+## 8. One scan for several machines
+
+A phone that is connected to one machine can get codes of the person's other machines through it, sealed like everything else.
+The relay has no part in this. A MonoCode window that manages the machines carries the codes:
+
+1. It asks the other machine for a code with the rights the phone has (`phones.code`), and gives the link to the first machine
+   (`phones.offer`), which keeps it in memory for as long as the code works.
+2. `chats.list` then has `offers: true` for that phone. The phone calls `phones.machines` for the links, joins each machine with
+   a key of its own (sections 2 and 5), and calls `phones.machines {have: [{room, device}]}`. Only machines it was offered count.
+3. The first machine remembers where the phone went. When the phone is removed there, it lists those places in `phones.get` until
+   the window has removed the phone from each of them (`phones.remove` there, `phones.removed` here).
+
+A phone never calls `phones.offer` or `phones.removed`, and a machine that phones were switched off on is left alone.

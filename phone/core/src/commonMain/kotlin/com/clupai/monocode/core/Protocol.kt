@@ -138,6 +138,8 @@ data class ChatsAnswer(
     /** Every chat, in order: those that need the person first, then the newest. */
     val ids: List<String> = emptyList(),
     val chats: List<ChatRow> = emptyList(),
+    /** The machine has codes of other machines for this phone: [HostClient.machineCodes]. */
+    val offers: Boolean = false,
 )
 
 @Serializable

@@ -148,4 +148,18 @@ class RelayPairingTest
         assertTrue(keys.all { Regex("[A-Za-z0-9_-]{43}").matches(it) && decodeKey(it)?.size == 32 })
         assertEquals(keys.size, keys.toSet().size)
     }
+
+    @Test fun readsAWholeLink()
+    {
+        val key = "k".repeat(42) + "A"
+        val link = "monocode://connect?v=1&r=https%3A%2F%2Frelay.example&i=$key&m=$key&s=$key&n=Caf%C3%A9%20%26%20Co"
+        val code = ConnectCode.parse(link)!!
+        assertEquals("https://relay.example", code.relay)
+        assertEquals("Café & Co", code.name)
+        assertEquals(key, code.secret)
+        for (bad in listOf("", link.drop(1), link.replace("connect", "pair"), link.replace("&s=$key", ""),
+            link.replace("%2F%2F", "%2F%"), link.replace("https", "%zz"), link + "x".repeat(2_048))) {
+            assertNull(bad, ConnectCode.parse(bad))
+        }
+    }
 }

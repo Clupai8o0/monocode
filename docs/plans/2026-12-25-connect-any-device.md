@@ -2,7 +2,7 @@
 
 **In one line:** every machine and every phone connects out to one small server on the internet, and the server passes sealed messages between them. No Tailscale, no open ports, no other machine that has to be on.
 
-Tappable drawing: [2026-12-25-iphone-phone-screens.html](2026-12-25-iphone-phone-screens.html) (tap the dots at the top, then plus). Status: approved by the owner on 25 December 2026, with Cloudflare for the live part. Step 1 is being built and tested on this Mac. Nothing is online yet.
+Tappable drawing: [2026-12-25-iphone-phone-screens.html](2026-12-25-iphone-phone-screens.html) (tap the dots at the top, then plus). Status: approved by the owner on 25 December 2026, with Cloudflare for the live part. Step 1 is built and tested on this Mac. Nothing is online yet.
 
 ## Can Vercel and Neon do it?
 Half of it. Use them for sign-in, and Cloudflare for the live connection.
@@ -23,6 +23,7 @@ Why not Vercel for the live part:
 2. It shows a code. The phone scans it, and the two agree on their own keys.
 3. From then on each message is sealed on one side and opened on the other.
 4. The machine checks what this phone may do, then does it.
+5. One scan is enough: the scanned computer passes on the codes of your other machines, sealed, and the phone connects to those too. A machine that is off connects when it's back. Removing the phone removes it everywhere.
 
 The agents still run on the person's own machine, with that person's own Claude or Codex login. The machine must be on and awake.
 

@@ -311,7 +311,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       } else {
         if (!args[1] || args[1].startsWith("--"))
           throw new Error("Provide a device ID to revoke");
-        if (!store.revokeDevice(args[1])) throw new Error("Device not found");
+        if (!store.removePhone(args[1])) throw new Error("Device not found");
         console.log("Device revoked");
       }
     } finally {

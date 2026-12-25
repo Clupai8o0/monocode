@@ -22,6 +22,7 @@ import com.clupai.monocode.core.learn.LearnStore
 import com.clupai.monocode.core.learn.LearnSync
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.relay.ConnectCode
+import com.clupai.monocode.core.relay.RelayPairing
 import com.clupai.monocode.core.relay.join
 import com.clupai.monocode.core.relay.newPhoneKey
 import kotlin.concurrent.Volatile
@@ -44,6 +45,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
 import kotlinx.serialization.Serializable
+
+internal typealias SavedPairing = Pair<Pairing, HostDescriptor>
+
+/** More machines than one person has. */
+private const val MAX_CODES = 32
 
 /** [id] is also the name of its cache folder. */
 @Serializable
@@ -115,6 +121,7 @@ class RealPhoneModel(
                 }
             },
             failed = { notice.value = it },
+            offered = ::takeMachines,
         )
     } else {
         null
@@ -172,6 +179,17 @@ class RealPhoneModel(
     /** The last code tried, and the key made for it. */
     private var codeKey: Pair<ConnectCode, String>? = null
     private var foreground = false
+    /** Machines whose codes for other machines are being used now, true when they said so again meanwhile. */
+    private val bringing = mutableMapOf<String, Boolean>()
+    /** The key made for each code passed on, kept until it works: the answer to the first try may have been lost. */
+    private val passedKeys = LinkedHashMap<ConnectCode, String>()
+    /** Replaced in tests. */
+    internal var codeRetryMs = 20_000L
+    internal var meet: suspend (ConnectCode, String) -> SavedPairing = { code, key ->
+        val joined = retrying { join(code, phoneName, key) }
+        val pairing = Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
+        pairing to retrying { HostClient(pairing).describe() }
+    }
 
     override val screen = MutableStateFlow<Screen>(Screen.Pair)
     override val pairing = MutableStateFlow<Pairing?>(null)
@@ -382,6 +400,94 @@ class RealPhoneModel(
         attempt({ it }) {
             val joined = retrying { join(code, phoneName, key) }
             Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
+        }
+    }
+
+    /**
+     * One scan is enough for all of the person's machines: the scanned one passes on the codes of the others, sealed, and
+     * the phone connects to each without leaving the screen it is on. A code that fails is left to run out; the computer
+     * that made it makes another.
+     */
+    private fun takeMachines(from: String)
+    {
+        if (from in bringing) {
+            bringing[from] = true
+            return
+        }
+        bringing[from] = false
+        scope.launch {
+            try {
+                do {
+                    bringing[from] = false
+                    val failed = takeCodes(from)
+                    if (failed) {
+                        delay(codeRetryMs)
+                    }
+                } while (failed || bringing[from] == true)
+            } catch (_: HostError) {
+                // Its next list says again that there are codes.
+            } finally {
+                bringing.remove(from)
+            }
+        }
+    }
+
+    /** Whether a code that still counts didn't work. */
+    private suspend fun takeCodes(from: String): Boolean
+    {
+        val host = clients[from] ?: return false
+        val codes = host.machineCodes().mapNotNull(ConnectCode::parse).take(MAX_CODES)
+        val have = mutableListOf<RelayPairing>()
+        val added = mutableListOf<String>()
+        var failed = false
+        for (code in codes) {
+            val known = reached(code)
+            if (known != null) {
+                if (known.device.isNotEmpty()) {
+                    have += known
+                }
+                continue
+            }
+            while (passedKeys.size >= MAX_CODES) {
+                passedKeys.remove(passedKeys.keys.first())
+            }
+            val (pairing, described) = try {
+                meet(code, passedKeys.getOrPut(code) { newPhoneKey() })
+            } catch (_: HostError) {
+                failed = true
+                continue
+            }
+            passedKeys.remove(code)
+            val relay = pairing.relay ?: continue
+            // Removed or scanned by hand while this one was under way.
+            if (clients[from] !== host) {
+                break
+            }
+            if (reached(code) == null) {
+                val machine = SavedMachine(Uuid.random().toString(), pairing, described)
+                val rest = others + machine
+                if (!save(mapOf("others" to HostJson.encodeToString(rest)))) {
+                    break
+                }
+                others = rest
+                showMachines()
+                added += machine.label
+            }
+            have += relay
+        }
+        if (added.isNotEmpty()) {
+            notice.value = "${added.joinToString(" and ")} ${if (added.size == 1) "is" else "are"} connected too."
+        }
+        if (have.isNotEmpty()) {
+            host.machineCodes(have)
+        }
+        return failed
+    }
+
+    private fun reached(code: ConnectCode): RelayPairing?
+    {
+        return (others.map { it.pairing } + listOfNotNull(pairing.value)).firstNotNullOfOrNull { saved ->
+            saved.relay?.takeIf { it.machineKey == code.machineKey }
         }
     }
 

@@ -77,6 +77,8 @@ internal class ChatBoard(
     private val read: (String) -> MachineChats?,
     private val save: suspend (String, MachineChats) -> Unit,
     private val failed: (String) -> Unit,
+    /** This machine has codes of other machines. */
+    private val offered: (String) -> Unit = {},
 )
 {
     private class Entry(val machine: BoardMachine, val feed: ChatFeed, val jobs: Job)
@@ -114,7 +116,7 @@ internal class ChatBoard(
 
     private fun open(machine: BoardMachine, saved: MachineChats?): Entry
     {
-        val feed = ChatFeed(machine.client, scope, saved)
+        val feed = ChatFeed(machine.client, scope, saved) { offered(machine.id) }
         val jobs = scope.launch {
             launch { feed.state.collect { join() } }
             launch { feed.link.collect { join() } }

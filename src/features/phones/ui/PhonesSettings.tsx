@@ -13,6 +13,7 @@ import {
 } from "../../connections/model/protocol";
 import { configurePhoneHub, readPhoneHubConfig, usePhoneHubConfig } from "../../phoneHub/model/settings";
 import { DEFAULT_RELAY } from "../model/relay";
+import { phonesChanged, setConnectsAll, useConnectsAll } from "../model/usePhoneMachines";
 import { ConnectPhoneDialog } from "./ConnectPhoneDialog";
 
 const input =
@@ -30,6 +31,10 @@ function computerName(machine: RemoteMachine) {
   return IS_MAC ? "This Mac" : "This computer";
 }
 
+function listed(parts: readonly string[]) {
+  return parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 function rightsText(rights: readonly HostPhoneRight[]) {
   const has = (right: HostPhoneRight) => rights.includes(right);
   const parts = ["can read"];
@@ -38,9 +43,7 @@ function rightsText(rights: readonly HostPhoneRight[]) {
   else if (has("files")) parts.push("open files");
   else if (has("edit")) parts.push("change files");
   if (has("edit")) parts.push("delete chats");
-  if (parts.length === 1) return parts[0];
-  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return listed(parts);
 }
 
 function seenText(phone: HostPhones["phones"][number], now = Date.now()) {
@@ -80,6 +83,9 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   machinesRef.current = machines;
   const joinHint = useId();
   const hub = usePhoneHubConfig();
+  const connectsAll = useConnectsAll();
+  /** Where phones meet each of the other computers, to name the ones a phone is on. */
+  const [rooms, setRooms] = useState<ReadonlyMap<string, string>>(new Map());
 
   const able = (machine: RemoteMachine) => answers.get(machine.id) === true;
   const capable = [
@@ -158,6 +164,17 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     if (detailsRef.current) detailsRef.current.open = true;
     addressRef.current?.focus();
   }, [needAddress]);
+
+  const elsewhere = chosen === LOCAL_ENGINE_MACHINE_ID && !!phones?.phones.some(phone => phone.machines?.length);
+  useEffect(() => {
+    if (!elsewhere) return;
+    for (const item of machines) {
+      if (item.id === LOCAL_ENGINE_MACHINE_ID || !answers.get(item.id) || rooms.has(item.id)) continue;
+      void remoteRequest<HostPhones>(item.id, "phones.get", {}).then(({ room }) => {
+        if (room && alive.current) setRooms(current => new Map(current).set(item.id, room));
+      }).catch(reason => console.warn("[phones] No answer from", item.name, reason));
+    }
+  }, [elsewhere, machines, answers]);
 
   const current = (machineId: string) => alive.current && chosenRef.current === machineId;
 
@@ -265,6 +282,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     setActionError("");
     try {
       await change(chosen, "phones.remove", { id });
+      phonesChanged();
       if (current(chosen)) setConfirming(null);
     } catch (reason) {
       failed(chosen, reason);
@@ -297,7 +315,14 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
       if (!saved.enabled || saved.machineId === LOCAL_ENGINE_MACHINE_ID) sendFromHere();
     }
     refresh(machineId);
+    phonesChanged();
   };
+
+  const others = machines.filter(item => item.id !== LOCAL_ENGINE_MACHINE_ID);
+  const fromHere = chosen === LOCAL_ENGINE_MACHINE_ID && others.length > 0;
+  const alsoOn = (phone: HostPhones["phones"][number]) =>
+    others.filter(item => phone.machines?.includes(rooms.get(item.id) ?? "")).map(item => item.name);
+  const outdated = others.filter(item => onOldEngine(item) || answers.get(item.id) === false).map(item => item.name);
 
   const status = !phones ? ""
     : phones.state === "connected" ? "Ready for your phone."
@@ -378,6 +403,9 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                   <div className="mt-1 text-[12px] text-content/50">
                     {seenText(phone)} · {rightsText(phone.rights)}
                   </div>
+                  {fromHere && alsoOn(phone).length > 0 ? (
+                    <div className="mt-1 text-[12px] text-content/50">Also on {listed(alsoOn(phone))}</div>
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -396,7 +424,10 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                   className="mt-3 flex flex-col gap-3 px-1 text-[12px] leading-relaxed text-content/60"
                 >
                   <p className="text-[13px] font-medium text-content">Remove {phone.name}?</p>
-                  <p>It disconnects right away and needs a new code to connect again.</p>
+                  <p>
+                    It disconnects right away and needs a new code to connect again.
+                    {fromHere && phone.machines?.length ? " It is removed from your other computers too." : null}
+                  </p>
                   <div className="flex gap-2">
                     <button type="button" className={button} disabled={busy} onClick={() => void remove(phone.id)}>
                       Remove phone
@@ -410,6 +441,24 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
             </div>
           ))}
         </div>
+      )}
+
+      {fromHere && phones && (
+        <label className="flex items-start gap-2 text-[13px] text-content/70">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={connectsAll}
+            onChange={event => setConnectsAll(event.target.checked)}
+          />
+          <span>
+            Connect phones to my other computers too
+            <span className="mt-1 block text-[12px] leading-relaxed text-content/45">
+              One code is enough for all of them. One that is off connects when it's back.
+              {connectsAll && outdated.length ? ` Update MonoCode on ${listed(outdated)} first.` : null}
+            </span>
+          </span>
+        </label>
       )}
 
       {chosen === LOCAL_ENGINE_MACHINE_ID && otherHub && phones && phones.phones.length > 0 && (
@@ -486,6 +535,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
           computerName={computerName(machine)}
           serverState={phones?.state}
           serverError={phones?.error}
+          others={fromHere && connectsAll}
           onClose={() => {
             setDialog(null);
             connectRef.current?.focus();

@@ -26,7 +26,13 @@ data class MachineChats(
  * waiting, then the list again whenever something changed. A working chat changes with every word, so only its line
  * waits [LINE_PAUSE_MS]; anything else in the list arrives at once. Same retry and [link] rules as [LiveSession].
  */
-class ChatFeed(private val client: HostClient, private val scope: CoroutineScope, saved: MachineChats? = null)
+class ChatFeed(
+    private val client: HostClient,
+    private val scope: CoroutineScope,
+    saved: MachineChats? = null,
+    /** The machine has codes of other machines for this phone. Told again with every list until they are used. */
+    private val offered: () -> Unit = {},
+)
 {
     private val current = MutableStateFlow(saved)
     private val connection = MutableStateFlow<Link>(Link.Connecting)
@@ -64,6 +70,9 @@ class ChatFeed(private val client: HostClient, private val scope: CoroutineScope
                         needsList = false
                         paused = true
                         old.value = false
+                        if (answer.offers) {
+                            offered()
+                        }
                     }
                     val moving = current.value?.chats.orEmpty().filter { it.running || it.needsInput }
                         .associate { it.id to it.revision }

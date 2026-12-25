@@ -101,16 +101,30 @@ export type HostProject = { id: string; cwd: string; name: string; origin?: "cli
 
 /** What a phone connected through a relay may do besides reading. */
 export type HostPhoneRight = "chat" | "files" | "edit";
-/** Answers `phones.get`, `phones.setup`, `phones.remove` and `phones.hide`. */
+/** A phone on another machine: that machine's room (relay/PROTOCOL.md) and the id the phone has there. */
+export type HostPhonePlace = { room: string; device: string };
+/** Answers `phones.get`, `phones.setup`, `phones.offer`, `phones.remove`, `phones.removed` and `phones.hide`. */
 export type HostPhones = {
   state: "off" | "connecting" | "connected";
   /** The relay's address, once one is set. */
   relay?: string;
   /** What phones call this machine. */
   name?: string;
+  /** Where phones meet this machine. Missing from an engine that can't pass phones on. */
+  room?: string;
   /** Why it isn't connected, after a try that failed. */
   error?: string;
-  phones: { id: string; name: string; rights: HostPhoneRight[]; online: boolean; lastSeen?: number }[];
+  phones: {
+    id: string;
+    name: string;
+    rights: HostPhoneRight[];
+    online: boolean;
+    lastSeen?: number;
+    /** Rooms of the other machines it was connected to from here, also after it left one. */
+    machines?: string[];
+  }[];
+  /** Phones removed here that other machines still have to remove. */
+  removals?: HostPhonePlace[];
   /** Folders no phone may see. */
   hidden: string[];
 };
@@ -223,6 +237,8 @@ export type HostChats = {
   projects: { id: string; name: string; cwd: string; machine: { id: string; name: string; online: boolean } }[];
   ids: string[];
   chats: HostChat[];
+  /** Only for a phone: `phones.machines` has codes of other machines for it. */
+  offers?: true;
 };
 
 export type RemoteAttachment = {

@@ -3,6 +3,7 @@ import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type {
   CommandReceipt,
+  HostPhonePlace,
   HostProject,
   HostSession,
   HostSessionSummary,
@@ -501,6 +502,39 @@ export class HostStore {
       this.db.prepare("UPDATE phone_codes SET device=? WHERE secret=?").run(id, secret);
       return this.phone({ key });
     });
+  }
+
+  /** Other machines this phone was connected to from here. One it left stays, so
+   * it isn't offered again. */
+  phoneMachines(id: string): HostPhonePlace[] {
+    const row = this.db.prepare("SELECT machines FROM phones WHERE device=?").get(id);
+    return row?.machines ? JSON.parse(String(row.machines)) as HostPhonePlace[] : [];
+  }
+
+  addPhoneMachines(id: string, places: readonly HostPhonePlace[]): void {
+    const rooms = new Set(places.map(({ room }) => room));
+    const kept = this.phoneMachines(id).filter(({ room }) => !rooms.has(room));
+    this.db.prepare("UPDATE phones SET machines=? WHERE device=?").run(JSON.stringify([...kept, ...places]), id);
+  }
+
+  /** Removes a phone here, and notes where else it has to go. */
+  removePhone(id: string): boolean {
+    return this.transaction(() => {
+      const places = this.phoneMachines(id);
+      if (!this.revokeDevice(id)) return false;
+      if (places.length) this.setPhoneRemovals([...this.phoneRemovals(), ...places]);
+      return true;
+    });
+  }
+
+  phoneRemovals(): HostPhonePlace[] {
+    const row = this.db.prepare("SELECT value FROM metadata WHERE key='phoneRemovals'").get();
+    return row ? JSON.parse(String(row.value)) as HostPhonePlace[] : [];
+  }
+
+  setPhoneRemovals(places: readonly HostPhonePlace[]): void {
+    this.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('phoneRemovals', ?)")
+      .run(JSON.stringify(places));
   }
 
   /** Folders no phone may see, on top of the client folder. */

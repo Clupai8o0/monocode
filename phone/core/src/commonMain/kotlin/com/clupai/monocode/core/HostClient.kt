@@ -1,5 +1,6 @@
 package com.clupai.monocode.core
 
+import com.clupai.monocode.core.relay.RelayPairing
 import com.clupai.monocode.core.relay.RelayTransport
 import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
@@ -118,6 +119,29 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
             HostJson.decodeFromJsonElement(rpc("chats.list", buildJsonObject {
                 put("known", HostJson.encodeToJsonElement(known))
             }))
+        }
+    }
+
+    /**
+     * `phones.machines {have?}`: codes of the person's other machines, passed on by this one. [have] says which of the
+     * machines it passed on are connected now, so it stops offering them.
+     */
+    internal suspend fun machineCodes(have: List<RelayPairing> = emptyList()): List<String>
+    {
+        return decoding {
+            val answer = rpc("phones.machines", buildJsonObject {
+                if (have.isNotEmpty()) {
+                    putJsonArray("have") {
+                        have.forEach {
+                            addJsonObject {
+                                put("room", it.room)
+                                put("device", it.device)
+                            }
+                        }
+                    }
+                }
+            })
+            answer.jsonObject.getValue("links").jsonArray.map { it.jsonPrimitive.content }
         }
     }
 

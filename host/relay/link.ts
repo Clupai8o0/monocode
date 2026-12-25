@@ -7,6 +7,7 @@ import type { HostRpc } from "../server";
 import type { HostStore, PhoneRight } from "../store";
 import { PhoneChannel } from "./channel";
 import { codeLink, keysOf, readRelayConfig, roomOf, type RelayConfig } from "./config";
+import { PhoneOffers } from "./offers";
 
 const Frame = { open: 1, data: 2, close: 3 } as const;
 const HEAD_BYTES = 5;
@@ -28,6 +29,7 @@ export type RelayStatus = {
   state: "off" | "connecting" | "connected";
   relay?: string;
   name?: string;
+  room?: string;
   /** Why it is not connected, after a try that failed. */
   error?: string;
   /** Ids of the phones connected now. */
@@ -35,6 +37,7 @@ export type RelayStatus = {
 };
 
 export class RelayLink {
+  readonly offers: PhoneOffers;
   private socket: WebSocket | undefined;
   private channels = new Map<number, PhoneChannel>();
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -47,7 +50,9 @@ export class RelayLink {
   private error: string | undefined;
   private config: RelayConfig | undefined;
 
-  constructor(private readonly store: HostStore, private readonly rpc: HostRpc) {}
+  constructor(private readonly store: HostStore, private readonly rpc: HostRpc) {
+    this.offers = new PhoneOffers(store);
+  }
 
   /** Follows relay.json. Without a change it only stops waiting for the next try. */
   reload(): void {
@@ -92,7 +97,7 @@ export class RelayLink {
     const { config } = this;
     return {
       state: !config || config.off ? "off" : this.socket?.readyState === WebSocket.OPEN ? "connected" : "connecting",
-      ...(config ? { relay: config.relay, name: config.name } : {}),
+      ...(config ? { relay: config.relay, name: config.name, room: roomOf(config.roomSecret) } : {}),
       ...(this.error ? { error: this.error } : {}),
       phones: [...this.channels.values()].flatMap((channel) => channel.phone?.id ?? []),
     };

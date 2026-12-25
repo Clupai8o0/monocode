@@ -894,3 +894,41 @@ it("finds a phone that joined in the code's last second", async () => {
   await advance(500);
   expect(dialog()?.textContent).toContain("Pixel is connected.");
 });
+
+it("says which other computers a phone is on, and that removing it counts for those too", async () => {
+  list = [mac, vivo, old];
+  able = new Set([mac.id, vivo.id]);
+  const phone = { rights: ["chat", "files", "edit"] as HostPhoneRight[], online: true };
+  store[mac.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example", room: "mac-room",
+    phones: [
+      { ...phone, id: "pixel", name: "Pixel", machines: ["vivo-room", "gone-room"] },
+      { ...phone, id: "iphone", name: "iPhone" },
+    ],
+  };
+  store[vivo.id] = { ...blank(), state: "connected", relay: "https://relay.example", room: "vivo-room" };
+  const changed = vi.fn();
+  window.addEventListener("monocode:phone-machines", changed);
+  await render();
+  await settle();
+  expect(container.textContent?.match(/Also on Vivobook/g)).toHaveLength(1);
+  expect(container.textContent).toContain("Update MonoCode on Old first.");
+
+  await act(async () => button("Remove iPhone")!.click());
+  expect(container.textContent).not.toContain("removed from your other computers");
+  await act(async () => button("Remove Pixel")!.click());
+  expect(container.textContent).toContain("It is removed from your other computers too.");
+  await act(async () => button("Remove phone")!.click());
+  await settle();
+  expect(changed).toHaveBeenCalledOnce();
+
+  await act(async () => button("Connect a phone")!.click());
+  await settle();
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
+  expect(dialog()).toContain("Your other computers connect along with it.");
+  await act(async () => checkbox("Connect phones to my other computers too")!.click());
+  expect(localStorage.getItem("monocode.phoneMachines.off")).toBe("1");
+  expect(dialog()).not.toContain("Your other computers");
+  expect(container.textContent).not.toContain("Update MonoCode on Old");
+  window.removeEventListener("monocode:phone-machines", changed);
+});

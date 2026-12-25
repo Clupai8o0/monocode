@@ -54,6 +54,11 @@ const migrations: readonly Migration[] = [
         secret TEXT PRIMARY KEY, rights TEXT NOT NULL, expires_at INTEGER NOT NULL,
         device TEXT REFERENCES devices(id) ON DELETE CASCADE);`);
   },
+  (db) => {
+    // The other machines a phone was connected to from here.
+    const columns = db.prepare("PRAGMA table_info(phones)").all().map((row) => row.name);
+    if (!columns.includes("machines")) db.exec("ALTER TABLE phones ADD COLUMN machines TEXT");
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = migrations.length;

@@ -12,9 +12,16 @@ function describe(store: HostStore, link: RelayLink): HostPhones {
   const { phones: online, ...status } = link.status();
   return {
     ...status,
-    phones: store.devices().flatMap(({ id, name, rights, lastSeen }) =>
-      rights ? [{ id, name, rights: [...rights], online: online.includes(id), ...(lastSeen ? { lastSeen } : {}) }] : []),
+    phones: store.devices().flatMap(({ id, name, rights, lastSeen }) => {
+      if (!rights) return [];
+      const machines = store.phoneMachines(id).map(({ room }) => room);
+      return [{
+        id, name, rights: [...rights], online: online.includes(id),
+        ...(lastSeen ? { lastSeen } : {}), ...(machines.length ? { machines } : {}),
+      }];
+    }),
     hidden: store.hiddenFolders(),
+    removals: store.phoneRemovals(),
   };
 }
 
@@ -73,10 +80,17 @@ export function answerPhones(
     }
     case "phones.remove": {
       const id = String(params.id);
-      if (!store.phone({ id })) throw new Error("This phone is already gone");
-      store.revokeDevice(id);
+      if (!store.phone({ id }) || !store.removePhone(id)) throw new Error("This phone is already gone");
+      link.offers.forget(id);
       break;
     }
+    case "phones.offer":
+      link.offers.add(String(params.id), params.link, params.lasts);
+      break;
+    case "phones.removed":
+      store.setPhoneRemovals(store.phoneRemovals()
+        .filter(({ room, device }) => room !== params.room || device !== params.device));
+      break;
     case "phones.hide":
       hide(store, params);
       break;

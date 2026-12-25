@@ -25,6 +25,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "attachments.read": "read",
   "sync.get": "read",
   "devices.revokeSelf": "read",
+  "phones.machines": "read",
 
   "commands.dispatch": "chat",
   "sessions.update": "chat",
@@ -68,6 +69,8 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "phones.setup": "never",
   "phones.code": "never",
   "phones.used": "never",
+  "phones.offer": "never",
+  "phones.removed": "never",
   "phones.cancel": "never",
   "phones.remove": "never",
   "phones.hide": "never",

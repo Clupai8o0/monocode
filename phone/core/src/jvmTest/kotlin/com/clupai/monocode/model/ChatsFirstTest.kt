@@ -5,13 +5,17 @@ import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.ChatsAnswer
 import com.clupai.monocode.core.DESCRIPTOR
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.HostDescriptor
+import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MODEL_CATALOG
+import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.RUNTIME_MODES
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.params
+import com.clupai.monocode.core.relay.RelayPairing
 import com.clupai.monocode.core.parseObject
 import com.clupai.monocode.core.result
 import java.io.File
@@ -32,6 +36,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -83,6 +89,8 @@ class ChatsFirstTest
         @Volatile var lose = false
         /** Commands are answered once this opens. */
         @Volatile var hold: CountDownLatch? = null
+        /** Codes of other machines this one passes on, by their room. */
+        val codes = java.util.concurrent.ConcurrentHashMap<String, String>()
         val asked = CopyOnWriteArrayList<Pair<String, JsonObject>>()
         val server = MockWebServer()
         val url: String get() = server.url("/").toString().trimEnd('/')
@@ -106,8 +114,14 @@ class ChatsFirstTest
                         "chats.list" -> result(HostJson.encodeToString(ChatsAnswer(
                             "boot-1", revision,
                             if (empty) emptyList() else listOf(HostProject(project, "/$name", title)),
-                            rows.map { it.id }, rows,
+                            rows.map { it.id }, rows, codes.isNotEmpty(),
                         )))
+                        "phones.machines" -> {
+                            params["have"]?.jsonArray?.forEach {
+                                codes.remove(it.jsonObject.getValue("room").jsonPrimitive.content)
+                            }
+                            result(HostJson.encodeToString(mapOf("links" to codes.values.toList())))
+                        }
                         // A short watch times out; a long one is held until the phone gives it up.
                         "sessions.watch" -> {
                             if (params["timeoutMs"]?.jsonPrimitive?.content != "2000") {
@@ -556,6 +570,63 @@ class ChatsFirstTest
         phone.openNewChat(null)
         assertNull(phone.newSession.value)
         assertNull(phone.notice.value)
+    }
+
+    private fun code(letter: Char, name: String): Pair<String, String>
+    {
+        // The last character of a key has two bits to spare, so not every letter can end one.
+        val key = letter.toString().repeat(42) + "A"
+        return key to "monocode://connect?v=1&r=https%3A%2F%2Frelay.example&i=$key&m=$key&s=$key&n=$name"
+    }
+
+    @Test fun oneScanBringsTheOtherMachinesAlong() = withTwo { phone, first, _ ->
+        val met = CopyOnWriteArrayList<Pair<String, String>>()
+        var off = true
+        phone.codeRetryMs = 0
+        phone.meet = { code, key ->
+            met += code.name to key
+            if (code.name == "Off" && off) {
+                throw HostError.Network("off")
+            }
+            val relay = RelayPairing(code.relay, code.room, code.machineKey, key, "device-${code.name}", "env-${code.name}")
+            Pairing(code.relay, "", code.name, relay) to
+                HostJson.decodeFromString<HostDescriptor>(DESCRIPTOR.replace("Mac.local", code.name))
+        }
+        val before = phone.pairing.value
+        val screen = phone.screen.value
+        val (pi, piCode) = code('p', "Pi%204")
+        val (gone, goneCode) = code('o', "Off")
+        first.codes += mapOf(pi to piCode, gone to goneCode)
+        first.revision++
+        phone.refresh()
+        awaitIo { phone.notice.value == "Pi 4 is connected too." }
+
+        assertEquals(setOf("Pi 4", "Off"), met.map { it.first }.toSet())
+        assertEquals(setOf("anvil", "birch", "Pi 4"), phone.machines.value.map { it.name }.toSet())
+        assertEquals(setOf("anvil", "birch", "Pi 4"), phone.feed.value.machines.map { it.name }.toSet())
+        assertSame("the machine on screen stays", before, phone.pairing.value)
+        assertEquals(screen, phone.screen.value)
+        assertTrue(store.get("others").orEmpty().contains("device-Pi 4"))
+        awaitIo { first.codes.keys == setOf(gone) }
+        val told = first.asked.filter { it.first == "phones.machines" }.mapNotNull { it.second["have"] }
+        assertEquals("""[{"room":"$pi","device":"device-Pi 4"}]""", told.first().toString())
+
+        // The one that was off is tried again, with the key of the first try: its answer may have been lost.
+        awaitIo { met.count { it.first == "Off" } > 2 }
+        off = false
+        awaitIo { phone.notice.value == "Off is connected too." }
+        assertEquals(1, met.count { it.first == "Pi 4" })
+        assertEquals(1, met.filter { it.first == "Off" }.map { it.second }.toSet().size)
+        awaitIo { first.codes.isEmpty() }
+
+        // Told about one it has, it only says so.
+        met.clear()
+        first.codes[pi] = piCode
+        first.revision++
+        phone.refresh()
+        awaitIo { first.codes.isEmpty() }
+        assertTrue(met.isEmpty())
+        assertEquals(4, phone.machines.value.size)
     }
 
     @Test fun aNewChatWithNoProjectsSaysSo() = withEmpty(chatsFirst = true) { phone ->
