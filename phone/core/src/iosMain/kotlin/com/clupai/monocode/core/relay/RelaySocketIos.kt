@@ -84,7 +84,7 @@ private class IosRelaySocket(endpoint: NSURL) : RelaySocket
         session = NSURLSession.sessionWithConfiguration(configuration, Listener(), queue)
         val request = NSMutableURLRequest(endpoint, NSURLRequestReloadIgnoringLocalCacheData, DAY)
         task = session.webSocketTaskWithRequest(request)
-        task.maximumMessageSize = MAX_RECORD_BYTES.convert()
+        task.maximumMessageSize = MAX_SOCKET_MESSAGE_BYTES.convert()
     }
 
     fun start(callback: (SocketClosed?) -> Unit)

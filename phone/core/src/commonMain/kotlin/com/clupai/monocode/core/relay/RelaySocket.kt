@@ -5,6 +5,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.io.IOException
 
 internal const val MAX_RECORD_BYTES = 32_800
+/** The most the system may hold for one message. Apple counts a compressed message as it came in, and sealed data
+ * grows a little when compressed, so a full record passes 32,800 there. RelayInbox checks the real size. */
+internal const val MAX_SOCKET_MESSAGE_BYTES = 2 * MAX_RECORD_BYTES
 // Leave room for headers, seals and control messages alongside a full payload window.
 private const val MAX_WAITING_BYTES = 2 * WINDOW_BYTES
 
