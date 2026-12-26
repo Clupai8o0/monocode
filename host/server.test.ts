@@ -637,6 +637,11 @@ describe("remote host API", () => {
     mkdirSync(gone);
     await s.engine.openProject(gone);
     rmSync(gone, { recursive: true });
+    const file = join(s.directory, "now-a-file");
+    mkdirSync(file);
+    await s.engine.openProject(file);
+    rmSync(file, { recursive: true });
+    writeFileSync(file, "");
     modelProbe.mockClear();
     modelProbe.mockResolvedValueOnce([{ id: "codex:warm", name: "Warm" }]);
     createHostRpc(s.engine, ["codex"], { prewarmModels: true });
