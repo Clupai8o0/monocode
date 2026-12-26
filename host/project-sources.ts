@@ -251,6 +251,10 @@ export class ProjectSources {
       .reverse().map((job) => ({ ...job.info }));
   }
 
+  copying(id: string): boolean {
+    return this.jobs.has(id);
+  }
+
   async stop(device: string, id: unknown): Promise<void> {
     this.prune();
     const job = typeof id === "string" ? this.jobs.get(id) : undefined;

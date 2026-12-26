@@ -367,6 +367,34 @@ it("checks a saved answer against what the phone can see after a restart", async
   expect(await again("projects.create", step)).toEqual(made);
 });
 
+it("copies again when the engine stopped halfway, and only then", async () => {
+  const { window, engine, restart } = setup();
+  const running = { id: "job", name: "app", cwd: "/work/app", state: "running" as const };
+  vi.spyOn(engine.sources, "clone").mockResolvedValueOnce(running)
+    .mockResolvedValueOnce({ ...running, id: "other", state: "done", projectId: "made" });
+  const step = { from: "https://example.com/a/app", folder: "/work" };
+  expect(await window("projects.clone", { ...step, commandId: "cut" })).toEqual(running);
+  await window("projects.clone", { ...step, commandId: "done" });
+  const next = await restart();
+  const clone = vi.spyOn(next.engine.sources, "clone").mockResolvedValue({ ...running, id: "new" });
+  expect(await next.window("projects.clone", { ...step, commandId: "done" })).toMatchObject({ state: "done" });
+  expect(clone).not.toHaveBeenCalled();
+  for (let i = 0; i < 2; i++) {
+    expect(await next.window("projects.clone", { ...step, commandId: "cut" })).toMatchObject({ id: "new" });
+  }
+  expect(clone).toHaveBeenCalledTimes(1);
+});
+
+it("dates what is left to remove from when the person removed the phone", async () => {
+  const { window, store } = setup();
+  const [{ id }] = store.devices();
+  store.setPhonePlaces(id, { machines: [{ room: "there", device: "x" }], unsure: [] });
+  await expect(window("phones.remove", { id, age: -1 })).rejects.toThrow("Invalid age");
+  const [{ age }] = (await window("phones.remove", { id, age: 60_000 })).removals!;
+  expect(age).toBeGreaterThanOrEqual(60_000);
+  expect(age).toBeLessThan(70_000);
+});
+
 it("replays a long Git error after a restart without exposing the tail of a hidden one", async () => {
   const { window, engine, folder, restart, store, phone } = setup();
   const [{ id }] = store.devices();
@@ -426,6 +454,7 @@ it("types each terminal write once per writer and still takes unnumbered input",
   expect(await write("+1", "first", 2)).toEqual({});
   await write("+2", "first", 1);
   await write("+4", "next", 1);
+  await write("+2", "first", 1);
   await write("))\r");
   let text = "";
   for (let from = 0; !/typed-\d+/.test(text);) {
@@ -526,7 +555,9 @@ it("passes the codes of other machines on to a phone, once", async () => {
 
   // Removed before the window knew who used the code: the code itself leads there.
   await window("phones.offer", { id: other.id, link: link(elsewhere), lasts: 1_000, allow: ["chat"] });
-  expect((await window("phones.remove", { id: other.id })).removals).toEqual([{ ...code, room: elsewhere, at: expect.any(Number) }]);
+  expect((await window("phones.remove", { id: other.id })).removals).toEqual([
+    { ...code, room: elsewhere, at: expect.any(Number), age: expect.any(Number) },
+  ]);
   await window("phones.checked", { id: other.id, clue: { room: elsewhere, code: secret }, device });
   expect((await window("phones.removed", { clue: { room, code: secret } })).removals).toHaveLength(1);
   expect((await window("phones.removed", { clue: { room: elsewhere, code: secret } })).removals).toEqual([]);
@@ -538,7 +569,9 @@ it("passes the codes of other machines on to a phone, once", async () => {
   await window("phones.checked", { id, clue: { room, code: secret }, device: truth });
   expect(await mine()).toMatchObject({ machines: [{ room, device: truth }] });
   expect(await mine()).not.toHaveProperty("unsure");
-  expect((await window("phones.remove", { id })).removals).toEqual([{ room, device: truth, at: expect.any(Number) }]);
+  expect((await window("phones.remove", { id })).removals).toEqual([
+    { room, device: truth, at: expect.any(Number), age: expect.any(Number) },
+  ]);
 });
 
 it("stops passing on a code whose time is over, and still hears who used it", async () => {
@@ -612,7 +645,9 @@ it("keeps a machine for a phone that was connected here twice", async () => {
   const place = { room: "r".repeat(43), device: "11111111-1111-4111-8111-111111111111" };
   store.setPhonePlaces(id, { machines: [place, { ...place, room: "old" }], unsure: [] });
   store.setPhonePlaces(again.id, { machines: [], unsure: [place] });
-  expect((await window("phones.remove", { id })).removals).toEqual([{ ...place, room: "old", at: expect.any(Number) }]);
+  expect((await window("phones.remove", { id })).removals).toEqual([
+    { ...place, room: "old", at: expect.any(Number), age: expect.any(Number) },
+  ]);
   expect((await window("phones.remove", { id: again.id })).removals).toMatchObject([{ ...place, room: "old" }, place]);
 });
 

@@ -24,7 +24,8 @@ function describe(store: HostStore, link: RelayLink): HostPhones {
     }),
     hidden: store.hiddenFolders(),
     ...(existsSync(clientFolder()) ? { clients: true as const } : {}),
-    removals: store.phoneRemovals(),
+    removals: store.phoneRemovals().map((clue) =>
+      clue.at === undefined ? clue : { ...clue, age: Date.now() - clue.at }),
   };
 }
 
@@ -90,7 +91,9 @@ export function answerPhones(
     }
     case "phones.remove": {
       const id = String(params.id);
-      if (!store.phone({ id }) || !store.removePhone(id)) throw new Error("This phone is already gone");
+      const { age = 0 } = params;
+      if (typeof age !== "number" || !Number.isFinite(age) || age < 0) throw new Error("Invalid age");
+      if (!store.phone({ id }) || !store.removePhone(id, Date.now() - age)) throw new Error("This phone is already gone");
       link.offers.forget(id);
       break;
     }

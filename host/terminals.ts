@@ -15,6 +15,8 @@ const KEEP = 256 * 1024;
 const MAX_READ = 64 * 1024;
 const MAX_WRITE = 64 * 1024;
 const MAX_QUEUED_BYTES = 1024 * 1024;
+/** Writers remembered per terminal. An app that starts again is a new one. */
+const MAX_WRITERS = 32;
 const MAX_WAIT_MS = 25_000;
 const MAX_PER_DEVICE = 6;
 /** Output comes in bits. A short wait makes one answer of them. */
@@ -30,7 +32,8 @@ type Open = Omit<HostTerminal, "length"> & {
   /** Empty until the terminal says which one it is. */
   tty: string;
   size: string;
-  lastWrite?: { writer: string; seq: number };
+  /** The last write of each writer, so a repeated one types nothing. The one that wrote last comes last. */
+  writers: Map<string, number>;
   /** What is kept, and where in all output it starts. */
   text: string;
   start: number;
@@ -117,7 +120,7 @@ export class Terminals {
     child.stdin.cork();
     const terminal: Open = {
       id: randomUUID(), ...place, startedAt: Date.now(), ended: false,
-      device, child, tty: "", size: `${wide} ${high}`, text: "", start: 0, wake: new Set(),
+      device, child, tty: "", size: `${wide} ${high}`, text: "", start: 0, wake: new Set(), writers: new Map(),
       usedAt: this.now(),
     };
     this.all.set(terminal.id, terminal);
@@ -162,14 +165,14 @@ export class Terminals {
 
   write(device: string, id: unknown, data: unknown, writer?: unknown, seq?: unknown): void {
     const terminal = this.own(device, id);
-    let next: Open["lastWrite"];
+    let next: [string, number] | undefined;
     if (writer !== undefined || seq !== undefined) {
       if (typeof writer !== "string" || !writer || writer.length > 64 ||
         typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
         throw new Error("Invalid request");
       }
-      if (terminal.lastWrite?.writer === writer && seq <= terminal.lastWrite.seq) return;
-      next = { writer, seq };
+      if (seq <= (terminal.writers.get(writer) ?? 0)) return;
+      next = [writer, seq];
     }
     if (typeof data !== "string" || !data || data.length > MAX_WRITE) throw new Error("Invalid terminal input");
     const { stdin } = terminal.child;
@@ -179,7 +182,11 @@ export class Terminals {
       throw new TerminalInputFull("Terminal input is full. Wait for the program to read it, then try again");
     }
     stdin.write(bytes);
-    if (next) terminal.lastWrite = next;
+    if (next) {
+      terminal.writers.delete(next[0]);
+      terminal.writers.set(...next);
+      if (terminal.writers.size > MAX_WRITERS) terminal.writers.delete(terminal.writers.keys().next().value!);
+    }
     terminal.usedAt = this.now();
   }
 

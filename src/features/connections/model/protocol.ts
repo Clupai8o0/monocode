@@ -108,8 +108,9 @@ export type HostPhonePlace = { room: string; device: string; guess?: true };
 /** What may lead to a phone on another machine: a code of that machine that was passed on, until it stops working, or
  * a place the phone named itself. Only that machine knows. */
 export type HostPhoneClue = HostPhonePlace | { room: string; code: string; until: number };
-/** Where a phone removed here still has to go, and since when (this machine's clock). */
-export type HostPhoneRemoval = HostPhoneClue & { at?: number };
+/** Where a phone removed here still has to go, and since when (this machine's clock). `age`: the milliseconds since
+ * then, because two computers' clocks differ. An older engine doesn't say. */
+export type HostPhoneRemoval = HostPhoneClue & { at?: number; age?: number };
 /** Answers `phones.get`, `phones.setup`, `phones.allow`, `phones.offer`, `phones.checked`, `phones.remove`, `phones.removed` and
  * `phones.hide`. */
 export type HostPhones = {

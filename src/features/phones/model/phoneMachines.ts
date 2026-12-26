@@ -9,8 +9,9 @@ import { codeShown, inTurn } from "./codeTurns";
 type Ask = <T>(machineId: string, method: string, params: object) => Promise<T>;
 type Phone = HostPhones["phones"][number];
 type Seen = { room: string; at: number };
-type Snapshot = HostPhones & { sent: number };
-type Removal = { from: string; clue: HostPhoneRemoval };
+type Snapshot = HostPhones & { sent: number; got: number };
+/** `at`: when the person removed it, on this computer's clock. */
+type Removal = { from: string; clue: HostPhoneRemoval; at?: number };
 
 /** A computer that can't take phones now is left alone this long. */
 const REST = 2 * 60_000;
@@ -19,6 +20,8 @@ const FRESH = 10 * 60_000;
 /** A phone that doesn't use its code gets the next one later and later. */
 const LONGEST = 60 * 60_000;
 const TRIES = 10;
+/** One that is asleep can take half a minute to not answer. The others don't wait for it. */
+const PATIENCE = 3_000;
 
 /**
  * One scan is enough for all of the person's computers. This one asks each of the others for a code of its own and passes
@@ -28,9 +31,13 @@ const TRIES = 10;
  * asked of the other computer, not of the phone: a phone that doesn't say so can't stay behind there.
  */
 export class PhoneMachines {
+  /** An empty room: it answered, and has none. */
   private readonly rooms = new Map<string, Seen>();
   /** Missing rooms need a fresh look. An empty list means there is nothing to do. */
   private readonly queues = new Map<string, { rooms?: string[] }>();
+  private readonly asking = new Set<string>();
+  /** Removals from an answer that came too late for its round. */
+  private readonly late = new Map<string, Removal[]>();
   private readonly resting = new Map<string, number>();
   private readonly tried = new Map<string, { until: number; times: number }>();
   private woken = 0;
@@ -48,21 +55,39 @@ export class PhoneMachines {
       others.some(({ id }) => id !== from && (this.room(id) ?? room) === room);
     const seen = new Map<string, Snapshot>();
     const removals: Removal[] = [];
+    let late = false;
     // A server may have no window of its own. Read it once, then only while it has work or after a removal.
-    await Promise.all(others.map(async ({ id, name }) => {
-      if (Date.now() < (this.resting.get(id) ?? 0)) return;
+    const looks = Promise.all(others.map(async ({ id, name }) => {
+      const waited = this.late.get(id);
+      if (waited) {
+        this.late.delete(id);
+        removals.push(...waited);
+        return;
+      }
+      if (this.asking.has(id) || Date.now() < (this.resting.get(id) ?? 0)) return;
       const queue = this.queues.get(id)?.rooms;
       if (queue && !queue.some(room => reachable(id, room))) return;
+      this.asking.add(id);
       const there = await this.inspect(id).catch(reason => {
         console.warn("[phones] Could not check removals on", name, reason);
-      });
+      }).finally(() => this.asking.delete(id));
       if (!there) {
         if (this.woken === woken) this.resting.set(id, Date.now() + REST);
         return;
       }
+      if (late) {
+        this.late.set(id, removalsOf(id, there));
+        return;
+      }
       seen.set(id, there);
-      for (const clue of there.removals ?? []) removals.push({ from: id, clue });
+      removals.push(...removalsOf(id, there));
     }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([looks, new Promise(resolve => {
+      timer = setTimeout(resolve, PATIENCE);
+    })]);
+    clearTimeout(timer);
+    late = true;
     // A target may have answered before the server queued its removal.
     if (here.room && removals.some(({ clue }) => clue.room === here.room)) {
       try {
@@ -75,7 +100,7 @@ export class PhoneMachines {
       }
     }
     if (removals.length) seen.clear();
-    for (const clue of here.removals ?? []) removals.push({ from: LOCAL_ENGINE_MACHINE_ID, clue });
+    removals.push(...removalsOf(LOCAL_ENGINE_MACHINE_ID, here));
     await Promise.all(others.map(async machine => {
       const able = await this.visit(machine.id, here, share, removals, seen.get(machine.id)).catch(reason => {
         console.warn("[phones] Could not connect phones to", machine.name, reason);
@@ -92,6 +117,9 @@ export class PhoneMachines {
   wake(removedFrom?: string) {
     this.woken++;
     this.resting.clear();
+    for (const [id, { room }] of this.rooms) {
+      if (!room) this.rooms.delete(id);
+    }
     if (removedFrom) this.queues.set(removedFrom, {});
   }
 
@@ -109,18 +137,19 @@ export class PhoneMachines {
       const rooms = this.queues.get(id) === before ? list.removals?.map(clue => clue.room) ?? [] : undefined;
       this.queues.set(id, { rooms });
     }
-    return { ...list, sent };
+    return { ...list, sent, got: Date.now() };
   }
 
   private async inspect(id: string) {
     const before = this.queues.get(id);
     const { capabilities } = await this.ask<HostDescriptor>(id, "environment.describe", {});
     if (!capabilities?.includes("phones")) {
+      this.rooms.set(id, { room: "", at: Date.now() });
       if (this.queues.get(id) === before) this.queues.set(id, { rooms: [] });
       return;
     }
     const there = await this.snapshot(id);
-    if (there.room) this.rooms.set(id, { room: there.room, at: Date.now() });
+    this.rooms.set(id, { room: there.room ?? "", at: Date.now() });
     return there;
   }
 
@@ -136,7 +165,7 @@ export class PhoneMachines {
     if (Date.now() < (this.resting.get(id) ?? 0)) return true;
     const sharing = () => share() && here.state !== "off" && !!here.relay;
     const room = this.room(id);
-    const at = (clue: HostPhoneClue) => !room || clue.room === room;
+    const at = (clue: HostPhoneClue) => room === undefined || clue.room === room;
     const waits = sharing() && here.phones.some(phone => this.lacks(id, phone, room)) &&
       !(room && here.phones.some(phone => waiting(phone, room)));
     const follows = removals.some(({ from, clue }) => from !== id && at(clue)) ||
@@ -197,12 +226,14 @@ export class PhoneMachines {
         }
       }
     }
-    for (const { from, clue } of removals) {
+    for (const { from, clue, at } of removals) {
       if (from === id || clue.room !== room) continue;
       const device = "code" in clue ? await usedBy(clue.code) : clue.device;
-      if (device && isThere(device) && !cameBack(there, clue)) {
+      if (device && isThere(device) && !cameBack(there, clue, at)) {
         try {
-          there = await this.snapshot(id, "phones.remove", { id: device });
+          // It may note other places to go from there. The phone may be back in one of them since the person removed it.
+          const age = at === undefined ? undefined : Math.max(0, Date.now() - at);
+          there = await this.snapshot(id, "phones.remove", { id: device, age });
         } catch (reason) {
           // Another window may have removed it first.
           this.queues.set(id, {});
@@ -301,10 +332,20 @@ export async function allowOnOthers(
 
 /** Joined there by hand after it was removed here, so the person wants it there. A code passed on from here doesn't
  * count: that one has to go. */
-function cameBack(there: Snapshot, clue: HostPhoneRemoval) {
-  if ("code" in clue || clue.at === undefined) return false;
+function cameBack(there: Snapshot, clue: HostPhoneRemoval, at: number | undefined) {
+  if ("code" in clue || at === undefined) return false;
   const age = there.phones.find(phone => phone.id === clue.device)?.age;
-  return age !== undefined && age >= 0 && age < there.sent - clue.at;
+  return age !== undefined && age >= 0 && age < there.sent - at;
+}
+
+/** If in doubt the phone goes, so each counts from the latest moment it can have been. */
+function removalsOf(from: string, list: Snapshot): Removal[] {
+  return list.removals?.map(clue => {
+    const { age } = clue;
+    // Its clock was set back since, so nothing is known.
+    if (age !== undefined && age < 0) return { from, clue };
+    return { from, clue, at: age === undefined ? clue.at : list.got - age };
+  }) ?? [];
 }
 
 /** Client projects are shown per computer, so that is never passed on. An older engine doesn't know the word either. */

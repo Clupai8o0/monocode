@@ -626,6 +626,62 @@ it("doesn't count time waiting for a reply as time since the phone was removed",
   expect(here().removals).toEqual([]);
 });
 
+it("goes by how long ago each happened, not by the other computer's clock", async () => {
+  here().phones = [{ ...phone("removed-later"), age: 120_000 }, { ...phone("back"), age: 30_000 }];
+  // Its clock is an hour behind for the first, and ahead for the second.
+  engines.pi.removals = [
+    { room: "mac-room", device: "removed-later", at: Date.now() - 3_600_000, age: 60_000 },
+    { room: "mac-room", device: "back", at: Date.now() + 3_600_000, age: 60_000 },
+  ] as HostPhones["removals"] & {};
+  await round();
+  expect(ids(mac.id)).toEqual(["back"]);
+  expect(engines.pi.removals).toEqual([]);
+});
+
+it("says how long ago a phone was removed, so it isn't removed again where it is back", async () => {
+  here().phones = [];
+  here().removals.push({ room: "pi-room", device: "there", at: Date.now() - 60_000, age: 60_000 } as HostPhoneClue);
+  engines.pi.phones = [phone("there")];
+  let age = 0;
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (method === "phones.remove") age = (params as { age: number }).age;
+    return ask(id, method, params);
+  });
+  await round();
+  expect(ids(pi.id)).toEqual([]);
+  expect(age).toBe(60_000);
+});
+
+it("doesn't let a computer that is asleep hold up a removal elsewhere", async () => {
+  here().phones = [];
+  here().removals.push({ room: "pi-room", device: "there" });
+  engines.pi.phones = [phone("there")];
+  engines.cloud = engine("cloud-room", [], { removals: [{ room: "mac-room", device: "late" }] });
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (id === cloud.id) await new Promise(resolve => setTimeout(resolve, 30_000));
+    return ask(id, method, params);
+  });
+  const machines = [mac, pi, cloud];
+  void looks.round(machines, () => true);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(ids(pi.id)).toEqual([]);
+  // What it says in the end still counts.
+  here().phones = [phone("late")];
+  await vi.advanceTimersByTimeAsync(100_000);
+  void looks.round(machines, () => false);
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(ids(mac.id)).toEqual([]);
+});
+
+it("leaves a server alone whose removal is for no computer in the list", async () => {
+  here().phones = [];
+  engines.pi.removals = [{ room: "gone-room", device: "x" }];
+  const machines = [mac, pi, cloud];
+  await round(machines);
+  expect(await round(machines)).toBe(false);
+  expect(calls).toEqual(["local-engine phones.get"]);
+});
+
 it("changes what a phone may do on the other computers, also where it is only on its way", async () => {
   const change = async (allow: HostPhoneRight[], others = [pi, cloud]) => await allowOnOthers(ask, others, iphone(), allow);
   expect(await change(["chat", "full"])).toEqual([]);

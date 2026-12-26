@@ -544,8 +544,9 @@ export class HostStore {
   }
 
   /** Removes a phone here, and notes where else it has to go. A place that another
-   * phone here has too stays: that is the same phone, connected twice. */
-  removePhone(id: string): boolean {
+   * phone here has too stays: that is the same phone, connected twice. `at`: when the person removed it, which was
+   * earlier if that was on another machine. */
+  removePhone(id: string, at = Date.now()): boolean {
     return this.transaction(() => {
       const { machines, unsure } = this.phonePlaces(id);
       if (!this.revokeDevice(id)) return false;
@@ -554,7 +555,6 @@ export class HostStore {
         return [...own.machines, ...own.unsure];
       });
       const left = [...machines, ...unsure].filter((clue) => !kept.some((other) => sameClue(clue, other)));
-      const at = Date.now();
       if (left.length) this.setPhoneRemovals([...this.phoneRemovals(), ...left.map((clue) => ({ ...clue, at }))]);
       return true;
     });

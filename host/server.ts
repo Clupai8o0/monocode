@@ -17,6 +17,7 @@ import {
   type HostChats,
   type HostDescriptor,
   type HostModelCatalog,
+  type HostProjectClone,
   type RemoteProvider,
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
@@ -339,6 +340,8 @@ export function createHostRpc(
   let nextSweep = 0;
   const once = (
     { id: device, rights }: HostDevice, about: unknown[], id: unknown, run: () => Promise<unknown>,
+    /** Whether an answer from before a restart says something that isn't so any more. Then the step runs again. */
+    stale: (result: unknown) => boolean = () => false,
   ): Promise<unknown> => {
     const durable = about[0] !== "terminal.open";
     const start = () => run().catch((error) => {
@@ -375,7 +378,8 @@ export function createHostRpc(
         const row = db.prepare("SELECT receipt FROM receipts WHERE id=?").get(key)!;
         const saved = JSON.parse(String(row.receipt));
         if (saved.error !== undefined) throw new Error(saved.error);
-        return Promise.resolve(saved.result);
+        if (!stale(saved.result)) return Promise.resolve(saved.result);
+        db.prepare("UPDATE receipts SET signature=?, receipt=? WHERE id=?").run(until, UNSURE, key);
       }
     }
     const step = { device, expires: Infinity, answer: start() };
@@ -617,7 +621,12 @@ export function createHostRpc(
         break;
       case "projects.clone":
         result = await once(device, [method, params.projectId], params.commandId, () => engine.sources.clone(
-          device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS));
+          device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS),
+        // A copy ends with the engine, and what it had is removed.
+        (result) => {
+          const { state, id } = result as HostProjectClone;
+          return state === "running" && !engine.sources.copying(id);
+        });
         break;
       case "projects.clones":
         result = engine.sources.clones(device.id);
