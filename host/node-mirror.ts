@@ -44,6 +44,8 @@ type NodeState = {
   looks: NodeLook[];
   seen: string[];
   removedAt: Record<string, number>;
+  /** The path `looks` has for each engine project here, as two can be one folder. */
+  places: Record<string, string>;
   sessions: Map<string, Row>;
 };
 type LocalWindow = {
@@ -256,7 +258,8 @@ export class NodeMirror {
         const seen = node.here ? readSeen(node.seen) : [];
         const removedAt = Object.fromEntries(seen.filter(id => Number.isSafeInteger(node.removedAt?.[id]))
           .map(id => [id, node.removedAt[id]]));
-        nodes.set(nodeIdOf(node.nodeId), { ...node, projects, sessions, looks, seen, removedAt });
+        const places = node.places ?? {};
+        nodes.set(nodeIdOf(node.nodeId), { ...node, projects, sessions, looks, seen, removedAt, places });
       }
       this.receipts = new Map(saved.receipts.map((receipt) => [receipt.result.commandId, receipt]));
       this.pruneReceipts();
@@ -403,13 +406,15 @@ export class NodeMirror {
     const folders = new Set(looks.filter(look => !look.offRail).map(look => look.cwd));
     const now = Date.now();
     const removedAt: Record<string, number> = {};
+    const places: Record<string, string> = {};
     for (const { id, cwd } of local?.projects ?? []) {
+      if (looks.some(look => look.cwd === cwd)) places[id] = cwd;
       if (seen.includes(id) && !folders.has(cwd)) removedAt[id] = previous?.removedAt[id] ?? now;
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
       !isDeepStrictEqual(previous.looks, looks) || !isDeepStrictEqual(previous.removedAt, removedAt) ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
-    const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, lastSeenAt: now };
+    const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, places, lastSeenAt: now };
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
     const withdrawn: Pending[] = [];
@@ -493,7 +498,8 @@ export class NodeMirror {
   lookFor(id: string, cwd?: string) {
     const key = splitId(id);
     const node = key ? this.nodes.get(key.nodeId) : this.localWindow;
-    if (key) cwd = node?.projects.find(project => project.id === key.local && !project.own)?.cwd;
+    if (!key) cwd = node?.places[id] ?? cwd;
+    else cwd = node?.projects.find(project => project.id === key.local && !project.own)?.cwd;
     return node?.looks.find(look => look.cwd === cwd);
   }
 

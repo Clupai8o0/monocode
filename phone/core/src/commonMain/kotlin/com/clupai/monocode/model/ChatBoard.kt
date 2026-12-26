@@ -114,6 +114,16 @@ internal class LatestSaves(private val scope: CoroutineScope)
             }
         }
     }
+
+    /** Writes what is still waiting, without the pause between saves: the app may be closed next. */
+    suspend fun flush()
+    {
+        for (key in pending.keys.toList()) {
+            val latest = pending[key] ?: continue
+            pending[key] = null
+            latest()
+        }
+    }
 }
 
 /** Runs one [ChatFeed] per machine, joins them into a [Feed], and sends the answers given on its cards. Main thread only. */
@@ -211,6 +221,8 @@ internal class ChatBoard(
         running = false
         entries.forEach { it.feed.stop() }
     }
+
+    suspend fun flush() = saves.flush()
 
     fun refresh()
     {

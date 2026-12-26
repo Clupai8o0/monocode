@@ -536,13 +536,14 @@ export class HostEngine {
     const projects = this.store.projects();
     const removed = this.mirror.removedAt;
     const activity = Object.keys(removed).length ? this.store.projectActivity() : undefined;
-    const exists = await Promise.all(projects.map(({ cwd }) =>
-      stat(cwd).then(info => info.isDirectory(), () => false)));
+    const exists = await Promise.all(projects.map(async ({ id, cwd }) => {
+      const found = await stat(cwd).then(info => info.isDirectory(), () => false);
+      // At once: it can be opened again while the other folders are looked up.
+      if (!found) this.missing.add(id);
+      return found;
+    }));
     return projects.filter(({ id, createdAt }, i) => {
-      if (!exists[i]) {
-        this.missing.add(id);
-        return false;
-      }
+      if (!exists[i]) return false;
       const at = removed[id];
       return at === undefined || (createdAt ?? 0) > at || (activity?.get(id) ?? 0) > at ||
         this.mirror.windowSummaries(id).some(chat => chat.updatedAt > at);

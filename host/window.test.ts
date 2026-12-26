@@ -255,7 +255,9 @@ it("keeps both projects of a folder that moved and was opened again", async () =
   const two = await window("projects.open", { cwd });
   symlinkSync(cwd, old);
   await window("node.publish", { ...empty, looks: [{ cwd, ...style }], seen: [one.id, two.id] });
-  expect((await phone("projects.list")).map(({ id }: { id: string }) => id).sort()).toEqual([one.id, two.id].sort());
+  const kept = await phone("projects.list");
+  expect(kept.map(({ id }: { id: string }) => id).sort()).toEqual([one.id, two.id].sort());
+  expect(kept).toMatchObject([{ look: style }, { look: style }]);
   await window("node.publish", { ...empty, looks: [], seen: [one.id, two.id] });
   expect(await phone("projects.list")).toEqual([]);
 });

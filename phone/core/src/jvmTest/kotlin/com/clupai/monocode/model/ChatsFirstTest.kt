@@ -380,6 +380,20 @@ class ChatsFirstTest
         assertEquals(2, second.count("projects.icon"))
     }
 
+    @Test fun flushingWritesTheWaitingSaveAtOnceAndOnlyOnce() = runTest {
+        val saved = mutableListOf<Int>()
+        val saves = LatestSaves(backgroundScope)
+        saves.offer("list") { saved += 1 }
+        runCurrent()
+        saves.offer("list") { saved += 2 }
+        saves.offer("list") { saved += 3 }
+        assertEquals(listOf(1), saved)
+        saves.flush()
+        assertEquals(listOf(1, 3), saved)
+        advanceTimeBy(5_000)
+        assertEquals(listOf(1, 3), saved)
+    }
+
     @Test fun continuousChangesSaveTheLatestListEverySecondAndOnceAfterTheyStop() = runTest {
         val ids = (1..11).map { it.toString() }
         val saved = mutableListOf<Pair<Long, Set<String>>>()

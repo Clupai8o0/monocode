@@ -322,7 +322,7 @@ export function startPublisher(options: Options) {
       }
       const params = {
         nodeId, name, here, projects, sessions, looks,
-        seen: here && seen?.(paths.slice(MAX_LOOKS)).slice(0, MAX_SEEN),
+        seen: here && seen?.(paths.slice(MAX_LOOKS).filter(path => listed.has(projectKey(path)))).slice(0, MAX_SEEN),
       };
       const budget = MAX_PUBLISH_BODY - RPC_OVERHEAD - bytes(params);
       if (budget < 0) throw new Error("Chat summaries exceed the hub request limit");

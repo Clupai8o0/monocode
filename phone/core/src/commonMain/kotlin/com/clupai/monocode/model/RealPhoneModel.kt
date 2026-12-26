@@ -403,7 +403,20 @@ class RealPhoneModel(
         if (newChatDraft.isInitialized()) {
             newChatDraft.value.flush()
         }
-        drafts.flush(onPaused)
+        val saved = scope.launch {
+            saves.flush()
+            board?.flush()
+            // Also wait for a save that was already being written.
+            withContext(cacheThread) {}
+        }
+        drafts.flush(onPaused?.let { done ->
+            {
+                scope.launch {
+                    saved.join()
+                    done()
+                }
+            }
+        })
     }
 
     /** `monocode://pair?url=...&token=...&name=...` */
