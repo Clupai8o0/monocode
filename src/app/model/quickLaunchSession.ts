@@ -1,5 +1,5 @@
+import { rememberRailProject } from "../../features/connections/model/localEngineProjects";
 import {
-  rememberProject,
   type RecentProject,
 } from "../../features/projects/model/recents";
 import type { QuickLaunch } from "../../features/quick-composer/model/quickComposer";
@@ -100,7 +100,7 @@ export async function acceptQuickLaunch(
     if (launch.reveal && (placement || openTab)) {
       // The title bar filters tabs by this project. Select it before the tab.
       workspace.setProjectCwd(launch.cwd);
-      workspace.setRecents(rememberProject(launch.cwd));
+      workspace.setRecents(rememberRailProject(launch.cwd));
       workspace.revealTab(tabId, launch.cwd);
     }
   }
