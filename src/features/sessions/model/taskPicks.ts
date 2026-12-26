@@ -205,9 +205,12 @@ function itemLabel(item: Element): string {
  * so "Leave it" still means something once it is out of the reply.
  */
 export function pickText(label: string, question = ""): string {
-  const choice = label.replace(/\s*\(recommended\)/i, "").trim() || label;
+  const choice = label.replace(/\s+\(recommended\)/i, "").trim() || label;
   const asked = question
-    .replace(/^decisions? for you\b\s*(\([^)]*\))?\s*[:.]?\s*/i, "")
+    // The recap's own heading asks nothing, but "(Mac)" after it does.
+    .replace(/^decisions? for you\b\s*(?:\(([^)]*)\))?\s*[:.]?\s*/i, (_, about) =>
+      about ? `${about}: ` : "",
+    )
     .replace(/[\s:.]+$/, "");
   if (!asked) return choice;
   return asked.endsWith("?") ? `${asked} ${choice}` : `${asked}: ${choice}`;

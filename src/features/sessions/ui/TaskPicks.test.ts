@@ -174,8 +174,8 @@ describe("TaskPicksReply", () => {
                 "    - [ ] Leave it",
                 "  - Dot bug on Android:",
                 "    - [ ] Leave it",
-                "- **Decisions for you** (no rush):",
-                "  - [ ] Ask once",
+                "- **Decisions for you** (Mac):",
+                "  - [ ] Run `install(recommended)`",
               ].join("\n"),
             }),
           ),
@@ -191,7 +191,7 @@ describe("TaskPicksReply", () => {
         ["line", "First screen? Cards: answer right there"],
         ["line", "First screen? Leave it"],
         ["line", "Dot bug on Android: Leave it"],
-        ["line", "Ask once"],
+        ["line", "Mac: Run install(recommended)"],
         ["removeLine", "First screen? Leave it"],
       ]);
 
