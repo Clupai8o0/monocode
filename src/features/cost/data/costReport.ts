@@ -11,6 +11,8 @@ export type CostAccount = {
 export type CostRow = {
   date: string;
   account: string;
+  /** The repo or folder the calls ran in. Null for temporary and home folders. */
+  project: string | null;
   harness: CostAccount["harness"];
   model: string;
   family: CostFamily;

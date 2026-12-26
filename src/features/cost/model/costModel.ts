@@ -1,3 +1,4 @@
+import { pathKey, projectKey, projectName } from "../../../shared/lib/paths";
 import type { CostRow } from "../data/costReport";
 
 export const COST_FAMILIES = [
@@ -72,13 +73,66 @@ function bySpend(a: Totals, b: Totals): number {
   return (b.usd ?? -1) - (a.usd ?? -1) || b.planTokens - a.planTokens;
 }
 
-type ModelTotal = Omit<CostRow, "date" | "account" | "harness"> & Totals;
+type ModelTotal = Omit<CostRow, "date" | "account" | "project" | "harness"> &
+  Totals;
 type AccountTotal = Totals & { account: string };
+type ProjectTotal = Totals & { project: string | null };
+
+/**
+ * One project in the app can hold several repos (an app folder with `ios` and
+ * `server` inside), so a repo counts under the closest project the app knows.
+ */
+export function projectOwner(known: readonly string[]) {
+  const paths = new Map(known.map((path) => [pathKey(path), path]));
+  const owners = new Map<string, string>();
+  return (project: string): string => {
+    let owner = owners.get(project);
+    if (owner === undefined) {
+      let folder = pathKey(project);
+      while (folder && !paths.has(folder)) {
+        folder = folder.slice(0, Math.max(0, folder.lastIndexOf("/")));
+      }
+      owner = paths.get(folder) ?? project;
+      owners.set(project, owner);
+    }
+    return owner;
+  };
+}
+
+/** The name given in the app, else the folder's, with its parent where two share one. */
+export function projectLabels(
+  projects: readonly string[],
+  renamed: Record<string, string> = {},
+) {
+  const uses = new Map<string, number>();
+  for (const project of projects) {
+    const name = projectName(project);
+    uses.set(name, (uses.get(name) ?? 0) + 1);
+  }
+  return new Map(
+    projects.map((project) => {
+      const name = projectName(project);
+      const parent = pathKey(project).split("/").slice(-2, -1)[0];
+      const shared = (uses.get(name) ?? 0) > 1 && parent;
+      return [
+        project,
+        renamed[projectKey(project)]?.trim() ||
+          (shared ? `${parent}/${name}` : name),
+      ];
+    }),
+  );
+}
 
 /** Rust has already deduplicated calls. Every row in this inclusive range counts. */
-export function summarize(rows: readonly CostRow[], from: string, to: string) {
+export function summarize(
+  rows: readonly CostRow[],
+  from: string,
+  to: string,
+  ownerOf: (project: string) => string = (project) => project,
+) {
   const models = new Map<string, ModelTotal>();
   const accounts = new Map<string, AccountTotal>();
+  const projects = new Map<string | null, ProjectTotal>();
   let usd = 0;
   let savedUsd = 0;
   let planTokens = 0;
@@ -126,6 +180,16 @@ export function summarize(rows: readonly CostRow[], from: string, to: string) {
     };
     addPrice(account, row, tokens);
     accounts.set(row.account, account);
+
+    // A build from before projects were recorded sends none.
+    const owner = row.project ? ownerOf(row.project) : null;
+    const project = projects.get(owner) ?? {
+      project: owner,
+      usd: null,
+      planTokens: 0,
+    };
+    addPrice(project, row, tokens);
+    projects.set(owner, project);
   }
   return {
     usd,
@@ -136,6 +200,12 @@ export function summarize(rows: readonly CostRow[], from: string, to: string) {
     ),
     accounts: [...accounts.values()].sort(
       (a, b) => bySpend(a, b) || a.account.localeCompare(b.account),
+    ),
+    projects: [...projects.values()].sort(
+      (a, b) =>
+        Number(a.project === null) - Number(b.project === null) ||
+        bySpend(a, b) ||
+        (a.project ?? "").localeCompare(b.project ?? ""),
     ),
   };
 }

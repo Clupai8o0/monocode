@@ -9,7 +9,7 @@
     }
   },
   "env": {
-    "MONOCODE_COST_HOME": "{{project}}/.cost-home"
+    "MONOCODE_COST_HOME": "{{appData}}/.cost-home"
   },
   "steps": [
     {
@@ -20,7 +20,7 @@
       "do": "node",
       "name": "fixtures",
       "script": "tests/smoke/cost-fixtures.mjs",
-      "args": ["{{project}}/.cost-home", "{{appData}}"],
+      "args": ["{{appData}}/.cost-home", "{{appData}}"],
       "expect": "written"
     },
     {
@@ -80,6 +80,21 @@
       "do": "expectNot",
       "selector": "[data-cost-account=\"claude:account-smoke-cx\"]",
       "timeout": 500
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-project$=\"/work/shop\"]",
+      "text": "$60.00"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-project$=\"/work/blog\"]",
+      "text": "$10.00"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-project=\"\"]",
+      "text": "Other folders"
     },
     {
       "do": "expect",
@@ -160,6 +175,11 @@
       "text": "$60.00"
     },
     {
+      "do": "expect",
+      "in": "[data-cost-project$=\"/work/shop\"]",
+      "text": "$80.00"
+    },
+    {
       "do": "wait",
       "ms": 700
     },
@@ -171,7 +191,7 @@
       "do": "node",
       "name": "append",
       "script": "tests/smoke/cost-fixtures.mjs",
-      "args": ["{{project}}/.cost-home", "{{appData}}", "append"],
+      "args": ["{{appData}}/.cost-home", "{{appData}}", "append"],
       "expect": "appended"
     },
     {

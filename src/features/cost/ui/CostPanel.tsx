@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import { prettyCwd } from "../../../shared/lib/paths";
 import { RefreshCw } from "../../../shared/ui/icons";
+import { knownProjectPaths } from "../../projects/model/recents";
+import { loadTabGroupLabels } from "../../workspace/model/tabGroups";
 import type { CostReport } from "../data/costReport";
 import {
   COST_FAMILIES,
@@ -9,6 +12,8 @@ import {
   formatUsd,
   localToday,
   modelLabel,
+  projectLabels,
+  projectOwner,
   summarize,
   type CostFamily,
 } from "../model/costModel";
@@ -145,6 +150,91 @@ function Models({
   );
 }
 
+function SpendRow({
+  label,
+  title,
+  usd,
+  planTokens,
+  ...data
+}: {
+  label: string;
+  title?: string;
+  usd: number | null;
+  planTokens: number;
+  "data-cost-account"?: string;
+  "data-cost-project"?: string;
+}) {
+  return (
+    <div {...data} className="flex items-center gap-2">
+      <dt className="mr-auto truncate text-content/80" title={title}>
+        {label}
+      </dt>
+      {planTokens > 0 ? (
+        <dd className="shrink-0 text-content/60">
+          {formatTokens(planTokens)} {usd === null ? "tokens" : "plan tokens"}
+        </dd>
+      ) : null}
+      <dd>
+        <Price usd={usd} />
+      </dd>
+    </div>
+  );
+}
+
+const TOP_PROJECTS = 6;
+
+function Projects({
+  projects,
+}: {
+  projects: ReturnType<typeof summarize>["projects"];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const labels = useMemo(
+    () =>
+      projectLabels(
+        projects.flatMap(({ project }) => project ?? []),
+        loadTabGroupLabels(),
+      ),
+    [projects],
+  );
+  // Hiding a single row would take as much room as showing it.
+  const folds = projects.length > TOP_PROJECTS + 1;
+  const shown =
+    folds && !expanded ? projects.slice(0, TOP_PROJECTS) : projects;
+  return (
+    <section>
+      <h3 className="mb-1 text-[12px] font-medium">Projects</h3>
+      <dl className="space-y-1">
+        {shown.map(({ project, usd, planTokens }) => (
+          <SpendRow
+            key={project ?? ""}
+            data-cost-project={project ?? ""}
+            label={project ? (labels.get(project) ?? project) : "Other folders"}
+            title={
+              project
+                ? prettyCwd(project)
+                : "Temporary folders, your home folder and app folders"
+            }
+            usd={usd}
+            planTokens={planTokens}
+          />
+        ))}
+      </dl>
+      {folds ? (
+        <button
+          type="button"
+          data-cost-projects-more=""
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="mt-1 rounded text-content/55 hover:text-content focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          {expanded ? "Show less" : `Show ${projects.length - TOP_PROJECTS} more`}
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
 function ScanNotes({
   report,
   loading,
@@ -197,14 +287,16 @@ function ScanNotes({
 function CostView({ report }: { report: CostReport }) {
   const [period, setPeriod] = useState<"day" | "week">("day");
   const today = localToday();
-  const { usd, savedUsd, planTokens, models, accounts } = useMemo(
+  const ownerOf = useMemo(() => projectOwner(knownProjectPaths()), [report]);
+  const { usd, savedUsd, planTokens, models, accounts, projects } = useMemo(
     () =>
       summarize(
         report.rows,
         period === "day" ? today : daysAgo(today, 6),
         today,
+        ownerOf,
       ),
-    [report, period, today],
+    [report, period, today, ownerOf],
   );
   const bars = useMemo(
     () => dailyBars(report.rows, today, 14),
@@ -263,6 +355,7 @@ function CostView({ report }: { report: CostReport }) {
       <DailySpend bars={bars} />
       {models.length ? (
         <>
+          <Projects projects={projects} />
           <Models models={models} />
           <section>
             <h3 className="mb-1 text-[12px] font-medium">Accounts</h3>
@@ -270,27 +363,14 @@ function CostView({ report }: { report: CostReport }) {
               {accounts.map((row) => {
                 const login = logins.get(row.account);
                 return (
-                  <div
+                  <SpendRow
                     key={row.account}
                     data-cost-account={row.account}
-                    className="flex items-center gap-2"
-                  >
-                    <dt
-                      className="mr-auto truncate text-content/80"
-                      title={login?.dir}
-                    >
-                      {login?.label ?? row.account}
-                    </dt>
-                    {row.planTokens > 0 ? (
-                      <dd className="shrink-0 text-content/60">
-                        {formatTokens(row.planTokens)}{" "}
-                        {row.usd === null ? "tokens" : "plan tokens"}
-                      </dd>
-                    ) : null}
-                    <dd>
-                      <Price usd={row.usd} />
-                    </dd>
-                  </div>
+                    label={login?.label ?? row.account}
+                    title={login?.dir}
+                    usd={row.usd}
+                    planTokens={row.planTokens}
+                  />
                 );
               })}
             </dl>

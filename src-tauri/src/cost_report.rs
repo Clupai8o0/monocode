@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
@@ -26,6 +26,7 @@ pub struct CostReport {
 pub struct CostRow {
     pub date: String,
     pub account: String,
+    pub project: Option<String>,
     pub harness: String,
     pub model: String,
     pub family: String,
@@ -159,6 +160,7 @@ enum Id {
 struct Call {
     id: Id,
     utc: i64,
+    folder: Option<Arc<str>>,
     model: String,
     input: u64,
     output: u64,
@@ -172,7 +174,26 @@ fn count(v: &Value) -> u64 {
     v.as_u64().unwrap_or_default()
 }
 
-fn claude(event: &Value) -> Option<Call> {
+fn intern(values: &mut HashSet<Arc<str>>, value: &str) -> Arc<str> {
+    if let Some(existing) = values.get(value) {
+        return existing.clone();
+    }
+    let shared = Arc::<str>::from(value);
+    values.insert(shared.clone());
+    shared
+}
+
+fn claude(event: &Value, log: &mut Log) -> Option<Call> {
+    // Sessions change folder as they work. The one they started in decides.
+    if log.claude_folder.is_none() {
+        if let Some(cwd) = event["cwd"].as_str().filter(|s| Path::new(s).is_absolute()) {
+            log.claude_folder = Some(Arc::from(cwd));
+            // Earlier calls may have had no usable cwd.
+            for call in &mut log.calls {
+                call.folder = log.claude_folder.clone();
+            }
+        }
+    }
     let msg = &event["message"];
     let usage = &msg["usage"];
     let model = base_model(msg["model"].as_str().unwrap_or("unknown"));
@@ -204,6 +225,7 @@ fn claude(event: &Value) -> Option<Call> {
     Some(Call {
         id: Id::Claude(id.into()),
         utc,
+        folder: log.claude_folder.clone(),
         model: model.into(),
         input,
         output,
@@ -225,6 +247,8 @@ fn tail_before(file: &mut File, offset: u64) -> io::Result<Vec<u8>> {
 #[derive(Default)]
 struct Codex {
     model: Option<String>,
+    folder: Option<Arc<str>>,
+    folders: HashSet<Arc<str>>,
     /// The last event, so an exact repeat in the same file is skipped.
     last: Option<(String, u64)>,
     // Running total, input (including cached), output, cached.
@@ -237,6 +261,10 @@ impl Codex {
         if event["type"] == "turn_context" {
             if let Some(model) = payload["model"].as_str() {
                 self.model = Some(base_model(model).into());
+            }
+            let cwd = payload["cwd"].as_str();
+            if self.folder.as_deref() != cwd {
+                self.folder = cwd.map(|s| intern(&mut self.folders, s));
             }
             return None;
         }
@@ -271,6 +299,7 @@ impl Codex {
         Some(Call {
             id: Id::Codex(timestamp.into(), total),
             utc,
+            folder: self.folder.clone(),
             model: self.model.clone().unwrap_or_else(|| "unknown".into()),
             input,
             output,
@@ -286,6 +315,7 @@ impl Codex {
 struct Log {
     offset: u64,
     calls: Vec<Call>,
+    claude_folder: Option<Arc<str>>,
     codex: Codex,
     /// The bytes just before `offset`, to spot a file rewritten in place.
     tail: Vec<u8>,
@@ -317,7 +347,8 @@ impl Log {
                 continue;
             };
             let relevant = if claude_log {
-                line.contains("\"usage\"") && line.contains("\"assistant\"")
+                (line.contains("\"usage\"") && line.contains("\"assistant\""))
+                    || (self.claude_folder.is_none() && line.contains("\"cwd\""))
             } else {
                 line.contains("\"turn_context\"") || line.contains("\"token_count\"")
             };
@@ -328,11 +359,12 @@ impl Log {
                     if !terminated {
                         self.offset += n as u64;
                     }
-                    self.calls.extend(if claude_log {
-                        claude(&event)
+                    let call = if claude_log {
+                        claude(&event, self)
                     } else {
                         self.codex.parse(&event)
-                    });
+                    };
+                    self.calls.extend(call);
                 }
             }
         }
@@ -346,6 +378,7 @@ impl Log {
             db.prepare("SELECT id, time_created, data FROM message WHERE time_created >= ?")?;
         let mut rows = stmt.query([since * 1000])?;
         let mut bytes = 0;
+        let mut folders = HashSet::new();
         while let Some(row) = rows.next()? {
             let data: String = row.get(2)?;
             bytes += data.len() as u64;
@@ -359,6 +392,7 @@ impl Log {
             let call = Call {
                 id: Id::OpenCode(row.get(0)?),
                 utc: row.get::<_, i64>(1)? / 1000,
+                folder: msg["path"]["cwd"].as_str().map(|s| intern(&mut folders, s)),
                 model: base_model(msg["modelID"].as_str().unwrap_or("unknown")).into(),
                 input: count(&tokens["input"]),
                 output: count(&tokens["output"]).saturating_add(count(&tokens["reasoning"])),
@@ -398,6 +432,23 @@ struct GrokTokens {
     output_tokens: u64,
 }
 
+fn grok_folder(path: &Path) -> Option<Arc<str>> {
+    let encoded = path.parent()?.parent()?.file_name()?.to_str()?;
+    let mut bytes = encoded.bytes();
+    let mut decoded = Vec::with_capacity(encoded.len());
+    while let Some(byte) = bytes.next() {
+        decoded.push(if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            (high * 16 + low) as u8
+        } else {
+            byte
+        });
+    }
+    let cwd = std::str::from_utf8(&decoded).ok()?;
+    Path::new(cwd).is_absolute().then(|| Arc::from(cwd))
+}
+
 fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
     if len > MAX_GROK_BYTES {
         return None;
@@ -413,6 +464,7 @@ fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
         return None;
     }
     let usage: GrokUsage = serde_json::from_slice(&data).ok()?;
+    let folder = grok_folder(path);
     // One malformed turn must not lose the others.
     let turns = usage.turns.into_iter();
     for turn in turns.filter_map(|turn| serde_json::from_value::<GrokTurn>(turn).ok()) {
@@ -428,6 +480,7 @@ fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
             let write = tokens.cache_creation_tokens;
             calls.push(Call {
                 utc,
+                folder: folder.clone(),
                 model: base_model(&model).into(),
                 id: Id::Grok(ended.clone(), turn.total_tokens, model),
                 input: tokens
@@ -476,7 +529,7 @@ fn open_db(path: &Path) -> Option<Connection> {
 }
 
 mod antigravity {
-    use super::{base_model, Call, Connection, HashMap, Id, Path, MAX_ROW_BYTES};
+    use super::{base_model, Arc, Call, Connection, HashMap, Id, Path, MAX_ROW_BYTES};
 
     // All fields borrow from the current row. Only the known message paths below
     // are traversed, so unknown fields cannot cause recursion or allocations.
@@ -556,6 +609,37 @@ mod antigravity {
         Ok(())
     }
 
+    fn workspace(db: &Connection, bytes: &mut u64) -> Option<Arc<str>> {
+        let mut stmt = db
+            .prepare(
+                "SELECT data FROM trajectory_metadata_blob
+                 WHERE typeof(data) = 'blob' AND length(data) <= ? LIMIT 1",
+            )
+            .ok()?;
+        let mut rows = stmt.query([MAX_ROW_BYTES as i64]).ok()?;
+        let data = rows.next().ok()??.get_ref(0).ok()?.as_blob().ok()?;
+        *bytes += data.len() as u64;
+        let mut uri = None;
+        fields(data, |n, value| {
+            if n == 1 {
+                fields(value.bytes()?, |n, value| {
+                    if n == 1 && uri.is_none() {
+                        uri = Some(value.bytes()?);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .ok()?;
+        let uri = std::str::from_utf8(uri?).ok()?;
+        if !uri.starts_with("file:///") {
+            return None;
+        }
+        let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
+        Some(Arc::from(path.to_str()?))
+    }
+
     // A missing timestamp permits fallback. A broken message invalidates the call.
     fn timestamp(data: &[u8], field: u32) -> Result<Option<i64>, ()> {
         let mut seconds = None;
@@ -604,7 +688,13 @@ mod antigravity {
 
     type Steps = HashMap<i64, i64>;
 
-    fn call(data: &[u8], steps: &Steps, file: &str, idx: i64) -> Result<Call, ()> {
+    fn call(
+        data: &[u8],
+        steps: &Steps,
+        file: &str,
+        idx: i64,
+        folder: &Option<Arc<str>>,
+    ) -> Result<Call, ()> {
         let mut tokens = Usage::default();
         let mut model = "unknown";
         let mut start = None;
@@ -644,6 +734,7 @@ mod antigravity {
         Ok(Call {
             id: Id::Antigravity(id),
             utc: step.or(start).ok_or(())?,
+            folder: folder.clone(),
             model: base_model(model).into(),
             input: tokens.input,
             output: tokens.output,
@@ -662,6 +753,7 @@ mod antigravity {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         let tx = db.unchecked_transaction()?;
         let mut bytes = 0;
+        let folder = workspace(&tx, &mut bytes);
         let mut steps = Steps::new();
         let mut stmt = tx.prepare("SELECT idx, metadata FROM steps WHERE CASE typeof(metadata) WHEN 'blob' THEN length(metadata) <= ? END")?;
         let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
@@ -681,7 +773,7 @@ mod antigravity {
                 continue;
             };
             bytes += data.len() as u64;
-            if let Ok(call) = call(data, &steps, &file, idx) {
+            if let Ok(call) = call(data, &steps, &file, idx, &folder) {
                 calls.push(call);
             }
         }
@@ -747,6 +839,119 @@ impl Entry {
 #[derive(Default)]
 struct CostCache {
     files: BTreeMap<PathBuf, Entry>,
+    worktrees: HashMap<PathBuf, PathBuf>,
+}
+
+fn gitfile_project(dir: &Path, file: &Path) -> Option<PathBuf> {
+    let mut text = String::new();
+    File::open(file)
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut text)
+        .ok()?;
+    let target = text.strip_prefix("gitdir: ")?.trim_end();
+    if target.is_empty() || target.contains(['\n', '\0']) {
+        return None;
+    }
+    // Resolve relative gitdirs even if the target has already disappeared.
+    let mut path = PathBuf::new();
+    for part in dir.join(target).components() {
+        if part == Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    let parent = path.parent()?;
+    if path.is_absolute() && parent.ends_with(".git/worktrees") {
+        return Some(parent.parent()?.parent()?.to_owned());
+    }
+    Some(dir.to_owned())
+}
+
+/// Only a gitfile identifies a worktree that we can remember after deletion.
+fn project_of(folder: &Path, home: &Path) -> Option<(PathBuf, bool)> {
+    const TEMP: [&str; 4] = [
+        "/tmp",
+        "/private/tmp",
+        "/var/folders",
+        "/private/var/folders",
+    ];
+    if !folder.is_absolute() || folder.parent().is_none() || folder == home {
+        return None;
+    }
+    let relative = folder.strip_prefix(home).ok();
+    if relative.is_none()
+        && (TEMP.iter().any(|tmp| folder.starts_with(tmp))
+            || folder.starts_with(std::env::temp_dir()))
+    {
+        return None;
+    }
+
+    let mut sibling = None;
+    let mut nested = None;
+    for dir in folder.ancestors().take_while(|dir| *dir != home) {
+        let git = dir.join(".git");
+        if let Ok(meta) = fs::symlink_metadata(&git) {
+            if meta.is_dir() {
+                return Some((dir.to_owned(), false));
+            }
+            if meta.is_file() {
+                if meta.len() <= 4096 {
+                    if let Some(repo) = gitfile_project(dir, &git) {
+                        return Some((repo, true));
+                    }
+                }
+                return Some((dir.to_owned(), false));
+            }
+        }
+        // Walking up leaves the outermost match if the checkout is gone.
+        if relative.is_some() {
+            if let Some(name) = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix("-worktrees"))
+                .filter(|s| !s.is_empty())
+            {
+                sibling = Some(dir.with_file_name(name));
+            }
+        }
+        if dir.ends_with(".worktrees") {
+            nested = dir.parent();
+        } else if dir.ends_with(".claude/worktrees") {
+            nested = dir.parent()?.parent();
+        }
+    }
+    if let Some(repo) = sibling.or_else(|| nested.map(Path::to_owned)) {
+        return Some((repo, false));
+    }
+    if let Some(first) = relative.and_then(|p| p.iter().next()) {
+        if first == "Library" || first.as_encoded_bytes().starts_with(b".") {
+            return None;
+        }
+    }
+    Some((folder.to_owned(), false))
+}
+
+fn cached_project(
+    folder: &Path,
+    home: &Path,
+    worktrees: &mut HashMap<PathBuf, PathBuf>,
+) -> Option<PathBuf> {
+    // A folder that is there again may belong to another repo by now.
+    let repo = if let Some(repo) = worktrees.get(folder).filter(|_| !folder.exists()) {
+        repo.clone()
+    } else {
+        worktrees.remove(folder);
+        let (repo, remember) = project_of(folder, home)?;
+        // Use the same spelling for paths with redundant separators or a trailing slash.
+        let repo: PathBuf = repo.components().collect();
+        if remember {
+            worktrees.insert(folder.to_owned(), repo.clone());
+        }
+        repo
+    };
+    (repo != home).then_some(repo)
 }
 
 fn available<T>(result: io::Result<T>, unreadable: &mut u32) -> Option<T> {
@@ -1023,7 +1228,13 @@ fn refresh(cache: &mut CostCache, files: Vec<(PathBuf, Entry)>, report: &mut Cos
     report.scan.cached = workers == 0 && report.scan.files_total > 0;
 }
 
-fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut CostReport) {
+fn aggregate(
+    cache: &mut CostCache,
+    home: &Path,
+    since: i64,
+    offsets: &[(i64, i64)],
+    report: &mut CostReport,
+) {
     // A fork starting mid-session can report the full running total on its
     // first event. The smaller delta has the more complete preceding history.
     let rank = |c: &Call| {
@@ -1048,16 +1259,38 @@ fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut
     }
     let mut rows = HashMap::new();
     let mut unpriced = BTreeSet::new();
+    // Calls keep folder pointers alive. Intern project paths so different
+    // folders in the same repo also share a single pointer in the row key.
+    let mut by_folder = HashMap::new();
+    let mut projects = HashSet::new();
+    let mut resolve = |folder: &Arc<str>| {
+        by_folder
+            .entry(folder.clone())
+            .or_insert_with(|| {
+                let dir = Path::new(folder.as_ref());
+                let repo = cached_project(dir, home, &mut cache.worktrees)?;
+                Some(intern(&mut projects, repo.to_str()?))
+            })
+            .clone()
+    };
+    let mut by_ptr = HashMap::new();
     for (index, call) in unique.into_values() {
         if matches!(call.id, Id::Codex(..)) && call.input + call.output + call.read == 0 {
             continue;
         }
         let account = &report.accounts[index];
         let model = call.model.as_str();
+        let project = call.folder.as_ref().and_then(|folder| {
+            by_ptr
+                .entry(folder.as_ptr())
+                .or_insert_with(|| resolve(folder))
+                .as_deref()
+        });
         let day = (call.utc + offset_at(offsets, call.utc)).div_euclid(SECONDS_PER_DAY);
         // Priced and plan calls never share a row, so plan tokens stay visible.
         let priced = call.usd.is_some();
-        let row = rows.entry((day, index, model, priced)).or_insert_with(|| {
+        let key = (day, index, model, priced, project.map(str::as_ptr));
+        let row = rows.entry(key).or_insert_with(|| {
             let (y, m, d) = civil_from_days(day);
             let family = if account.harness == "codex" {
                 "gpt"
@@ -1070,6 +1303,7 @@ fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut
             CostRow {
                 date: format!("{y:04}-{m:02}-{d:02}"),
                 account: account.key.clone(),
+                project: project.map(String::from),
                 harness: account.harness.clone(),
                 model: model.into(),
                 family: family.into(),
@@ -1105,7 +1339,7 @@ fn build(
     let mut report = CostReport::default();
     let files = discover(home, app_data, since, &mut report);
     refresh(cache, files, &mut report);
-    aggregate(cache, since, offsets, &mut report);
+    aggregate(cache, home, since, offsets, &mut report);
     report.scan.ms = started.elapsed().as_millis() as u64;
     report
 }
@@ -1163,9 +1397,169 @@ mod tests {
         json!({"type":"assistant","timestamp":WHEN,"message":message}).to_string() + "\n"
     }
 
+    fn at_folder(id: &str, folder: &Path, output: u64) -> String {
+        let message = json!({"id":id,"model":OPUS,"usage":{"output_tokens":output}});
+        json!({"type":"assistant","timestamp":WHEN,"message":message,"cwd":folder}).to_string()
+            + "\n"
+    }
+
     fn scan(h: &TempDir, cache: &mut CostCache) -> CostReport {
         let now = parse_timestamp(WHEN).unwrap();
         build(cache, h.path(), h.path(), now, 7, &[])
+    }
+
+    #[test]
+    fn projects_split_one_account_after_dedupe() {
+        let h = home();
+        let app = h.path().join("app");
+        let other = h.path().join("other");
+        fs::create_dir_all(app.join(".git")).unwrap();
+        put(
+            &h,
+            MAIN,
+            &(at_folder("a", &app.join(""), 1) + &at_folder("b", &app, 2)),
+        );
+        put(&h, ".claude/projects/p/b.jsonl", &at_folder("a", &other, 5));
+        put(
+            &h,
+            ".claude/projects/p/c.jsonl",
+            &at_folder("c", &app.join("src"), 3),
+        );
+        let r = scan(&h, &mut CostCache::default());
+        assert_eq!(r.rows.len(), 2);
+        assert!(r.rows.iter().all(|row| row.account == "claude:main"));
+        let row = |dir: &Path| {
+            r.rows
+                .iter()
+                .find(|row| row.project.as_deref() == dir.to_str())
+                .unwrap()
+        };
+        assert_eq!((row(&app).calls, row(&app).output_tokens), (2, 5));
+        assert_eq!((row(&other).calls, row(&other).output_tokens), (1, 5));
+        let total: f64 = r.rows.iter().filter_map(|row| row.usd).sum();
+        assert!((total - 0.0002).abs() < 1e-10);
+    }
+
+    #[test]
+    fn claude_keeps_first_usable_folder_until_rewrite() {
+        let h = home();
+        let mut cache = CostCache::default();
+        let first = h.path().join("start");
+        let next = h.path().join("later");
+        let start = |dir: &Path| {
+            at_folder("relative", Path::new("."), 1)
+                + &json!({"type":"user","cwd":dir}).to_string()
+                + "\n"
+                + &at_folder("a", &h.path().join("moved"), 2)
+        };
+        let path = put(&h, MAIN, &start(&first));
+        assert_eq!(
+            scan(&h, &mut cache).rows[0].project.as_deref(),
+            first.to_str()
+        );
+        let append = at_folder("b", &next, 3);
+        File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(append.as_bytes())
+            .unwrap();
+        let r = scan(&h, &mut cache);
+        assert_eq!(r.scan.bytes_read, append.len() as u64);
+        assert_eq!((r.rows.len(), r.rows[0].calls), (1, 3));
+        assert_eq!(r.rows[0].project.as_deref(), first.to_str());
+        fs::write(path, start(&next)).unwrap();
+        let r = scan(&h, &mut cache);
+        assert_eq!((r.rows.len(), r.rows[0].calls), (1, 2));
+        assert_eq!(r.rows[0].project.as_deref(), next.to_str());
+    }
+
+    #[test]
+    fn worktree_gitfile_survives_deletion_but_other_answers_are_refreshed() {
+        let h = home();
+        let mut cache = CostCache::default();
+        let repo = h.path().join("my repo");
+        let tree = h.path().join("scratch");
+        let src = tree.join("src");
+        put(&h, MAIN, &at_folder("a", &src, 1));
+        let project = |cache: &mut CostCache| {
+            scan(&h, cache)
+                .rows
+                .pop()
+                .unwrap()
+                .project
+                .map(PathBuf::from)
+        };
+        assert_eq!(project(&mut cache), Some(src.clone()));
+        fs::create_dir_all(tree.join(".git")).unwrap();
+        assert_eq!(project(&mut cache).as_ref(), Some(&tree));
+        fs::remove_dir(tree.join(".git")).unwrap();
+        put(&h, "scratch/.git", "");
+        assert_eq!(project(&mut cache).as_ref(), Some(&tree));
+        put(
+            &h,
+            "scratch/.git",
+            "gitdir: ../my repo/.git/worktrees/topic\n",
+        );
+        assert_eq!(project(&mut cache).as_ref(), Some(&repo));
+        fs::remove_dir_all(&tree).unwrap();
+        let r = scan(&h, &mut cache);
+        assert!(r.scan.cached);
+        assert_eq!(r.rows[0].project.as_deref(), repo.to_str());
+        assert_eq!(project(&mut CostCache::default()), Some(src.clone()));
+        // The same path comes back as its own repo, so the old answer is dropped.
+        fs::create_dir_all(tree.join(".git")).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        assert_eq!(project(&mut cache).as_ref(), Some(&tree));
+        fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(project(&mut cache), Some(src));
+    }
+
+    #[test]
+    fn submodules_deleted_worktrees_and_non_project_paths() {
+        let h = home();
+        let root = h.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        put(&h, "sub/.git", "gitdir: ../.git/modules/sub\n");
+        let target = root.join("app/.git/worktrees/main");
+        put(&h, "wt/.git", &format!("gitdir: {}\n", target.display()));
+        put(&h, "dotfiles/.git", "gitdir: ../.git/worktrees/dotfiles\n");
+        let mut worktrees = HashMap::new();
+        let mut project = |dir: &str| cached_project(&root.join(dir), root, &mut worktrees);
+        assert_eq!(project("sub/src"), Some(root.join("sub")));
+        assert_eq!(project("wt/src"), Some(root.join("app")));
+        for dir in [
+            "p/app-worktrees/mc-1/src",
+            "p/app-worktrees/a/inner-worktrees/b",
+            "p/app/.worktrees/a/src",
+            "p/app/.claude/worktrees/b",
+        ] {
+            assert_eq!(project(dir), Some(root.join("p/app")));
+        }
+        assert_eq!(project("app-worktrees"), Some(root.join("app")));
+        assert_eq!(project("ordinary"), Some(root.join("ordinary")));
+        for dir in [
+            "",
+            ".config/app",
+            "Library/cache",
+            ".claude/worktrees/a",
+            "dotfiles",
+        ] {
+            assert_eq!(project(dir), None);
+        }
+        fs::remove_dir_all(root.join("dotfiles")).unwrap();
+        assert_eq!(project("dotfiles"), None);
+        for path in [
+            "",
+            "relative",
+            "/tmp/app",
+            "/private/tmp/app",
+            "/var/folders/a",
+            "/private/var/folders/b",
+        ] {
+            assert_eq!(project_of(Path::new(path), root), None);
+        }
+        assert_eq!(project_of(&std::env::temp_dir(), root), None);
     }
 
     #[test]
@@ -1211,7 +1605,6 @@ mod tests {
         assert!((cost - 0.050000625).abs() < 1e-10);
     }
 
-    #[cfg(unix)]
     #[cfg(unix)]
     #[test]
     fn home_login_wins_and_transcript_links_are_skipped() {
@@ -1316,15 +1709,17 @@ mod tests {
                 "input_tokens":10*n,"cached_input_tokens":4*n,"output_tokens":5*n,"total_tokens":15*n
             }}}}).to_string()+"\n"
         };
-        let start = json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}).to_string()
-            + "\n"
-            + &event(2);
+        let context = |dir: &str| {
+            json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra","cwd":h.path().join(dir)}})
+                .to_string() + "\n"
+        };
+        let start = context("first") + &event(2);
         let path = put(&h, ".codex/sessions/p/a.jsonl", &start);
         put(&h, ".codex/archived_sessions/b.jsonl", &start);
         assert_eq!(scan(&h, &mut cache).rows[0].calls, 1);
         fs::OpenOptions::new()
             .append(true)
-            .open(path)
+            .open(&path)
             .unwrap()
             .write_all((event(5) + &event(1)).as_bytes())
             .unwrap();
@@ -1332,12 +1727,25 @@ mod tests {
         let r = scan(&h, &mut cache);
         assert_eq!(r.rows.len(), 1);
         let row = &r.rows[0];
+        assert_eq!(row.project.as_deref(), h.path().join("first").to_str());
         assert_eq!(row.model, "gpt-6.3-astra");
         assert_eq!(row.calls, 3);
         assert_eq!(row.input_tokens, 36);
         assert_eq!(row.output_tokens, 30);
         assert_eq!(row.cache_read_tokens, 24);
         assert_eq!(row.usd, None);
+        File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all((context("next") + &event(3)).as_bytes())
+            .unwrap();
+        let r = scan(&h, &mut cache);
+        assert_eq!(r.rows.len(), 2);
+        assert!(r
+            .rows
+            .iter()
+            .any(|r| r.project.as_deref() == h.path().join("next").to_str() && r.calls == 1));
     }
 
     #[test]
@@ -1388,8 +1796,9 @@ mod tests {
         }
         let db = Connection::open(path).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE message(id TEXT, time_created INTEGER, data TEXT)").unwrap();
+        let cwd = h.path().join("opencode");
         let add = |id: &str, model: &str, cost: f64| {
-            let msg = json!({"role":"assistant","modelID":model,"cost":cost,
+            let msg = json!({"role":"assistant","modelID":model,"cost":cost,"path":{"cwd":cwd},
                 "tokens":{"input":2,"output":3,"reasoning":6,"cache":{"read":4,"write":5}}});
             db.execute(
                 "INSERT INTO message VALUES (?,?,?)",
@@ -1415,6 +1824,7 @@ mod tests {
         let r = scan(&h, &mut cache);
         let rows: Vec<_> = r.rows.iter().filter(|r| r.model == "mix").collect();
         assert_eq!(rows.len(), 2);
+        assert!(r.rows.iter().all(|r| r.project.as_deref() == cwd.to_str()));
         assert!(r.rows.iter().all(|r| r.model != "failed"));
         let priced = rows.iter().find(|r| r.usd.is_some()).unwrap();
         let plan = rows.iter().find(|r| r.usd.is_none()).unwrap();
@@ -1429,6 +1839,24 @@ mod tests {
 
     const GROK: &str = ".grok/sessions/p/a/usage.json";
     const CONVERSATIONS: &str = ".gemini/antigravity-cli/conversations";
+
+    #[test]
+    fn grok_decodes_only_absolute_project_folders() {
+        let h = home();
+        let folder = h.path().join("a + b");
+        let encoded: String =
+            url::form_urlencoded::byte_serialize(folder.to_str().unwrap().as_bytes()).collect();
+        let path = GROK.replace("/p/", &format!("/{}/", encoded.replace('+', "%20")));
+        let usage = json!({"turns":[{"endedAt":WHEN,"totalTokens":5,"modelUsage":{"grok":{"inputTokens":5}}}]});
+        put(&h, &path, &usage.to_string());
+        let r = scan(&h, &mut CostCache::default());
+        assert_eq!(r.rows[0].project.as_deref(), folder.to_str());
+        assert_eq!(grok_folder(Path::new(GROK)), None);
+        assert_eq!(
+            grok_folder(Path::new("sessions/%2Fbad%ZZ/a/usage.json")),
+            None
+        );
+    }
 
     #[test]
     fn grok_counts_each_model_once_per_turn_across_forks_and_days() {
@@ -1452,12 +1880,12 @@ mod tests {
         let broken = json!({"endedAt":"","totalTokens":5,"modelUsage":{"bad":{"inputTokens":5}}});
         let late = json!({"endedAt":"2024-10-06T24:00:00Z","totalTokens":5,
             "modelUsage":{"bad":{"inputTokens":5}}});
-        let null =
+        let null_tokens =
             json!({"endedAt":WHEN,"totalTokens":5,"modelUsage":{"bad":{"inputTokens":null}}});
         put(
             &h,
             GROK,
-            &json!({"turns":[broken,null,late,yesterday,turn,empty]}).to_string(),
+            &json!({"turns":[broken,null_tokens,late,yesterday,turn,empty]}).to_string(),
         );
         put(
             &h,
@@ -1620,6 +2048,44 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_first_workspace_and_optional_metadata() {
+        let h = home();
+        let folder = h.path().join("my project #1");
+        let uri = url::Url::from_file_path(&folder).unwrap();
+        let first = bytes(1, &bytes(1, uri.as_str().as_bytes()));
+        let second = bytes(1, &bytes(1, b"file:///other"));
+        let today = parse_timestamp(WHEN).unwrap() as u64;
+        for name in ["absent", "empty", "damaged", "valid"] {
+            let (db, _) = conversation(&h, name);
+            insert(&db, &generation(&number(2, 5), Some(today), &[]));
+            if name == "absent" {
+                continue;
+            }
+            db.execute_batch("CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB)")
+                .unwrap();
+            if name == "empty" {
+                continue;
+            }
+            let mut data = [first.clone(), second.clone()].concat();
+            if name == "damaged" {
+                data.pop();
+            }
+            db.execute(
+                "INSERT INTO trajectory_metadata_blob VALUES ('id', ?)",
+                [data],
+            )
+            .unwrap();
+        }
+        let r = scan(&h, &mut CostCache::default());
+        assert_eq!((r.unreadable, r.scan.files_read, r.rows.len()), (0, 4, 2));
+        let row = r.rows.iter().find(|row| row.project.is_some()).unwrap();
+        assert_eq!((row.project.as_deref(), row.calls), (folder.to_str(), 1));
+        let unknown = r.rows.iter().find(|row| row.project.is_none()).unwrap();
+        assert_eq!(unknown.calls, 3);
+        assert_eq!(json!(unknown).get("project"), Some(&Value::Null));
+    }
+
+    #[test]
     fn antigravity_step_precedes_fallback_and_response_id_dedupes_across_files() {
         let h = home();
         let mut cache = CostCache::default();
@@ -1732,7 +2198,7 @@ mod tests {
         insert(&db, &data);
         let mut cache = CostCache::default();
         refresh(&mut cache, files, &mut report);
-        aggregate(&cache, today, &[], &mut report);
+        aggregate(&mut cache, h.path(), today, &[], &mut report);
         assert_eq!(report.rows[0].calls, 2);
 
         insert(&db, &data);
@@ -1740,7 +2206,7 @@ mod tests {
         let files = discover(h.path(), h.path(), today, &mut report);
         drop(db);
         refresh(&mut cache, files, &mut report);
-        aggregate(&cache, today, &[], &mut report);
+        aggregate(&mut cache, h.path(), today, &[], &mut report);
         assert_eq!(report.rows[0].calls, 3);
         assert!(!path.with_extension("db-wal").exists());
         assert!(!path.with_extension("db-shm").exists());

@@ -13,6 +13,7 @@ const opus: CostRow = {
   model: "claude-opus-5-5",
   family: "opus",
   account: "claude:main",
+  project: "/Users/me/app",
   harness: "claude",
   usd: 2.5,
   savedUsd: 1,
@@ -74,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -180,4 +182,57 @@ it("opens cached costs during refresh and switches the headline and tables indep
   );
   expect(document.querySelector("[data-cost-panel]")).not.toBeNull();
   expect(invoke).toHaveBeenCalledTimes(3);
+});
+
+it("lists projects under the app's own names and folds a long list", async () => {
+  localStorage.setItem(
+    "monocode.recentProjects",
+    JSON.stringify([{ path: "/Users/me/app", openedAt: 1 }]),
+  );
+  const at = (project: string | null, usd: number) => ({
+    ...opus,
+    project,
+    usd,
+  });
+  invoke.mockResolvedValue({
+    ...report,
+    rows: [
+      at("/Users/me/app/ios", 20),
+      at("/Users/me/app", 10),
+      at(null, 99),
+      ...[7, 6, 5, 4, 3, 2].map((usd) => at(`/Users/me/p${usd}`, usd)),
+    ],
+  });
+  act(() => root.render(createElement(CostChip, { variant: "inset" })));
+  // The store outlives a test, so step past its last report.
+  vi.advanceTimersByTime(10 * 60_000);
+  await act(async () =>
+    container.querySelector<HTMLElement>("[data-cost-chip]")!.click(),
+  );
+  const panel = document.querySelector<HTMLElement>("[data-cost-panel]")!;
+  const names = () =>
+    Array.from(
+      panel.querySelectorAll("[data-cost-project] dt"),
+      (name) => name.textContent,
+    );
+  expect(names()).toEqual(["app", "p7", "p6", "p5", "p4", "p3"]);
+  expect(
+    panel.querySelector('[data-cost-project="/Users/me/app"]')?.textContent,
+  ).toBe("app$30.00");
+  const more = panel.querySelector<HTMLButtonElement>(
+    "[data-cost-projects-more]",
+  )!;
+  expect(more.textContent).toBe("Show 2 more");
+  act(() => more.click());
+  expect(names()).toEqual([
+    "app",
+    "p7",
+    "p6",
+    "p5",
+    "p4",
+    "p3",
+    "p2",
+    "Other folders",
+  ]);
+  expect(more.textContent).toBe("Show less");
 });
