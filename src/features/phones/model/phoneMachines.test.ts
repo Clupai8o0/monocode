@@ -527,6 +527,16 @@ it("changes what a phone may do on the other computers, also where it is only on
   }, [cloud, pi], iphone(), ["full"])).toEqual(expect.arrayContaining(["cloud"]));
 });
 
+it("never passes on that a phone may see the client projects here", async () => {
+  iphone().rights = ["chat", "clients"];
+  const allowed: unknown[] = [];
+  await new PhoneMachines(async (id, method, params) => {
+    if (method === "phones.code" || method === "phones.offer") allowed.push((params as { allow: unknown }).allow);
+    return await ask(id, method, params);
+  }).round([mac, pi], () => true);
+  expect(allowed).toEqual([["chat"], ["chat"]]);
+});
+
 it("asks nobody when there is no other computer", async () => {
   expect(await round([mac])).toBe(false);
   expect(calls).toEqual([]);

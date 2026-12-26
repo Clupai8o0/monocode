@@ -2,6 +2,7 @@ import { projectKey, projectName } from "../../../shared/lib/paths";
 import type {
   HostCommand, HostProject, HostSession, HostSessionSummary,
 } from "../../connections/model/protocol";
+import { isLocalProject } from "../../projects/model/recents";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
@@ -22,16 +23,21 @@ export type HubEntry = {
 
 export type PublishedEntry = Pick<HubEntry, "summary" | "contentKey">;
 
-export function shareable(chat: Pick<Session, "cwd" | "worktreeCwd">) {
-  return portablePath(chat.cwd) && (!chat.worktreeCwd || portablePath(chat.worktreeCwd));
+/** `clients`: a phone of this computer may see its client projects. */
+export function shareablePath(path: string, clients: boolean) {
+  return clients ? isLocalProject(path) : portablePath(path);
 }
 
-export function pickSessions(chats: HubChat[], now: number): HubChat[] {
+export function shareable(chat: Pick<Session, "cwd" | "worktreeCwd">, clients = false) {
+  return shareablePath(chat.cwd, clients) && (!chat.worktreeCwd || shareablePath(chat.worktreeCwd, clients));
+}
+
+export function pickSessions(chats: HubChat[], now: number, clients = false): HubChat[] {
   const cutoff = now - 14 * 86_400_000;
   return chats
     .filter(({ row, session }) =>
-      !row.archived && row.updatedAt >= cutoff && shareable(row) &&
-      (!session || (shareable(session) && !session.ephemeral && !session.inboxAsk)))
+      !row.archived && row.updatedAt >= cutoff && shareable(row, clients) &&
+      (!session || (shareable(session, clients) && !session.ephemeral && !session.inboxAsk)))
     .sort((a, b) => b.row.updatedAt - a.row.updatedAt || a.row.id.localeCompare(b.row.id))
     .slice(0, 200);
 }

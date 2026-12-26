@@ -1,8 +1,9 @@
 /** The `phones.*` methods: how a MonoCode window manages the phones of the
  * machine this engine runs on. Never for phones themselves (access.ts). */
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { HostPhoneClue, HostPhoneCode, HostPhones, HostPhoneUse } from "../../src/features/connections/model/protocol";
+import { clientFolder } from "../access";
 import { sameClue, type HostStore } from "../store";
 import { parseRights } from "./commands";
 import { saveRelayConfig } from "./config";
@@ -22,6 +23,7 @@ function describe(store: HostStore, link: RelayLink): HostPhones {
       }];
     }),
     hidden: store.hiddenFolders(),
+    ...(existsSync(clientFolder()) ? { clients: true as const } : {}),
     removals: store.phoneRemovals(),
   };
 }

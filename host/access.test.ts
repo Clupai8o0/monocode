@@ -5,11 +5,22 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { PHONE_NEEDS } from "./access";
 import { HostEngine } from "./engine";
+import { parseRights } from "./relay/commands";
 import { createHostRpc } from "./server";
 import { HostStore, PHONE_RIGHTS, type PhoneRight } from "./store";
 
+const home = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:os", async (original) => {
+  const os = await original<typeof import("node:os")>();
+  return { ...os, homedir: () => home.path || os.homedir() };
+});
+
+/** Everything "Full control" gives. */
+const FULL = PHONE_RIGHTS.filter((right) => right !== "clients");
+
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
+  home.path = "";
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
@@ -39,7 +50,7 @@ function setup() {
     git("commit", "-qm", "first");
     return { path, git };
   };
-  const phone = (rights: readonly PhoneRight[] = PHONE_RIGHTS, name = "Phone") => {
+  const phone = (rights: readonly PhoneRight[] = FULL, name = "Phone") => {
     const key = `key-${Math.random()}`;
     const device = store.usePhoneCode(store.addPhoneCode(rights).secret, key, name)!;
     const call = async (method: string, params: unknown = {}) => {
@@ -291,7 +302,7 @@ it("keeps a terminal to its phone, for as long as that one may have it", async (
   expect((await call("terminal.read", { id: second, from, timeoutMs: 0 })).status).toBe(403);
 
   // The command line only changes the database.
-  store.setPhoneRights(device.id, PHONE_RIGHTS);
+  store.setPhoneRights(device.id, FULL);
   await start();
   store.revokeDevice(device.id);
   engine.endUnallowed();
@@ -343,6 +354,48 @@ it("never shows a hidden folder, however it is reached", async () => {
   expect(await call("files.read", { projectId: [hidden[0].id], path: "note.txt" })).toMatchObject({ status: 400, error: "Invalid request" });
   expect((await call("sessions.get", { sessionId: visible })).status).toBe(200);
   expect((await call("files.read", { projectId: shown.id, path: "note.txt" })).status).toBe(200);
+});
+
+it("shows client projects only to a phone that may see them, and never a folder hidden by hand", async () => {
+  const { store, engine, repo, phone, chat, directory } = setup();
+  home.path = directory;
+  const upwork = join(directory, "Documents", "projects", "upwork");
+  const acme = repo("Documents", "projects", "upwork", "acme");
+  acme.git("remote", "add", "origin", "git@github.com:Client/Shop.git");
+  const secret = repo("Documents", "projects", "upwork", "secret");
+  store.setHiddenFolders([secret.path]);
+  const project = await engine.openProject(acme.path);
+  const hidden = await engine.openProject(secret.path);
+  const sessionId = await chat(project.id);
+  const { call } = phone();
+  const { call: sees } = phone(PHONE_RIGHTS);
+
+  expect((await call("projects.list")).result).toEqual([]);
+  expect((await sees("projects.list")).result.map(({ id }: { id: string }) => id)).toEqual([project.id]);
+  expect((await call("projects.browse", { path: join(directory, "Documents", "projects") })).result.entries).toEqual([]);
+  expect((await sees("projects.browse", { path: upwork })).result.entries).toEqual([{ name: "acme", path: acme.path }]);
+  const size = { cols: 80, rows: 24 };
+  for (const [method, need] of Object.entries(PHONE_NEEDS)) {
+    if (need === "never" || ["environment.describe", "projects.list", "sync.get", "sync.put", "devices.revokeSelf"].includes(method)) continue;
+    if (need === "full" && method !== "terminal.open") continue;
+    const ask = { projectId: project.id, path: "note.txt", query: "note", ...size, known: {}, timeoutMs: 0 };
+    expect(await call(method, ask), method).toMatchObject({ status: 400, error: "Project is not registered on this machine" });
+    expect((await sees(method, ask)).error, method).not.toBe("Project is not registered on this machine");
+    expect(await sees(method, { ...ask, projectId: hidden.id }), method)
+      .toMatchObject({ status: 400, error: "Project is not registered on this machine" });
+  }
+  expect((await sees("files.read", { projectId: project.id, path: "note.txt" })).result).toBe("hello");
+  expect((await call("sessions.get", { sessionId })).status).toBe(400);
+  expect((await sees("sessions.get", { sessionId })).status).toBe(200);
+  expect((await call("projects.open", { cwd: acme.path })).status).toBe(400);
+  expect((await sees("projects.open", { cwd: acme.path })).status).toBe(200);
+  expect((await sees("projects.open", { cwd: secret.path })).status).toBe(400);
+});
+
+it("doesn't let full control stand for seeing client projects", () => {
+  expect(parseRights("full")).toEqual(["chat", "files", "edit", "full"]);
+  expect(parseRights("chat,clients")).toEqual(["chat", "clients"]);
+  expect(parseRights("full,clients")).toEqual([...PHONE_RIGHTS]);
 });
 
 it("hides a worktree and its chats inside a hidden folder of a visible project", async () => {

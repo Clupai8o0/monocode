@@ -33,6 +33,16 @@ describe("Mac mirror", () => {
     expect(pickSessions(chats.slice(0, 2), now + 1).map(c => c.row.id)).toEqual(["1"]);
   });
 
+  it("takes client paths when a phone may see them, but never a remote shell", () => {
+    const now = row.updatedAt;
+    const picked = pickSessions([
+      { row: { ...row, id: "a", cwd: client } },
+      { row: { ...row, id: "b", worktreeCwd: client }, session: { ...session, cwd: client } },
+      { row: { ...row, id: "c", cwd: "remote://lab/Documents/projects/upwork/x" } },
+    ], now, true);
+    expect(picked.map(chat => chat.row.id)).toEqual(["a", "b"]);
+  });
+
   it("excludes remote shells and client paths in history, live chats and worktrees", () => {
     const hidden = [
       { row: { ...row, cwd: client } },

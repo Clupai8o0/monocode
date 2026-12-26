@@ -21,7 +21,8 @@ const PHONE_CODE_MS = 5 * 60_000;
 const KEEP_CODES_MS = 90 * 24 * 60 * 60_000;
 
 /** What a phone may do besides reading its projects and chats. */
-export const PHONE_RIGHTS = ["chat", "files", "edit", "full"] as const;
+/** `clients`: also see the client projects. On its own: full control doesn't include it. */
+export const PHONE_RIGHTS = ["chat", "files", "edit", "full", "clients"] as const;
 export type PhoneRight = (typeof PHONE_RIGHTS)[number];
 /** `unsure` holds what a window still has to check on the other machine. */
 export type PhonePlaces = { machines: HostPhonePlace[]; unsure: HostPhoneClue[] };

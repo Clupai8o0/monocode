@@ -40,7 +40,8 @@ export class PhoneOffers {
   add(phone: string, link: unknown, lasts: unknown, allow: readonly PhoneRight[]): void {
     const known = this.store.phone({ id: phone });
     if (!known) throw new Error("This phone is already gone");
-    if (known.rights?.join() !== allow.join()) throw new Error("This phone may do something else now");
+    // The client projects are shown per machine, so a code never brings those along.
+    if (known.rights?.filter((right) => right !== "clients").join() !== allow.join()) throw new Error("This phone may do something else now");
     if (typeof lasts !== "number" || !(lasts > 0 && lasts <= MAX_LASTS)) throw new Error("Invalid time");
     const { room, code } = read(link);
     const until = Date.now() + lasts;

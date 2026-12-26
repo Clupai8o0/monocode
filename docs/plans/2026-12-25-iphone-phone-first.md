@@ -52,7 +52,7 @@ Until its step is done, a button is left out, not shown dead.
 
 ## Safety, before step 1 ships
 - **Phone-only rights.** A phone gets a smaller set of rights than a computer, checked on the machine, not in the app. Projects, commits and the terminal are added in step 3, switched on per phone at the computer.
-- **Client projects never appear.** The Mac itself refuses them: not listed, not opened, not searchable, not in a notification. Tests cover every call the phone can make.
+- **Client projects don't appear unless you switch them on for that phone**, at the computer (your call, 26 Dec 2026; off to start with, one switch per computer). While off, the Mac itself refuses them: not listed, not opened, not searchable, not in a notification. Tests cover every call the phone can make.
 - **Pairing codes stay in the iPhone's Keychain**, one per machine, and each can be cancelled alone.
 - **Allow on the lock screen needs the phone unlocked** (Face ID).
 - **No agent logins or secrets move between machines.**

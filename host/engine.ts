@@ -49,7 +49,7 @@ import { HostStore, summary } from "./store";
 import { SecretResolver } from "./secrets";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
-import { NodeMirror } from "./node-mirror";
+import { NodeMirror, withoutClients } from "./node-mirror";
 import { accountEnv } from "./accounts";
 import { checkout, fromHome, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
@@ -475,19 +475,26 @@ export class HostEngine {
 
   /** Takes in what a MonoCode window has open. The projects of the window on
    * this computer are folders here, so a phone can go on in them by itself. */
-  async publish(params: Record<string, unknown>): Promise<{ need: string[] }> {
+  async publish(params: Record<string, unknown>): Promise<{ need: string[]; clients?: true }> {
     if (params.here !== true || !Array.isArray(params.projects)) return this.mirror.publish(params);
+    const clients = this.showsClients();
+    if (!clients) params = withoutClients(params);
     const own = new Map<string, string>();
     for (const project of params.projects as { id: string; cwd: string }[]) {
       try {
         const cwd = await realpath(project.cwd.replace(/^~(?=\/)/, homedir()));
-        if (!isClientPath(project.cwd) && !isClientPath(cwd) && (await stat(cwd)).isDirectory())
+        if ((clients || (!isClientPath(project.cwd) && !isClientPath(cwd))) && (await stat(cwd)).isDirectory())
           own.set(project.id, this.store.windowProject(cwd, basename(cwd)).id);
       } catch {
         // The folder is gone. Its chats can still be read.
       }
     }
-    return this.mirror.publish(params, own);
+    return { ...this.mirror.publish(params, own, clients), ...(clients ? { clients } : {}) };
+  }
+
+  /** Whether a phone may see the client projects, so the window here should share those too. */
+  private showsClients(): true | undefined {
+    return this.store.devices().some(({ rights }) => rights?.includes("clients")) || undefined;
   }
 
   /** Runs `action` while none of the project's chats run. `folder` is the one it

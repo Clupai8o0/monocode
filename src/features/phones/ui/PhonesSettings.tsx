@@ -297,7 +297,9 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   /** Full control goes with the phone, so it changes on the person's other computers too. */
   const allowFull = async (phone: HostPhones["phones"][number], full: boolean) => {
     const machineId = chosen;
-    const allow: HostPhoneRight[] = full ? ["chat", "files", "edit", "full"] : ["chat", "files", "edit"];
+    const allow: HostPhoneRight[] = ["chat", "files", "edit"];
+    if (full) allow.push("full");
+    if (phone.rights.includes("clients")) allow.push("clients");
     setBusy(true);
     setActionError("");
     try {
@@ -310,6 +312,22 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
       if (missed.length && current(machineId)) {
         setActionError(`Couldn't change it on ${listed(missed)}. Try again when ${missed.length > 1 ? "they are" : "it is"} on.`);
       }
+    } catch (reason) {
+      failed(machineId, reason);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** Only on the computer the person is looking at: each has its own client projects. */
+  const showClients = async (phone: HostPhones["phones"][number], show: boolean) => {
+    const machineId = chosen;
+    const allow: HostPhoneRight[] = phone.rights.filter(right => right !== "clients");
+    if (show) allow.push("clients");
+    setBusy(true);
+    setActionError("");
+    try {
+      await change(machineId, "phones.allow", { id: phone.id, allow });
     } catch (reason) {
       failed(machineId, reason);
     } finally {
@@ -452,6 +470,18 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                     />
                     Full control: add projects and use the terminal
                   </label>
+                  {phones.clients || phone.rights.includes("clients") ? (
+                    <label className="mt-2 flex w-fit items-start gap-2 text-[12px] text-content/70">
+                      <input
+                        type="checkbox"
+                        aria-label={`Client projects on ${phone.name}`}
+                        checked={phone.rights.includes("clients")}
+                        disabled={busy}
+                        onChange={event => void showClients(phone, event.target.checked)}
+                      />
+                      Client projects: show the ones on this computer
+                    </label>
+                  ) : null}
                 </div>
                 <button
                   type="button"

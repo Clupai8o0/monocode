@@ -99,8 +99,9 @@ export const SESSION_WATCH_MAX_MS = 25_000;
 /** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
 export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
 
-/** What a phone connected through a relay may do besides reading. `full`: also add projects and use the terminal. */
-export type HostPhoneRight = "chat" | "files" | "edit" | "full";
+/** What a phone connected through a relay may do besides reading. `full`: also add projects and use the terminal.
+ * `clients`: also see this machine's client projects. Full control doesn't include it. */
+export type HostPhoneRight = "chat" | "files" | "edit" | "full" | "clients";
 /** A phone on another machine: that machine's room (relay/PROTOCOL.md) and the id the phone has there. `guess`: a code
  * led there, but the phone hasn't said it arrived. */
 export type HostPhonePlace = { room: string; device: string; guess?: true };
@@ -140,6 +141,8 @@ export type HostPhones = {
   removals?: HostPhoneRemoval[];
   /** Folders no phone may see. */
   hidden: string[];
+  /** It has client projects, which only a phone with `clients` sees. */
+  clients?: true;
 };
 /** Answers `phones.code`: the link a QR holds. It works once, for `lasts` milliseconds. The time left is given too
  * because two computers' clocks differ. */

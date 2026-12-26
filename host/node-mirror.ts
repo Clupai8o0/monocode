@@ -84,24 +84,41 @@ function splitId(id: string) {
   return { nodeId: id.slice(5, separator), local: id.slice(separator + 1) };
 }
 
-function checkPath(cwd: unknown): string {
+/** `clients`: only for the window on this computer, so a client project never leaves it for another one. */
+function checkPath(cwd: unknown, clients: boolean): string {
   const path = identifier(cwd, "working directory", 4096);
-  if (isClientPath(path)) throw new Error("Client projects cannot be mirrored");
+  if (!clients && isClientPath(path)) throw new Error("Client projects cannot be mirrored");
   return path;
 }
 
-function readProjects(input: unknown): HostProject[] {
+/** What a window sends right after client projects were switched off, before it heard of it. */
+export function withoutClients(params: Params): Params {
+  const isClient = (...folders: unknown[]) => folders.some((folder) => typeof folder === "string" && isClientPath(folder));
+  const { projects, sessions } = params as { projects: HostProject[]; sessions: unknown };
+  const gone = new Set(projects.filter((project) => isClient(project?.cwd)).map(({ id }) => id));
+  return {
+    ...params,
+    projects: projects.filter((project) => !gone.has(project?.id)),
+    sessions: !Array.isArray(sessions) ? sessions : (sessions as Partial<Entry>[]).filter((entry) => {
+      const { summary, content } = entry ?? {};
+      return !(summary && gone.has(summary.projectId)) && !isClient(
+        summary?.cwd, summary?.worktreeCwd, content?.session?.cwd, content?.session?.worktreeCwd);
+    }),
+  };
+}
+
+function readProjects(input: unknown, clients: boolean): HostProject[] {
   if (!Array.isArray(input)) throw new Error("Invalid node projects");
   const ids = new Set<string>();
   return input.map((project) => {
     const id = identifier(project?.id, "project ID", 4096);
     if (ids.has(id)) throw new Error("Duplicate project ID");
     ids.add(id);
-    return { id, name: identifier(project.name, "project name", 512), cwd: checkPath(project.cwd) };
+    return { id, name: identifier(project.name, "project name", 512), cwd: checkPath(project.cwd, clients) };
   });
 }
 
-function checkEntry(entry: Entry, projects: Set<string>): void {
+function checkEntry(entry: Entry, projects: Set<string>, clients: boolean): void {
   if (!entry || typeof entry !== "object") throw new Error("Invalid node session");
   const { summary, content, contentKey } = entry;
   identifier(summary?.id, "session ID");
@@ -110,16 +127,16 @@ function checkEntry(entry: Entry, projects: Set<string>): void {
     !Number.isSafeInteger(summary.updatedAt) || !["idle", "running", "interrupted"].includes(summary.status)) {
     throw new Error("Invalid node session summary");
   }
-  if (summary.cwd !== undefined) checkPath(summary.cwd);
-  if (summary.worktreeCwd !== undefined) checkPath(summary.worktreeCwd);
+  if (summary.cwd !== undefined) checkPath(summary.cwd, clients);
+  if (summary.worktreeCwd !== undefined) checkPath(summary.worktreeCwd, clients);
   if (content === undefined) return;
   if (content?.projectId !== summary.projectId || content.session?.id !== summary.id ||
     !Array.isArray(content.session.blocks) ||
     !content.session.blocks.slice(0, -RECENT_BLOCKS).every(pendingApproval)) {
     throw new Error("Invalid session content or too many history blocks");
   }
-  checkPath(content.session.cwd);
-  if (content.session.worktreeCwd !== undefined) checkPath(content.session.worktreeCwd);
+  checkPath(content.session.cwd, clients);
+  if (content.session.worktreeCwd !== undefined) checkPath(content.session.worktreeCwd, clients);
 }
 
 function offlineMessage(node: NodeState): string {
@@ -163,12 +180,12 @@ export class NodeMirror {
       if (!Number.isSafeInteger(saved.revision)) throw new Error("Invalid mirror revision");
       const nodes = new Map<string, NodeState>();
       for (const node of saved.nodes) {
-        const projects = readProjects(node.projects)
+        const projects = readProjects(node.projects, !!node.here)
           .map((project, index): NodeProject => ({ ...project, own: node.projects[index].own }));
         const ids = new Set(projects.map((project) => project.id));
         const sessions = new Map<string, Row>();
         for (const row of node.sessions) {
-          checkEntry(row, ids);
+          checkEntry(row, ids, !!node.here);
           sessions.set(row.summary.id, row);
         }
         nodes.set(nodeIdOf(node.nodeId), { ...node, projects, sessions });
@@ -288,12 +305,13 @@ export class NodeMirror {
     }
   }
 
-  /** `own` has the engine's project for each project of the window here. */
-  publish(params: Params, own?: ReadonlyMap<string, string>): { need: string[] } {
+  /** `own` has the engine's project for each project of the window here, and `clients` says whether that window may
+   * share client projects. */
+  publish(params: Params, own?: ReadonlyMap<string, string>, clients = false): { need: string[] } {
     if (this.closed) throw new Error("Host is stopping");
     const nodeId = nodeIdOf(params.nodeId);
     const name = identifier(params.name || "Mac", "node name", 256);
-    const projects = readProjects(params.projects).map((project): NodeProject => ({ ...project, own: own?.get(project.id) }));
+    const projects = readProjects(params.projects, clients).map((project): NodeProject => ({ ...project, own: own?.get(project.id) }));
     const ids = new Set(projects.map((project) => project.id));
     if (!Array.isArray(params.sessions) || params.sessions.length > 200) {
       throw new Error("A node can publish up to 200 sessions");
@@ -301,7 +319,7 @@ export class NodeMirror {
     const previous = this.nodes.get(nodeId);
     const sessions = new Map<string, Row>();
     for (const entry of params.sessions as Entry[]) {
-      checkEntry(entry, ids);
+      checkEntry(entry, ids, clients);
       const { summary, contentKey } = entry;
       const id = summary.id;
       if (sessions.has(id)) throw new Error("Duplicate session ID");

@@ -162,10 +162,11 @@ export class PhoneMachines {
     const times = (phone: Phone) => this.tried.get(`${id}\0${phone.id}`)?.times ?? 0;
     const [phone] = phones.filter(item => this.lacks(id, item, room)).sort((a, b) => times(a) - times(b));
     if (!phone) return;
-    const code = await this.ask<HostPhoneCode>(id, "phones.code", { allow: phone.rights });
+    const allow = passedOn(phone.rights);
+    const code = await this.ask<HostPhoneCode>(id, "phones.code", { allow });
     try {
       await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.offer",
-        { id: phone.id, link: code.link, lasts: code.lasts, allow: phone.rights });
+        { id: phone.id, link: code.link, lasts: code.lasts, allow });
     } catch (reason) {
       await this.ask(id, "phones.cancel", { secret: code.secret });
       throw reason;
@@ -177,8 +178,8 @@ export class PhoneMachines {
 }
 
 /**
- * What a phone may do goes with the phone, so it changes on the person's other computers too. A code it was given there
- * still has the old rights, so that one is stopped. Answers the names of those where it couldn't be changed.
+ * What a phone may do goes with the phone, so it changes on the person's other computers too, except whether it sees the
+ * client projects there. A code it was given there still has the old rights, so that one is stopped. Answers the names of those where it couldn't be changed.
  */
 export async function allowOnOthers(
   ask: Ask, others: readonly RemoteMachine[], phone: Phone, allow: readonly HostPhoneRight[],
@@ -214,7 +215,10 @@ export async function allowOnOthers(
         else await ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue });
       }
       for (const device of devices) {
-        if (there.phones.some(other => other.id === device)) await ask(id, "phones.allow", { id: device, allow });
+        const known = there.phones.find(other => other.id === device);
+        if (!known) continue;
+        const sees = known.rights.filter(right => right === "clients");
+        await ask(id, "phones.allow", { id: device, allow: [...passedOn(allow), ...sees] });
       }
     } catch (reason) {
       console.warn("[phones] Could not change the phone on", name, reason);
@@ -232,6 +236,9 @@ function cameBack(there: HostPhones, clue: HostPhoneRemoval) {
   const age = there.phones.find(phone => phone.id === clue.device)?.age;
   return age !== undefined && age >= 0 && age < Date.now() - clue.at;
 }
+
+/** Client projects are shown per computer, so that is never passed on. An older engine doesn't know the word either. */
+const passedOn = (rights: readonly HostPhoneRight[]) => rights.filter(right => right !== "clients");
 
 const lives = (phone: Phone, room: string) => !!phone.machines?.some(place => place.room === room && !place.guess);
 

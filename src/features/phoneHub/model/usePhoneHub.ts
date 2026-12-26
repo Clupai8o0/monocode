@@ -11,8 +11,7 @@ import type { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import {
   listRuntimes, runtimeFor, subscribeRuntimeRegistry, usesSessionRuntime,
 } from "../../sessions/runtime/appRuntimes";
-import { portablePath } from "../../sync/model/projectKeys";
-import { pickSessions, shareable, type HubChat } from "./phoneHub";
+import { pickSessions, shareable, shareablePath, type HubChat } from "./phoneHub";
 import { startPublisher, type PublishedChat } from "./publisher";
 import { readPhoneHubConfig, updateHubStatus, usePhoneHubConfig } from "./settings";
 
@@ -31,7 +30,7 @@ function lastMessageAt(session: Session) {
 
 // Deduplicate within one publication only. A symlink can be repointed while
 // the app stays open. Check the current destination again before dispatch.
-function pathCheck() {
+function pathCheck(clients: boolean) {
   const checks = new Map<string, Promise<boolean>>();
   let home: Promise<string> | undefined;
   async function canonical(path: string) {
@@ -44,10 +43,10 @@ function pathCheck() {
     // canonicalize always removes the trailing /. even for an unaliased path.
     const directory = path + "/.";
     const resolved = await invoke<string>("operator_path_canonical", { path: directory });
-    return resolved !== directory && portablePath(resolved);
+    return resolved !== directory && shareablePath(resolved, clients);
   }
   function allowed(path: string) {
-    if (!portablePath(path)) return false;
+    if (!shareablePath(path, clients)) return false;
     let check = checks.get(path);
     if (!check) {
       check = canonical(path).catch(error => {
@@ -70,7 +69,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
   const savedPaths = new Map<string, Pick<Session, "cwd" | "worktreeCwd">>();
   let published: ReadonlyMap<string, PublishedChat> = new Map();
   const live = new Map<string, { session: Session; updatedAt: number }>();
-  let allowed = pathCheck();
+  let allowed = pathCheck(false);
   // With no paths this returns the native device name without running Git.
   const device = invoke<[string, unknown, unknown]>("sync_project_origins", { paths: [] })
     .then(([computer]) => computer ? "Mac · " + computer : "Mac")
@@ -86,11 +85,11 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
     }
   }
 
-  async function read() {
+  async function read(clients: boolean) {
     const { history, recents, loadedProjects } = workspace();
     const paths = new Set([
       ...recents.map(project => project.path), ...loadPinnedProjects(), ...store.snapshot().map(s => s.cwd),
-    ].filter(portablePath));
+    ].filter(path => shareablePath(path, clients)));
     // The sidebar owns visited projects. Only read the missing lists, once.
     for (const [id, previous] of live) {
       if (!store.session(id)) {
@@ -133,8 +132,8 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
         runtime: usesSessionRuntime(session, false) ? runtimeFor(id)?.snapshot() : undefined,
       });
     }
-    const eligible = pickSessions([...chats.values()], now);
-    allowed = pathCheck();
+    const eligible = pickSessions([...chats.values()], now, clients);
+    allowed = pathCheck(clients);
     const safe = await Promise.all(eligible.map(async ({ row, session }) => {
       const source = session ?? savedPaths.get(row.id);
       const previous = published.get(row.id)?.paths;
@@ -146,16 +145,16 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
     };
   }
 
-  async function load(id: string) {
+  async function load(id: string, clients: boolean) {
     const session = await peekSession(id);
     if (!session || session.id !== id) return null;
     savedPaths.set(id, { cwd: session.cwd, worktreeCwd: session.worktreeCwd });
-    return shareable(session) && await allowed(session) ? session : null;
+    return shareable(session, clients) && await allowed(session) ? session : null;
   }
 
-  async function runtime(id: string, published: HostSessionSummary) {
+  async function runtime(id: string, published: HostSessionSummary, clients: boolean) {
     const current = store.session(id);
-    if (!current || !await pathCheck()(current)) return undefined;
+    if (!current || !await pathCheck(clients)(current)) return undefined;
     const session = store.session(id);
     if (!session || !usesSessionRuntime(session, false) || session.ephemeral || session.inboxAsk ||
       session.cwd !== current.cwd || session.worktreeCwd !== current.worktreeCwd ||

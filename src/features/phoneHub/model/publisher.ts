@@ -19,10 +19,11 @@ type Options = {
   machineId: string;
   nodeId: string;
   request: (machineId: string, method: string, params: unknown) => Promise<unknown>;
-  read: () => Promise<{ name: string; chats: HubChat[] }>;
+  /** `clients` in these: a phone of this computer may see its client projects. */
+  read: (clients: boolean) => Promise<{ name: string; chats: HubChat[] }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
-  load: (id: string) => Promise<Session | null>;
-  runtime: (id: string, published: HostSessionSummary) => Runtime | undefined | Promise<Runtime | undefined>;
+  load: (id: string, clients: boolean) => Promise<Session | null>;
+  runtime: (id: string, published: HostSessionSummary, clients: boolean) => Runtime | undefined | Promise<Runtime | undefined>;
   saving: () => boolean;
   status: (status: HubStatus) => void;
 };
@@ -100,6 +101,8 @@ export function startPublisher(options: Options) {
   let computer = "Mac";
   let sending: Promise<unknown> | undefined;
   const here = machineId === LOCAL_ENGINE_MACHINE_ID || undefined;
+  /** What the engine here last said. Another computer never gets client projects, whatever it says. */
+  let clients = false;
   const errors = new Map<"publish" | "commands", string>();
 
   function report(channel: "publish" | "commands", failure?: string) {
@@ -118,7 +121,7 @@ export function startPublisher(options: Options) {
       return { accepted: false, error: "Open it on the Mac" };
     }
     const summary = commandTargets?.get(command.sessionId)?.summary;
-    const runtime = summary && await options.runtime(command.sessionId, summary);
+    const runtime = summary && await options.runtime(command.sessionId, summary, clients);
     if (signal.aborted) return;
     if (!runtime || !commandTargets?.has(command.sessionId)) {
       return { accepted: false, error: "Open it on the Mac to answer this chat" };
@@ -247,7 +250,7 @@ export function startPublisher(options: Options) {
       const leaving = retiring.get(machineId);
       if (leaving) await leaving;
       if (signal.aborted) return;
-      const { name, chats } = await options.read();
+      const { name, chats } = await options.read(clients);
       computer = name;
       const entries = new Map<string, HubEntry>();
       const next = new Map<string, PublishedChat>();
@@ -274,8 +277,8 @@ export function startPublisher(options: Options) {
         let source = chat;
         if (include && !chat.session) {
           try {
-            const session = await options.load(id);
-            if (!session || session.id !== id || !shareable(session)) continue;
+            const session = await options.load(id, clients);
+            if (!session || session.id !== id || !shareable(session, clients)) continue;
             source = { ...chat, session };
           } catch (error) {
             console.warn("[phoneHub] Could not read saved chat", id, error);
@@ -326,10 +329,15 @@ export function startPublisher(options: Options) {
       if (!polling) void poll();
       lastAttempt = Date.now();
       sending = request(machineId, "node.publish", params);
-      const result = await sending as { need: string[] };
+      const result = await sending as { need: string[]; clients?: true };
       if (signal.aborted) return;
       if (!Array.isArray(result.need)) throw new Error("Invalid publish receipt");
       sent = next;
+      const allowed = !!here && result.clients === true;
+      if (allowed !== clients) {
+        clients = allowed;
+        dirty = true;
+      }
       commandTargets = sent;
       options.onPublished?.(sent);
       waiting = new Map(ordered.filter(chat => deferred.has(chat.row.id)).map((chat, i) => [chat.row.id, i]));

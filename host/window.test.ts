@@ -11,6 +11,12 @@ import { RelayLink } from "./relay/link";
 import { createHostRpc } from "./server";
 import { HostStore, type HostDevice } from "./store";
 
+const home = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:os", async (original) => {
+  const os = await original<typeof import("node:os")>();
+  return { ...os, homedir: () => home.path || os.homedir() };
+});
+
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   vi.useRealTimers();
@@ -19,6 +25,7 @@ afterEach(async () => {
 
 function setup() {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "monocode-window-")));
+  home.path = directory;
   const store = new HostStore(join(directory, "host.db"));
   const start = () => {
     const engine = new HostEngine(store, {
@@ -36,7 +43,7 @@ function setup() {
       return result;
     };
     const phone = store.usePhoneCode(store.addPhoneCode(["chat", "files"]).secret, `key-${Math.random()}`, "Phone")!;
-    return { engine, link, window: as(() => ({ id: "window", name: "Window" })), phone: as(() => store.phone({ id: phone.id })) };
+    return { engine, link, as, window: as(() => ({ id: "window", name: "Window" })), phone: as(() => store.phone({ id: phone.id })) };
   };
   let running = start();
   cleanups.push(async () => {
@@ -242,12 +249,44 @@ it("never hands the window what a removed phone asked for", async () => {
 });
 
 it("never makes a project of a client's folder", async () => {
-  const { window, folder, store, directory } = setup();
+  const { window, folder, store, directory, engine } = setup();
   const client = folder("Documents/projects/upwork/acme");
   symlinkSync(client, join(directory, "link"));
-  await expect(window("node.publish", shared(client))).rejects.toThrow("Client projects cannot be mirrored");
+  // Left out, not refused: the window may not have heard yet that it was switched off.
+  expect(await window("node.publish", shared(client))).toEqual({ need: [] });
+  expect(await window("node.publish", { ...shared(folder("open"), { worktreeCwd: client }) })).toEqual({ need: [] });
+  expect(engine.mirror.windowChats()).toEqual([]);
+  await expect(window("node.publish", { ...shared(client), here: undefined })).rejects.toThrow("Client projects cannot be mirrored");
   await window("node.publish", shared(join(directory, "link")));
-  expect(store.windowProjects()).toEqual([]);
+  expect(store.windowProjects().map(({ cwd }) => cwd)).toEqual([join(directory, "open")]);
+});
+
+it("shows the window's client chats only to a phone that may see them, until it may not", async () => {
+  const { window, phone, folder, store, restart } = setup();
+  const client = folder("Documents/projects/upwork/acme");
+  const [first] = store.devices();
+  const other = store.usePhoneCode(store.addPhoneCode(["chat", "files", "edit", "full"]).secret, "key-other", "Other")!;
+  await window("phones.allow", { id: first.id, allow: ["chat", "files", "clients"] });
+  expect(await window("node.publish", shared(client))).toEqual({ need: [], clients: true });
+  const list = await phone("chats.list");
+  expect(list.projects).toMatchObject([{ cwd: client }]);
+  expect(list.ids).toHaveLength(1);
+  expect((await phone("sessions.sync", { sessionId: list.ids[0] })).kind).toBe("snapshot");
+  expect(await phone("files.list", { projectId: list.projects[0].id, path: "" })).toBeTruthy();
+
+  // It also comes back from the disk, for the same phone alone.
+  const next = await restart();
+  const as = (id: string) => next.engine && next.as(() => store.phone({ id }));
+  expect((await as(first.id)("chats.list")).ids).toEqual(list.ids);
+  expect((await as(other.id)("chats.list"))).toMatchObject({ projects: [], ids: [] });
+  await expect(as(other.id)("sessions.sync", { sessionId: list.ids[0] })).rejects.toThrow("Session not found");
+
+  await next.window("phones.allow", { id: first.id, allow: ["chat", "files", "edit", "full"] });
+  expect((await as(first.id)("chats.list"))).toMatchObject({ projects: [], ids: [] });
+  await expect(as(first.id)("sessions.sync", { sessionId: list.ids[0] })).rejects.toThrow("Session not found");
+  await expect(as(first.id)("files.list", { projectId: list.projects[0].id, path: "" })).rejects.toThrow("Project is not registered");
+  expect(await next.window("node.publish", shared(client))).toEqual({ need: [] });
+  expect(next.engine.mirror.windowChats()).toEqual([]);
 });
 
 it("manages phones for the window", async () => {
@@ -399,7 +438,7 @@ it("changes what a phone may do", async () => {
   const [{ id }] = store.devices();
   const before = await phone("chats.list");
   expect(before.rights).toEqual(["chat", "files"]);
-  expect((await window("chats.list")).rights).toEqual(["chat", "files", "edit", "full"]);
+  expect((await window("chats.list")).rights).toEqual(["chat", "files", "edit", "full", "clients"]);
   expect((await window("phones.allow", { id, allow: ["full"] })).phones[0].rights).toEqual(["chat", "files", "edit", "full"]);
   // Its list moved, so a phone that is waiting for news hears it.
   const after = await phone("chats.list");

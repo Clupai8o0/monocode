@@ -42,7 +42,7 @@ function setup(publisher = startPublisher) {
   );
   const status = vi.fn();
   const saving = vi.fn(() => false);
-  const read = vi.fn(async (): Promise<{ name: string; chats: HubChat[] }> => ({ name: "Mac", chats: [{ row, session }] }));
+  const read = vi.fn(async (_clients: boolean): Promise<{ name: string; chats: HubChat[] }> => ({ name: "Mac", chats: [{ row, session }] }));
   const start = (load: () => Promise<Session> = async () => session) => publisher({
     machineId: "hub", nodeId: "mac", request, runtime, status, saving, read, load,
   });
@@ -64,6 +64,39 @@ it("doesn't starve smaller chats behind a single oversized snapshot", async () =
   expect(publish).toHaveBeenCalledTimes(1);
   expect(publish.mock.calls[0][0].sessions[0].content?.session.blocks).toEqual(huge.blocks.slice(1));
   expect(publish.mock.calls[0][0].sessions[1].content?.session.id).toBe("small");
+  hub.stop();
+});
+
+it("shares client projects only while the engine here says a phone may see them", async () => {
+  const { publish, request, runtime, status, saving, read } = setup();
+  const client = { ...row, id: "client", cwd: "/Users/me/Documents/projects/upwork/acme" };
+  const answers = publish as unknown as { mockResolvedValue: (value: { need: string[]; clients?: true }) => void };
+  const run = (machineId: string) => startPublisher({
+    machineId, nodeId: "mac", request, runtime, status, saving, read, load: async () => ({ ...session, ...client }),
+  });
+  read.mockResolvedValue({ name: "Mac", chats: [{ row: client }] });
+  const last = () => publish.mock.calls[publish.mock.calls.length - 1][0].sessions.map(({ summary }) => summary.id);
+  answers.mockResolvedValue({ need: [], clients: true });
+
+  // Another computer can say so, but doesn't get them.
+  const other = run("hub");
+  await tick(20_000);
+  expect(read.mock.calls.every(([clients]) => clients === false)).toBe(true);
+  expect(last()).toEqual([]);
+  other.stop();
+
+  read.mockClear();
+  const hub = run("local-engine");
+  await tick();
+  expect(last()).toEqual([]);
+  await tick(1000);
+  expect(read.mock.calls).toEqual([[false], [true]]);
+  expect(last()).toEqual(["client"]);
+
+  answers.mockResolvedValue({ need: [] });
+  await tick(15_000);
+  await tick(1000);
+  expect(read.mock.calls[read.mock.calls.length - 1]).toEqual([false]);
   hub.stop();
 });
 

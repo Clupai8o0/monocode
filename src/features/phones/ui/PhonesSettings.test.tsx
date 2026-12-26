@@ -474,6 +474,52 @@ it("gives a phone full control, and takes it away on every computer it is on", a
   expect(container.textContent).not.toContain("Couldn't change it");
 });
 
+it("shows client projects only on the computer where the person asks for it", async () => {
+  list = [mac, vivo];
+  able = new Set([mac.id, vivo.id]);
+  const rights: HostPhoneRight[] = ["chat"];
+  store[mac.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example", room: "mac-room", clients: true,
+    phones: [{ id: "pixel", name: "Pixel", rights, online: true, machines: [{ room: "vivo-room", device: "there" }] }],
+  };
+  store[vivo.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example", room: "vivo-room",
+    phones: [{ id: "there", name: "Pixel", rights: ["chat", "clients"], online: true }],
+  };
+  await render();
+  await settle();
+  const box = () => checkbox("Client projects on Pixel")!;
+  expect(box().checked).toBe(false);
+  await act(async () => box().click());
+  await settle();
+  expect(box().checked).toBe(true);
+  expect(sent("phones.allow").map(({ machineId, params }) => [machineId, params])).toEqual([
+    [mac.id, { id: "pixel", allow: ["chat", "clients"] }],
+  ]);
+
+  // Full control changes everywhere, and leaves this as it is on each.
+  await act(async () => checkbox("Full control for Pixel")!.click());
+  await settle();
+  expect(sent("phones.allow", mac.id)[1]?.params).toEqual({ id: "pixel", allow: ["chat", "files", "edit", "full", "clients"] });
+  expect(sent("phones.allow", vivo.id)[0]?.params).toEqual({ id: "there", allow: ["chat", "files", "edit", "full", "clients"] });
+  await act(async () => box().click());
+  await settle();
+  expect(sent("phones.allow", mac.id)[2]?.params).toEqual({ id: "pixel", allow: ["chat", "files", "edit", "full"] });
+  expect(sent("phones.allow", vivo.id)).toHaveLength(1);
+});
+
+it("offers no switch for client projects on a computer without any", async () => {
+  able.add(mac.id);
+  store[mac.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example",
+    phones: [{ id: "pixel", name: "Pixel", rights: ["chat", "full"], online: true }],
+  };
+  await render();
+  await settle();
+  expect(checkbox("Full control for Pixel")).toBeTruthy();
+  expect(checkbox("Client projects on Pixel")).toBeFalsy();
+});
+
 it("makes a code for full control only when asked, and says what that means", async () => {
   able.add(mac.id);
   store[mac.id] = { ...blank(), state: "connected", relay: "https://relay.example" };

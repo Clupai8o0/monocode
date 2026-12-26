@@ -8,10 +8,12 @@ import type { NodeMirror } from "./node-mirror";
 import type { HostStore, PhoneRight } from "./store";
 
 type Params = Record<string, unknown>;
+/** `clients` is about what a phone sees, not about what it may do. */
+type Method = Exclude<PhoneRight, "clients">;
 
 /** What a phone needs for each method. A method that is not here is refused,
  * so a new one stays off phones until somebody decides (access.test.ts). */
-export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">> = {
+export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = {
   "environment.describe": "read",
   "projects.list": "read",
   "models.list": "read",
@@ -91,7 +93,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "phones.hide": "never",
 };
 
-const WHAT: Record<PhoneRight, string> = {
+const WHAT: Record<Method, string> = {
   chat: "send messages",
   files: "open files",
   edit: "change files",
@@ -126,6 +128,11 @@ function within(path: string, folder: string): boolean {
 /** A window may share a folder the way a shell writes it. */
 export function fromHome(path: string): string {
   return path.replace(/^~(?=\/|$)/, homedir());
+}
+
+/** Where the client projects are. A phone only sees them when the person says so at the computer. */
+export function clientFolder(): string {
+  return join(homedir(), "Documents/projects/upwork");
 }
 
 /** The disk's own number for a file or folder: the same one however its path is written. */
@@ -217,6 +224,7 @@ function repoNames(path: string): string[] {
  * taken away counts from the next one. It limits what the phone can ask for. An
  * agent that a phone may talk to can still read whatever this user can. */
 export class PhoneAccess {
+  private readonly clients: boolean;
   private readonly folders: string[];
   private readonly roots: string[];
   /** Hidden folders inside a repository. Every checkout of it has the same one. */
@@ -231,7 +239,8 @@ export class PhoneAccess {
     private readonly nodes: Pick<NodeMirror, "folders" | "windowSummaries">,
     private readonly rights: readonly PhoneRight[],
   ) {
-    this.roots = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()];
+    this.clients = rights.includes("clients");
+    this.roots = [...(this.clients ? [] : [clientFolder()]), ...store.hiddenFolders()];
     this.folders = this.roots.flatMap((folder) => {
       const actual = real(folder);
       const own = identity(actual);
@@ -251,7 +260,7 @@ export class PhoneAccess {
       const around = checkout(actual);
       const inside = around && spelling(relative(around.root, actual));
       hidden = [path, actual, ...(around?.home ? [around.home] : [])].some((place) =>
-        isClientPath(place) || BY_NUMBER.test(place) || this.leadsToHidden(place) ||
+        this.isClient(place) || BY_NUMBER.test(place) || this.leadsToHidden(place) ||
         this.folders.some((hiding) => within(spelling(place), hiding))) ||
         this.parts.some((part) => part.shared === around?.shared && within(inside!, part.inside)) ||
         // ".." after a link leads elsewhere for the disk than for whoever only reads the text.
@@ -259,6 +268,10 @@ export class PhoneAccess {
       this.known.set(folder, hidden);
     }
     return hidden;
+  }
+
+  private isClient(path: string): boolean {
+    return !this.clients && isClientPath(path);
   }
 
   /** Whether this or a folder around it is a hidden one, whatever its path says. */
@@ -275,7 +288,7 @@ export class PhoneAccess {
 
   /** Whether a repository, by its path on its server, is one of those kept in a hidden folder. */
   hidesRepo(name: string): boolean {
-    return isClientPath(`/${name}`)
+    return this.isClient(`/${name}`)
       || repoNames(name).some((path) => this.repos().has(path) || this.repos().has(path.split("/").at(-1)!));
   }
 
@@ -396,7 +409,7 @@ export class PhoneAccess {
   /** Git names other checkouts in its errors. */
   trimError(message: string): string {
     const text = spelling(message);
-    return isClientPath(message) || this.folders.some((folder) => text.includes(folder))
+    return this.isClient(message) || this.folders.some((folder) => text.includes(folder))
       ? "This didn't work. The computer can show why"
       : message;
   }
