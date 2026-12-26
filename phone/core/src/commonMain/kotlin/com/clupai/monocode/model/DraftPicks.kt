@@ -45,7 +45,8 @@ class DraftPicks
         }
         owners.remove(label)
         val lines = draft.split('\n').toMutableList()
-        val index = lines.indexOfFirst { it.removeSuffix("\r") == label }
+        // A pick goes in at the end, so of two equal lines the first is the one the person wrote.
+        val index = lines.indexOfLast { it.removeSuffix("\r") == label }
         if (index == -1) {
             return draft
         }

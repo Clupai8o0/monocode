@@ -72,6 +72,8 @@ fun parseMarkdown(text: String): List<MdBlock>
     val blocks = mutableListOf<MdBlock>()
     val parents = ArrayDeque<ListItem>()
     val tasks = mutableListOf<ListItem>()
+    // Whether plain text on the next line still belongs to the item above it.
+    var open = false
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
@@ -81,15 +83,16 @@ fun parseMarkdown(text: String): List<MdBlock>
         }
 
         val item = LIST_LINE.matchEntire(line)
-        val fence = matchFenceOpen(line)
+        val fence = matchFenceOpen(line, parents.isNotEmpty())
         val heading = HEADING_LINE.matchEntire(line)
         val quote = QUOTE_LINE.matchEntire(line)
-        if (item != null || fence != null || heading != null || quote != null || (i > 0 && lines[i - 1].isBlank())) {
+        if (item != null || fence != null || heading != null || quote != null || !open || lines[i - 1].isBlank()) {
             val indent = line.indexOfFirst { !it.isWhitespace() }
             while (parents.isNotEmpty() && parents.last().indent >= indent) {
                 parents.removeLast()
             }
         }
+        open = item != null
         if (item != null) {
             val (spaces, number, raw) = item.destructured
             val task = TASK.matchEntire(raw)
@@ -109,11 +112,11 @@ fun parseMarkdown(text: String): List<MdBlock>
         }
 
         if (fence != null) {
-            val (fenceChar, fenceLen, lang) = fence
+            val (fenceChar, fenceLen, lang, indent) = fence
             i++
             val codeLines = mutableListOf<String>()
-            while (i < lines.size && !isFenceClose(lines[i], fenceChar, fenceLen)) {
-                codeLines.add(lines[i])
+            while (i < lines.size && !isFenceClose(lines[i], fenceChar, fenceLen, indent)) {
+                codeLines.add(lines[i].unindent(indent))
                 i++
             }
             if (i < lines.size) {
@@ -147,7 +150,7 @@ fun parseMarkdown(text: String): List<MdBlock>
         i++
         while (i < lines.size) {
             val next = lines[i]
-            if (next.isBlank() || isBlockStart(next)) {
+            if (next.isBlank() || isBlockStart(next, parents.isNotEmpty())) {
                 break
             }
             paraLines.add(next)
@@ -155,11 +158,16 @@ fun parseMarkdown(text: String): List<MdBlock>
         }
         val parent = parents.lastOrNull()
         if (parent != null) {
-            for (part in paraLines) {
-                parent.source.append(' ').append(part.trim())
-            }
-            if (blocks[parent.index] is MdBlock.Task) {
-                continue
+            open = true
+            val task = blocks[parent.index] is MdBlock.Task
+            // Text below code or a nested list keeps its place instead of joining the choice above.
+            if (!task || parent.index == blocks.lastIndex) {
+                for (part in paraLines) {
+                    parent.source.append(' ').append(part.trim())
+                }
+                if (task) {
+                    continue
+                }
             }
         }
         blocks.add(MdBlock.Paragraph(spans = parseInline(paraLines.joinToString("\n"))))
@@ -171,24 +179,29 @@ fun parseMarkdown(text: String): List<MdBlock>
     return blocks
 }
 
-private data class FenceOpen(val char: Char, val length: Int, val lang: String?)
+/** [indent] is how far a fence deep in a list stands in, and 0 for one that stands where any fence can. */
+private data class FenceOpen(val char: Char, val length: Int, val lang: String?, val indent: Int)
 
-private fun matchFenceOpen(line: String): FenceOpen?
+private fun String.unindent(most: Int): String = drop(takeWhile { it == ' ' }.length.coerceAtMost(most))
+
+private fun matchFenceOpen(line: String, inList: Boolean): FenceOpen?
 {
-    val match = FENCE_OPEN.matchEntire(line) ?: return null
+    val spaces = line.takeWhile { it == ' ' }.length
+    val indent = if (inList && spaces > 3) spaces else 0
+    val match = FENCE_OPEN.matchEntire(line.drop(indent)) ?: return null
     val marker = match.groupValues[1]
     val info = match.groupValues[2]
     if (marker[0] == '`' && info.contains('`')) {
         return null
     }
     val lang = info.trim().takeIf { it.isNotEmpty() }
-    return FenceOpen(char = marker[0], length = marker.length, lang = lang)
+    return FenceOpen(char = marker[0], length = marker.length, lang = lang, indent = indent)
 }
 
-private fun isFenceClose(line: String, fenceChar: Char, fenceLen: Int): Boolean
+private fun isFenceClose(line: String, fenceChar: Char, fenceLen: Int, indent: Int): Boolean
 {
     var idx = 0
-    while (idx < line.length && idx < 3 && line[idx] == ' ') {
+    while (idx < line.length && idx < indent + 3 && line[idx] == ' ') {
         idx++
     }
     var count = 0
@@ -208,9 +221,9 @@ private fun isFenceClose(line: String, fenceChar: Char, fenceLen: Int): Boolean
     return true
 }
 
-private fun isBlockStart(line: String): Boolean
+private fun isBlockStart(line: String, inList: Boolean): Boolean
 {
-    return matchFenceOpen(line) != null ||
+    return matchFenceOpen(line, inList) != null ||
         HEADING_LINE.matches(line) ||
         QUOTE_LINE.matches(line) ||
         LIST_LINE.matches(line)

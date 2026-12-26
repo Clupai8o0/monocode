@@ -186,7 +186,8 @@ private fun TaskRow(
         Modifier.fillMaxWidth().testTag("task-box")
             .tap(enabled = onPick != null, role = Role.Checkbox) {
                 if (onPick != null) {
-                    onPick(key, task.pick, !on)
+                    // Read now: a second quick tap can come before the first one is drawn.
+                    onPick(key, task.pick, !(picks?.ticked?.value?.get(key) ?: task.checked))
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 }
             }

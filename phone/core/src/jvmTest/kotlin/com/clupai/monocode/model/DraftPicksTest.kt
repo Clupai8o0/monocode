@@ -66,6 +66,15 @@ class DraftPicksTest
     }
 
     @Test
+    fun anEqualLineTypedAheadStaysAndTheTappedOneGoes()
+    {
+        val line = picks.pick("a", "Ship", true, "Keep")
+        assertEquals("Keep\nShip", line)
+        picks.update("Ship\n\n$line")
+        assertEquals("Ship\n\nKeep", picks.pick("a", "Ship", false, "Ship\n\n$line"))
+    }
+
+    @Test
     fun aRefusalAndFurtherTypingSurviveAnUntick()
     {
         val line = picks.pick("a", "Run tests", true, "Keep")

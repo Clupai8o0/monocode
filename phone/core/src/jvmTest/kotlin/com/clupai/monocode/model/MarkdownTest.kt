@@ -227,6 +227,26 @@ class MarkdownTest
     }
 
     @Test
+    fun textAfterCodeInAChoiceIsNotPartOfIt()
+    {
+        val blocks = parseMarkdown("- [ ] Ship\n  ~~~\n  cmd\n  ~~~\nDo not ship yet.\n- [ ] Wait")
+        assertEquals(listOf("Ship", "Wait"), blocks.filterIsInstance<MdBlock.Task>().map { it.pick })
+        assertEquals(MdBlock.Paragraph(listOf(MdSpan.Plain("Do not ship yet."))), blocks[2])
+        val inside = parseMarkdown("- [ ] Ship\n  ~~~\n  cmd\n  ~~~\n  after that")
+        assertEquals("Ship", (inside.first() as MdBlock.Task).pick)
+        assertEquals(MdBlock.Paragraph(listOf(MdSpan.Plain("  after that"))), inside.last())
+    }
+
+    @Test
+    fun codeDeepInAListKeepsItsBoxesAsCode()
+    {
+        val blocks = parseMarkdown("1. Write it like\n   - this\n     ```md\n     - [ ] Box\n       deeper\n     ```\n- [ ] Real")
+        assertEquals(MdBlock.Code("md", "- [ ] Box\n  deeper"), blocks[2])
+        assertEquals(listOf("Real"), blocks.filterIsInstance<MdBlock.Task>().map { it.pick })
+        assertEquals(listOf(MdBlock.Paragraph(listOf(MdSpan.Plain("    ```")))), parseMarkdown("    ```"))
+    }
+
+    @Test
     fun numberedQuestionsKeepTheirIndentationAcrossSiblings()
     {
         val blocks = parseMarkdown("- Outer?\n  1. Inner?\n    - [ ] Yes\n  2. [ ] No")

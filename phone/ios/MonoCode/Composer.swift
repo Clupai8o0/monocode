@@ -94,6 +94,8 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         // The field includes marked input the delegate may not have seen yet.
         let draft = field?.text ?? self.text
         let next = picks.pick(key: key, text: text, ticked: ticked, draft: draft)
+        // At once, so that a second quick tap sees the first.
+        feed.picks.ticked = picks.ticked.value
         if next != draft || next != self.text {
             replace(next)
         }
