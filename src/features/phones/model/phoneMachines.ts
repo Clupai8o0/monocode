@@ -162,7 +162,8 @@ export class PhoneMachines {
   private async visit(
     id: string, here: HostPhones, share: () => boolean, removals: Removal[], seen?: Snapshot,
   ): Promise<boolean> {
-    if (Date.now() < (this.resting.get(id) ?? 0)) return true;
+    // One that still has to answer gets its turn in the next round, so this one can end.
+    if (this.asking.has(id) || Date.now() < (this.resting.get(id) ?? 0)) return true;
     const sharing = () => share() && here.state !== "off" && !!here.relay;
     const room = this.room(id);
     const at = (clue: HostPhoneClue) => room === undefined || clue.room === room;

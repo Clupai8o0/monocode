@@ -662,15 +662,22 @@ it("doesn't let a computer that is asleep hold up a removal elsewhere", async ()
     return ask(id, method, params);
   });
   const machines = [mac, pi, cloud];
-  void looks.round(machines, () => true);
+  here().removals.push({ room: "cloud-room", device: "also" });
+  engines.cloud.phones = [phone("also")];
+  let over = false;
+  void looks.round(machines, () => true).then(() => {
+    over = true;
+  });
   await vi.advanceTimersByTimeAsync(4_000);
   expect(ids(pi.id)).toEqual([]);
+  expect(over).toBe(true);
   // What it says in the end still counts.
   here().phones = [phone("late")];
   await vi.advanceTimersByTimeAsync(100_000);
   void looks.round(machines, () => false);
   await vi.advanceTimersByTimeAsync(200_000);
   expect(ids(mac.id)).toEqual([]);
+  expect(ids(cloud.id)).toEqual([]);
 });
 
 it("leaves a server alone whose removal is for no computer in the list", async () => {
