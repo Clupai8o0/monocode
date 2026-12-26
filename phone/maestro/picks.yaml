@@ -11,6 +11,8 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - scrollUntilVisible:
     element:
       id: "chat-row-sess-3"
+    # Clear of the tab bar, which would take the tap.
+    centerElement: true
 - tapOn:
     id: "chat-row-sess-3"
 - extendedWaitUntil:

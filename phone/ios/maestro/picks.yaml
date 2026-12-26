@@ -1,0 +1,37 @@
+# The debug demo: a tap on a box in a reply puts its question and choice in the message box, a second tap takes it out.
+appId: com.clupai.monocode.next
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      id: "chat-row-sess-3"
+    # Clear of the tab bar, which would take the tap.
+    centerElement: true
+- tapOn:
+    id: "chat-row-sess-3"
+- extendedWaitUntil:
+    visible: "Ship now.*"
+    timeout: 5000
+- takeScreenshot: picks-01-empty
+- tapOn: "Ship now.*"
+- assertVisible:
+    id: "composer"
+    text: "Ship the phone cards now\\? Ship now: goes out today"
+- tapOn: "Projects: start with a folder"
+- takeScreenshot: picks-02-two
+- assertVisible:
+    id: "composer"
+    text: "Ship the phone cards now\\? Ship now: goes out today\nWhich view opens first\\? Projects: start with a folder"
+- tapOn:
+    id: "task-box"
+    index: 0
+- assertVisible:
+    id: "composer"
+    text: "Which view opens first\\? Projects: start with a folder"
+- takeScreenshot: picks-03-one-out
