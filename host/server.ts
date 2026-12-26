@@ -994,14 +994,24 @@ export function createHostRpc(
         !Array.isArray(input.params)
           ? (input.params as Record<string, unknown>)
           : {};
+      const asked = params;
+      /** What the phone may see now. Both can change while its request runs, for 25 seconds in a watch. */
+      const limits = (rights: HostDevice["rights"]) => JSON.stringify([rights, engine.store.hiddenFolders()]);
+      const before = device.rights && limits(device.rights);
       if (device.rights) {
         access = new PhoneAccess(engine.store, engine.mirror, device.rights);
         params = access.check(input.method, params);
+      } else if (engine.mirror.isHere(params.projectId) || engine.mirror.isHere(params.sessionId)) {
+        throw new Error("Not found on this machine");
       }
       let result = await dispatch(input.method, params, device, caller, signal, access);
       if (access) {
-        // A phone can be removed while its request runs, for 25 seconds in a watch.
-        if (input.method !== "devices.revokeSelf" && !caller.device()) return refused;
+        const now = caller.device();
+        if (input.method !== "devices.revokeSelf" && !now) return refused;
+        if (now?.rights && limits(now.rights) !== before) {
+          access = new PhoneAccess(engine.store, engine.mirror, now.rights);
+          access.check(input.method, asked);
+        }
         result = access.trim(input.method, result);
       }
       return { status: 200, body: JSON.stringify({ result }) };

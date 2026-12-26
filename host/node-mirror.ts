@@ -431,6 +431,13 @@ export class NodeMirror {
       })));
   }
 
+  /** Whether this project or chat is of the window on this computer. Only phones get its ids, so a computer that asks for
+   * one has them from somewhere else. */
+  isHere(id: unknown): boolean {
+    const key = typeof id === "string" ? splitId(id) : undefined;
+    return !!key && !!this.nodes.get(key.nodeId)?.here;
+  }
+
   /** The folders behind a project or chat, for what a phone may see. */
   folders({ projectId, sessionId }: { projectId?: string; sessionId?: string }): string[] {
     const key = splitId(projectId ?? sessionId ?? "");

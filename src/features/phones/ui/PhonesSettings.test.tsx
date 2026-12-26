@@ -169,7 +169,10 @@ beforeEach(() => {
       const next = structuredClone(store[machineId] ?? blank());
       const phone = next.phones.find(item => item.id === params.id);
       if (!phone) throw new Error("This phone is already gone");
-      phone.rights = params.allow as HostPhoneRight[];
+      const { allow = phone.rights, clients = phone.rights.includes("clients") } = params as {
+        allow?: HostPhoneRight[]; clients?: boolean;
+      };
+      phone.rights = [...allow.filter(right => right !== "clients"), ...(clients ? ["clients" as const] : [])];
       store[machineId] = next;
       return structuredClone(next);
     }
@@ -494,17 +497,18 @@ it("shows client projects only on the computer where the person asks for it", as
   await settle();
   expect(box().checked).toBe(true);
   expect(sent("phones.allow").map(({ machineId, params }) => [machineId, params])).toEqual([
-    [mac.id, { id: "pixel", allow: ["chat", "clients"] }],
+    [mac.id, { id: "pixel", clients: true }],
   ]);
 
   // Full control changes everywhere, and leaves this as it is on each.
   await act(async () => checkbox("Full control for Pixel")!.click());
   await settle();
-  expect(sent("phones.allow", mac.id)[1]?.params).toEqual({ id: "pixel", allow: ["chat", "files", "edit", "full", "clients"] });
-  expect(sent("phones.allow", vivo.id)[0]?.params).toEqual({ id: "there", allow: ["chat", "files", "edit", "full", "clients"] });
+  expect(sent("phones.allow", mac.id)[1]?.params).toEqual({ id: "pixel", allow: ["chat", "files", "edit", "full"] });
+  expect(sent("phones.allow", vivo.id)[0]?.params).toEqual({ id: "there", allow: ["chat", "files", "edit", "full"] });
+  expect(box().checked).toBe(true);
   await act(async () => box().click());
   await settle();
-  expect(sent("phones.allow", mac.id)[2]?.params).toEqual({ id: "pixel", allow: ["chat", "files", "edit", "full"] });
+  expect(sent("phones.allow", mac.id)[2]?.params).toEqual({ id: "pixel", clients: false });
   expect(sent("phones.allow", vivo.id)).toHaveLength(1);
 });
 

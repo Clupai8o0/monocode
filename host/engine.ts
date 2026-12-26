@@ -51,7 +51,7 @@ import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror, withoutClients } from "./node-mirror";
 import { accountEnv } from "./accounts";
-import { checkout, fromHome, real } from "./access";
+import { checkout, fromHome, PhoneAccess, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
 import { ProjectSources } from "./project-sources";
 import { Terminals } from "./terminals";
@@ -458,10 +458,18 @@ export class HostEngine {
   endUnallowed(): void {
     const having = new Set([...this.terminals.devices(), ...this.sources.devices()]);
     if (!having.size) return;
-    const allowed = new Set(this.store.devices()
-      .filter(({ rights }) => !rights || rights.includes("full")).map(({ id }) => id));
+    const allowed = new Map(this.store.devices()
+      .filter(({ rights }) => !rights || rights.includes("full")).map(({ id, rights }) => [id, rights]));
     for (const device of having) {
-      if (allowed.has(device)) continue;
+      if (allowed.has(device)) {
+        const rights = allowed.get(device);
+        const access = rights && new PhoneAccess(this.store, this.mirror, rights);
+        // One in a folder it may not see any more. This also ends a read that waits for output.
+        for (const { id, cwd } of access ? this.terminals.list(device) : []) {
+          if (access!.hides(cwd)) this.terminals.close(device, id);
+        }
+        continue;
+      }
       this.terminals.closeAll(device);
       void this.sources.stopAll(device);
     }

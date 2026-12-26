@@ -215,10 +215,7 @@ export async function allowOnOthers(
         else await ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue });
       }
       for (const device of devices) {
-        const known = there.phones.find(other => other.id === device);
-        if (!known) continue;
-        const sees = known.rights.filter(right => right === "clients");
-        await ask(id, "phones.allow", { id: device, allow: [...passedOn(allow), ...sees] });
+        if (there.phones.some(other => other.id === device)) await ask(id, "phones.allow", { id: device, allow });
       }
     } catch (reason) {
       console.warn("[phones] Could not change the phone on", name, reason);

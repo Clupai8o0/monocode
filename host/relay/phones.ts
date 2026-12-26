@@ -96,9 +96,15 @@ export function answerPhones(
     }
     case "phones.allow": {
       const id = String(params.id);
-      if (!Array.isArray(params.allow)) throw new Error("Invalid rights");
-      if (!store.phone({ id })) throw new Error("This phone is already gone");
-      store.setPhoneRights(id, parseRights(params.allow.join(",")));
+      const { allow, clients } = params;
+      if (allow === undefined ? typeof clients !== "boolean" : !Array.isArray(allow)) throw new Error("Invalid rights");
+      if (clients !== undefined && typeof clients !== "boolean") throw new Error("Invalid rights");
+      const known = store.phone({ id })?.rights;
+      if (!known) throw new Error("This phone is already gone");
+      // Each only changes itself, so a window with an old list can't switch the client projects on again.
+      const rights = allow === undefined ? known : parseRights((allow as unknown[]).join(","));
+      const sees = clients ?? known.includes("clients");
+      store.setPhoneRights(id, [...rights.filter((right) => right !== "clients"), ...(sees ? ["clients" as const] : [])]);
       break;
     }
     case "phones.offer":

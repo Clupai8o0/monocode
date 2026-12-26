@@ -266,7 +266,7 @@ it("shows the window's client chats only to a phone that may see them, until it 
   const client = folder("Documents/projects/upwork/acme");
   const [first] = store.devices();
   const other = store.usePhoneCode(store.addPhoneCode(["chat", "files", "edit", "full"]).secret, "key-other", "Other")!;
-  await window("phones.allow", { id: first.id, allow: ["chat", "files", "clients"] });
+  await window("phones.allow", { id: first.id, clients: true });
   expect(await window("node.publish", shared(client))).toEqual({ need: [], clients: true });
   const list = await phone("chats.list");
   expect(list.projects).toMatchObject([{ cwd: client }]);
@@ -281,7 +281,26 @@ it("shows the window's client chats only to a phone that may see them, until it 
   expect((await as(other.id)("chats.list"))).toMatchObject({ projects: [], ids: [] });
   await expect(as(other.id)("sessions.sync", { sessionId: list.ids[0] })).rejects.toThrow("Session not found");
 
-  await next.window("phones.allow", { id: first.id, allow: ["chat", "files", "edit", "full"] });
+  // The ids are for phones, so another computer that has one gets nothing for it.
+  for (const params of [{ sessionId: list.ids[0] }, { projectId: "node:here:p" }]) {
+    await expect(next.window(params.sessionId ? "sessions.sync" : "sessions.list", params)).rejects.toThrow("Not found");
+  }
+
+  // Full control changes nothing about it. What the phone waits for when it is switched off doesn't arrive.
+  expect((await next.window("phones.allow", { id: first.id, allow: ["full"] })).phones
+    .find((item: { id: string }) => item.id === first.id).rights).toEqual(["chat", "files", "edit", "full", "clients"]);
+  const place = { projectId: list.projects[0].id, cols: 80, rows: 24 };
+  const { id: terminal } = await as(first.id)("terminal.open", place);
+  let from = 0;
+  for (let quiet = false; !quiet;) {
+    const read = await as(first.id)("terminal.read", { id: terminal, from, timeoutMs: 700 });
+    quiet = read.next === from;
+    from = read.next;
+  }
+  const output = as(first.id)("terminal.read", { id: terminal, from, timeoutMs: 20_000 });
+  await next.window("phones.allow", { id: first.id, clients: false });
+  expect(await output).toMatchObject({ data: "", ended: true });
+  expect(next.engine.terminals.devices()).toEqual([]);
   expect((await as(first.id)("chats.list"))).toMatchObject({ projects: [], ids: [] });
   await expect(as(first.id)("sessions.sync", { sessionId: list.ids[0] })).rejects.toThrow("Session not found");
   await expect(as(first.id)("files.list", { projectId: list.projects[0].id, path: "" })).rejects.toThrow("Project is not registered");
@@ -446,6 +465,8 @@ it("changes what a phone may do", async () => {
   expect(after.listRevision).toBeGreaterThan(before.listRevision);
   await expect(phone("phones.allow", { id, allow: ["full"] })).rejects.toThrow("only be done on the computer");
   await expect(window("phones.allow", { id, allow: "full" })).rejects.toThrow("Invalid rights");
+  await expect(window("phones.allow", { id })).rejects.toThrow("Invalid rights");
+  await expect(window("phones.allow", { id, clients: "yes" })).rejects.toThrow("Invalid rights");
   await expect(window("phones.allow", { id, allow: ["admin"] })).rejects.toThrow('Unknown right "admin"');
   await expect(window("phones.allow", { id: "gone", allow: [] })).rejects.toThrow("already gone");
   expect((await window("phones.allow", { id, allow: [] })).phones[0].rights).toEqual([]);

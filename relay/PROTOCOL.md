@@ -157,7 +157,7 @@ Every phone can read chats. The rest are rights, set when the code is made and c
 | `clients` | see this machine's client projects. `full` doesn't include it |
 
 Client projects are those under `~/Documents/projects/upwork`. Without `clients` they are not there for the phone, whatever it asks.
-A folder hidden by hand stays hidden with it too. Each machine has its own switch: a code passed on (section 8) never has it, and a
+`phones.allow {id, clients}` switches it, and `phones.allow {id, allow}` leaves it as it is. A folder hidden by hand stays hidden with it too. Each machine has its own switch: a code passed on (section 8) never has it, and a
 MonoCode window shares client chats only with the engine on its own computer.
 
 Taking `full` away, or removing the phone, ends its terminals and running copies.

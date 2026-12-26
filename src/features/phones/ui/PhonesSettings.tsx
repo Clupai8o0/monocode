@@ -299,7 +299,6 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     const machineId = chosen;
     const allow: HostPhoneRight[] = ["chat", "files", "edit"];
     if (full) allow.push("full");
-    if (phone.rights.includes("clients")) allow.push("clients");
     setBusy(true);
     setActionError("");
     try {
@@ -322,12 +321,10 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   /** Only on the computer the person is looking at: each has its own client projects. */
   const showClients = async (phone: HostPhones["phones"][number], show: boolean) => {
     const machineId = chosen;
-    const allow: HostPhoneRight[] = phone.rights.filter(right => right !== "clients");
-    if (show) allow.push("clients");
     setBusy(true);
     setActionError("");
     try {
-      await change(machineId, "phones.allow", { id: phone.id, allow });
+      await change(machineId, "phones.allow", { id: phone.id, clients: show });
     } catch (reason) {
       failed(machineId, reason);
     } finally {

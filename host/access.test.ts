@@ -298,7 +298,7 @@ it("keeps a terminal to its phone, for as long as that one may have it", async (
   const waiting = call("terminal.read", { id: second, from, timeoutMs: 20_000 });
   store.setPhoneRights(device.id, ["chat"]);
   engine.endUnallowed();
-  expect((await waiting).result).toMatchObject({ data: "", ended: true });
+  expect(await waiting).toEqual({ status: 403, error: "This phone is not allowed to add projects or use the terminal" });
   expect((await call("terminal.read", { id: second, from, timeoutMs: 0 })).status).toBe(403);
 
   // The command line only changes the database.
@@ -390,6 +390,20 @@ it("shows client projects only to a phone that may see them, and never a folder 
   expect((await call("projects.open", { cwd: acme.path })).status).toBe(400);
   expect((await sees("projects.open", { cwd: acme.path })).status).toBe(200);
   expect((await sees("projects.open", { cwd: secret.path })).status).toBe(400);
+});
+
+it("answers with what the phone may see at the end of its request", async () => {
+  const { store, engine, repo, phone, directory } = setup();
+  home.path = directory;
+  const project = await engine.openProject(repo("Documents", "projects", "upwork", "acme").path);
+  const { device, call } = phone(PHONE_RIGHTS);
+  for (const [method, params] of [["projects.list", {}], ["files.read", { projectId: project.id, path: "note.txt" }]] as const) {
+    store.setPhoneRights(device.id, PHONE_RIGHTS);
+    const answer = call(method, params);
+    store.setPhoneRights(device.id, FULL);
+    const { result, error } = await answer;
+    expect(result ?? error, method).toEqual(method === "projects.list" ? [] : "Project is not registered on this machine");
+  }
 });
 
 it("doesn't let full control stand for seeing client projects", () => {
