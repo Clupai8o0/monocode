@@ -97,6 +97,48 @@
       "name": "02-one-unticked"
     },
     {
+      "do": "click",
+      "selector": "input.task-pick[aria-label=\"Gamma option\"]"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"**Recap**\\n- **Decisions for you:**\\n  - First screen?\\n    - [ ] Cards (recommended): answer right there\\n    - [ ] Plain list: more chats on screen\\n  - Dot bug on Android\\n    - [ ] Fix it (recommended): a small change\\n    - [ ] Leave it\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input.task-pick[aria-label=\"Leave it\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "input.task-pick[aria-label=\"Cards (recommended): answer right there\"]"
+    },
+    {
+      "do": "click",
+      "selector": "input.task-pick[aria-label=\"Leave it\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "First screen? Cards: answer right there\nDot bug on Android: Leave it",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-choices-with-questions"
+    },
+    {
       "do": "quit"
     }
   ]

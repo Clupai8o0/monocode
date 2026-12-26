@@ -154,6 +154,58 @@ describe("TaskPicksReply", () => {
     }
   });
 
+  it("adds a choice together with the question it answers", () => {
+    const events: AddToChatRequest[] = [];
+    const onAdd = (event: Event) => {
+      events.push((event as CustomEvent<AddToChatRequest>).detail);
+    };
+    window.addEventListener(ADD_TO_CHAT_EVENT, onAdd);
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            TaskPicksReply,
+            { blockId: "reply-3", sessionId: "session-9" },
+            createElement(AgentMarkdown, {
+              text: [
+                "- **Decisions for you:**",
+                "  - **First screen?**",
+                "    - [ ] Cards (recommended): answer right there",
+                "    - [ ] Leave it",
+                "  - Dot bug on Android:",
+                "    - [ ] Leave it",
+                "- **Decisions for you** (no rush):",
+                "  - [ ] Ask once",
+              ].join("\n"),
+            }),
+          ),
+        );
+      });
+      const boxes = container.querySelectorAll<HTMLInputElement>(
+        "input.task-pick",
+      );
+      expect(boxes).toHaveLength(4);
+      boxes.forEach((box) => act(() => box.click()));
+      act(() => boxes[1].click());
+      expect(events.map(({ text, mode }) => [mode, text])).toEqual([
+        ["line", "First screen? Cards: answer right there"],
+        ["line", "First screen? Leave it"],
+        ["line", "Dot bug on Android: Leave it"],
+        ["line", "Ask once"],
+        ["removeLine", "First screen? Leave it"],
+      ]);
+
+      // The question has no box, so clicking its words picks nothing.
+      const question = container.querySelector("li li")!;
+      act(() => {
+        question.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(events).toHaveLength(5);
+    } finally {
+      window.removeEventListener(ADD_TO_CHAT_EVENT, onAdd);
+    }
+  });
+
   it("disables checkboxes while streaming", () => {
     act(() => {
       root.render(

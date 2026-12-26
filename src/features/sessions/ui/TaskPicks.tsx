@@ -112,6 +112,7 @@ type MarkdownInputProps = ComponentProps<"input"> & {
   node?: unknown;
   "data-task-label"?: string;
   "data-task-occurrence"?: string | number;
+  "data-task-pick"?: string;
 };
 
 export function MarkdownTaskInput({
@@ -124,6 +125,7 @@ export function MarkdownTaskInput({
   onChange,
   "data-task-label": taskLabel,
   "data-task-occurrence": taskOccurrence,
+  "data-task-pick": taskPick,
   ...props
 }: MarkdownInputProps) {
   const reply = useContext(TaskPicksContext);
@@ -171,11 +173,12 @@ export function MarkdownTaskInput({
         const ticked = event.currentTarget.checked;
         setTaskPick(reply.blockId, key, ticked);
         const owner = `${reply.blockId}:${key}`;
+        const text = taskPick ?? taskLabel;
         if (typeof target === "function") {
-          target(taskLabel, owner, ticked);
+          target(text, owner, ticked);
         } else if (target) {
-          const mode = composerDraft(target).pick(taskLabel, owner, ticked);
-          if (mode) requestAddToChat(taskLabel, mode, target);
+          const mode = composerDraft(target).pick(text, owner, ticked);
+          if (mode) requestAddToChat(text, mode, target);
         }
       }}
     />

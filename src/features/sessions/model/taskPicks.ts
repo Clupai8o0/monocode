@@ -196,33 +196,53 @@ function ownItemText(nodes: ElementContent[]): string {
   return out;
 }
 
+function itemLabel(item: Element): string {
+  return ownItemText(item.children).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * What a tick puts in the message box: the choice with the question it answers,
+ * so "Leave it" still means something once it is out of the reply.
+ */
+export function pickText(label: string, question = ""): string {
+  const choice = label.replace(/\s*\(recommended\)/i, "").trim() || label;
+  const asked = question
+    .replace(/^decisions? for you\b\s*(\([^)]*\))?\s*[:.]?\s*/i, "")
+    .replace(/[\s:.]+$/, "");
+  if (!asked) return choice;
+  return asked.endsWith("?") ? `${asked} ${choice}` : `${asked}: ${choice}`;
+}
+
 /**
  * Labels each GFM task list checkbox with its item's collapsed own text
- * (excluding nested lists) and zero-based occurrence count within this tree.
+ * (excluding nested lists), its zero-based occurrence count within this tree,
+ * and the text a tick adds to the message box.
  */
 export function rehypeTaskLabels() {
   return (tree: Root) => {
     const counts = new Map<string, number>();
 
-    const walk = (parent: Root | Element) => {
+    const walk = (parent: Root | Element, owner?: Element) => {
       for (const child of parent.children) {
         if (child.type !== "element") continue;
         if (child.tagName === "li") {
           const input = findTaskCheckbox(child);
           if (input) {
-            const label = ownItemText(child.children)
-              .replace(/\s+/g, " ")
-              .trim();
+            const label = itemLabel(child);
             if (label) {
               const occurrence = counts.get(label) ?? 0;
               counts.set(label, occurrence + 1);
               input.properties ??= {};
               input.properties.dataTaskLabel = label;
               input.properties.dataTaskOccurrence = String(occurrence);
+              input.properties.dataTaskPick = pickText(
+                label,
+                owner && itemLabel(owner),
+              );
             }
           }
         }
-        walk(child);
+        walk(child, child.tagName === "li" ? child : owner);
       }
     };
 

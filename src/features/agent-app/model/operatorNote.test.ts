@@ -31,6 +31,14 @@ describe("operatorNote", () => {
     expect(note).not.toContain('pass `"project"`');
   });
 
+  it("tells every agent to give each decision its own clickable choices", () => {
+    for (const reason of ["default", "command", "mono"] as const) {
+      const note = operatorNote({ cli, reason });
+      expect(note).toContain("one `- [ ]` sub-item per choice");
+      expect(note).toContain("One choice per box");
+    }
+  });
+
   it("keeps the Mono and command openings", () => {
     expect(operatorNote({ cli, reason: "mono" })).toContain(
       "App access is always enabled in this thread.",
