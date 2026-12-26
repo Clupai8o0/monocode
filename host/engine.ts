@@ -362,6 +362,8 @@ export class HostEngine {
   private watches = new SessionWatches();
   readonly terminals = new Terminals();
   /** Shown in the window here too, like a project the command line opened. */
+  /** Projects left out of a phone's list because their folder was gone. */
+  private readonly missing = new Set<string>();
   readonly sources = new ProjectSources((cwd) => this.openProject(cwd, "cli"));
   /** The command line removes a phone in the database only. */
   private readonly rightsTimer = setInterval(() => this.endUnallowed(), 15_000).unref();
@@ -447,7 +449,8 @@ export class HostEngine {
     if (!(await stat(cwd)).isDirectory())
       throw new Error("Project path is not a directory");
     const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin, Date.now());
-    if (added || this.mirror.removedAt[project.id] !== undefined) this.listsChanged();
+    const back = this.missing.delete(project.id);
+    if (added || back || this.mirror.removedAt[project.id] !== undefined) this.listsChanged();
     return project;
   }
 
@@ -536,7 +539,10 @@ export class HostEngine {
     const exists = await Promise.all(projects.map(({ cwd }) =>
       stat(cwd).then(info => info.isDirectory(), () => false)));
     return projects.filter(({ id, createdAt }, i) => {
-      if (!exists[i]) return false;
+      if (!exists[i]) {
+        this.missing.add(id);
+        return false;
+      }
       const at = removed[id];
       return at === undefined || (createdAt ?? 0) > at || (activity?.get(id) ?? 0) > at ||
         this.mirror.windowSummaries(id).some(chat => chat.updatedAt > at);

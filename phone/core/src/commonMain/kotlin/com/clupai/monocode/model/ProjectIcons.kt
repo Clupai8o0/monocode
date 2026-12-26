@@ -36,6 +36,8 @@ internal class ProjectIcons(
         val failed = mutableMapOf<String, TimeMark>()
         val pending = mutableSetOf<String>()
         var request: Job? = null
+        /** When it was last served, so one that keeps timing out can't hold up the others. */
+        var turn = 0L
 
         fun disconnect()
         {
@@ -53,6 +55,7 @@ internal class ProjectIcons(
     private val changed = Channel<Unit>(Channel.CONFLATED)
     private var dirty = false
     private var awake = false
+    private var turns = 0L
 
     init {
         scope.launch {
@@ -64,7 +67,8 @@ internal class ProjectIcons(
                 if (!awake || dirty) {
                     continue
                 }
-                val machine = machines.values.firstOrNull { it.pending.isNotEmpty() } ?: continue
+                val machine = machines.values.filter { it.pending.isNotEmpty() }.minByOrNull { it.turn } ?: continue
+                machine.turn = ++turns
                 val hash = machine.pending.first()
                 machine.pending.remove(hash)
                 if (hash !in current.value) {
@@ -194,6 +198,11 @@ internal class ProjectIcons(
         val bytes = try {
             client.projectIcon(project, hash)
         } catch (error: HostError) {
+            if (error is HostError.Unauthorized) {
+                machine.pending.clear()
+                machine.client = null
+                return
+            }
             if (error is HostError.Remote && error.message in ChatFeed.UNKNOWN_METHOD) {
                 machine.unsupported = true
                 machine.pending.clear()

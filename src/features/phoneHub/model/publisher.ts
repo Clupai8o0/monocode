@@ -1,3 +1,4 @@
+import { projectKey } from "../../../shared/lib/paths";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
@@ -315,6 +316,10 @@ export function startPublisher(options: Options) {
       const projects = projectsFor(sessions);
       const paths = lookPaths(rail, projects);
       const { looks, icons } = buildLooks(paths.slice(0, MAX_LOOKS));
+      const listed = new Set(rail.map(projectKey));
+      for (const look of looks) {
+        if (!listed.has(projectKey(look.cwd))) look.offRail = true;
+      }
       const params = {
         nodeId, name, here, projects, sessions, looks,
         seen: here && seen?.(paths.slice(MAX_LOOKS)).slice(0, MAX_SEEN),

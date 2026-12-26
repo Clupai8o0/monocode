@@ -260,6 +260,36 @@ it("keeps both projects of a folder that moved and was opened again", async () =
   expect(await phone("projects.list")).toEqual([]);
 });
 
+it("takes out a removed project whose old chat is still open on the Mac", async () => {
+  const { window, phone, folder } = setup();
+  const cwd = folder("shop");
+  const { id } = await window("projects.open", { cwd });
+  await window("node.publish", { ...shared(cwd), looks: [{ cwd, ...style }], seen: [id] });
+  expect((await phone("chats.list")).chats).toHaveLength(1);
+  await window("node.publish", { ...shared(cwd), looks: [{ cwd, ...style, offRail: true }], seen: [id] });
+  expect(await phone("chats.list")).toMatchObject({ projects: [], chats: [] });
+});
+
+it("tells phones when a folder that was gone is opened again", async () => {
+  const { window, phone, folder, engine } = setup();
+  const cwd = folder("shop");
+  await window("projects.open", { cwd });
+  rmSync(cwd, { recursive: true });
+  expect(await phone("projects.list")).toEqual([]);
+  folder("shop");
+  const before = engine.listPosition().listRevision;
+  await window("projects.open", { cwd });
+  expect(engine.listPosition().listRevision).toBeGreaterThan(before);
+  const after = engine.listPosition().listRevision;
+  await window("projects.open", { cwd });
+  expect(engine.listPosition().listRevision).toBe(after);
+});
+
+it("answers a guessed project of another computer like a hidden one", async () => {
+  const { phone } = setup();
+  await expect(phone("projects.icon", { projectId: "node:here:guess", icon })).rejects.toThrow("Project not found on this machine");
+});
+
 it("lets a phone still read the chats of a folder that is gone", async () => {
   const { window, phone, directory } = setup();
   await window("node.publish", shared(join(directory, "gone")));

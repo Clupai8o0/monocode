@@ -103,6 +103,18 @@ it("counts the full rail and local seen list before fitting chat snapshots", asy
   hub.stop();
 });
 
+it("marks a project only its open chats name, so removing it still counts", async () => {
+  const { publish, request, runtime, status, saving } = setup();
+  const hub = startPublisher({
+    machineId: "local-engine", nodeId: "mac", request, runtime, status, saving,
+    read: async () => ({ name: "Mac", chats: [{ row, session }], rail: ["/pin/"] }), load: async () => null,
+  });
+  await tick(1000);
+  const { looks } = publish.mock.calls[0][0] as unknown as { looks: { cwd: string; offRail?: true }[] };
+  expect(looks.map(look => look.offRail)).toEqual([undefined, true]);
+  hub.stop();
+});
+
 it("doesn't starve smaller chats behind a single oversized snapshot", async () => {
   const { start, publish, read } = setup();
   const huge: Session = { ...session, blocks: [

@@ -133,7 +133,8 @@ export function readLooks(input: unknown, clients: boolean, saved = false): Node
       const cwd = checkPath(item.cwd, clients);
       const name = item.name === undefined ? undefined : identifier(item.name, "project name", 512);
       const source = saved && item.source !== undefined ? checkPath(item.source, clients) : undefined;
-      looks.push({ cwd, source, name, color: item.color, sprite: item.sprite, icon: item.icon });
+      looks.push({ cwd, source, name, color: item.color, sprite: item.sprite, icon: item.icon,
+        offRail: item.offRail === true || undefined });
     } catch {
       // A bad label or path must not cost the window its chats.
     }
@@ -399,7 +400,7 @@ export class NodeMirror {
     }
     const looks = local?.looks ?? readLooks(params.looks, false);
     const seen = local && Array.isArray(params.looks) ? readSeen(params.seen) : [];
-    const folders = new Set(looks.map(look => look.cwd));
+    const folders = new Set(looks.filter(look => !look.offRail).map(look => look.cwd));
     const now = Date.now();
     const removedAt: Record<string, number> = {};
     for (const { id, cwd } of local?.projects ?? []) {
@@ -497,6 +498,10 @@ export class NodeMirror {
   }
 
   icon(id: string, icon: string, cwd?: string) {
+    const key = splitId(id);
+    // The same answer as for a hidden one, so guessing doesn't show which exist.
+    if (key && !this.nodes.get(key.nodeId)?.projects.some(project => project.id === key.local && !project.own))
+      throw new Error("Project not found on this machine");
     const look = this.lookFor(id, cwd);
     if (look?.icon !== icon) return { data: null };
     return { data: this.icons.get(icon) ?? null, source: look.source };

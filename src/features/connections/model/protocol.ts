@@ -97,7 +97,8 @@ export type SessionWatchResult = {
 };
 export const SESSION_WATCH_MAX_MS = 25_000;
 export type ProjectLook = { color: string; sprite: string; icon?: string };
-export type PublishedLook = ProjectLook & { cwd: string; name?: string };
+/** `offRail`: only open chats still name this folder, so it doesn't keep a removed project. */
+export type PublishedLook = ProjectLook & { cwd: string; name?: string; offRail?: true };
 export type PublishReceipt = { need: string[]; needIcons?: string[]; clients?: true };
 /** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
 export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number; look?: ProjectLook };
