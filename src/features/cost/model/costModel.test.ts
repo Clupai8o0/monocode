@@ -7,6 +7,8 @@ import {
   formatUsd,
   localToday,
   modelLabel,
+  projectLabels,
+  projectOwner,
   summarize,
   zoneOffsets,
 } from "./costModel";
@@ -15,6 +17,7 @@ const today = "2026-01-03";
 const opus: CostRow = {
   date: today,
   account: "claude:main",
+  project: "/p/app",
   harness: "claude",
   model: "claude-opus-5-5",
   family: "opus",
@@ -83,6 +86,49 @@ describe("summarize", () => {
       0,
     );
     expect(opus.inputTokens).toBe(100);
+  });
+});
+
+describe("projects", () => {
+  it("adds up to the total and puts calls without a project last", () => {
+    const rows = [
+      { ...opus, project: null, usd: 50 },
+      { ...plan, project: "/p/site" },
+      { ...opus, project: "/p/app/ios", usd: 3 },
+      opus,
+      { ...opus, project: "/p/site", date: "2025-12-01", usd: 90 },
+    ];
+    const summary = summarize(rows, today, today, projectOwner(["/p/app"]));
+    expect(summary.projects).toEqual([
+      { project: "/p/app", usd: 5, planTokens: 0 },
+      { project: "/p/site", usd: null, planTokens: 182 },
+      { project: null, usd: 50, planTokens: 0 },
+    ]);
+    expect(summary.usd).toBe(55);
+  });
+
+  it("counts a repo under the closest known project, never a lookalike", () => {
+    const owner = projectOwner(["/p/app", "/p/app/server/", "/p"]);
+    expect(owner("/p/app/ios")).toBe("/p/app");
+    expect(owner("/p/app/server/db")).toBe("/p/app/server/");
+    expect(owner("/p/application")).toBe("/p");
+    expect(owner("/q/app")).toBe("/q/app");
+  });
+
+  it("names two projects with one folder name by their parent too", () => {
+    expect([...projectLabels(["/p/app", "/q/app", "/p/site"]).values()]).toEqual(
+      ["p/app", "q/app", "site"],
+    );
+    expect(projectLabels(["/p/app"], { "/p/app": "Shop" }).get("/p/app")).toBe(
+      "Shop",
+    );
+  });
+
+  it("reads rows from a build that sends no project", () => {
+    const { project: _, ...old } = opus;
+    expect(summarize([old as CostRow], today, today).projects).toEqual([
+      { project: null, usd: 2, planTokens: 0 },
+    ]);
   });
 });
 

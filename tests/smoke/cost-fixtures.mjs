@@ -3,6 +3,8 @@
 // Usage: node tests/smoke/cost-fixtures.mjs <home> <appData> [append]
 // Expected (API prices): today main $30 (Opus $20 + Sonnet $10), cx $40 (Fable 5.2),
 // so $70.00 today and $90.00 for the week (cx Opus $20 three days ago).
+// Projects: "shop" gets Opus $20 (main) and Fable $40 (cx, from a deleted worktree),
+// "blog" gets Sonnet $10, and the rest has no folder.
 // `append` adds one Haiku 5.5 call ($0.50) to main's transcript: $70.50 today.
 import {
   appendFileSync,
@@ -36,9 +38,11 @@ const threeDaysAgo = (() => {
   return day.getTime();
 })();
 
-const claude = (id, model, at, output) =>
+const shop = join(home, "work/shop");
+const claude = (id, model, at, output, cwd = shop) =>
   JSON.stringify({
     type: "assistant",
+    cwd,
     timestamp: iso(at),
     message: { id, model, usage: { input_tokens: 0, output_tokens: output } },
   });
@@ -56,6 +60,7 @@ if (mode === "append") {
 }
 
 rmSync(home, { recursive: true, force: true });
+mkdirSync(join(shop, ".git"), { recursive: true });
 write(main, [
   // One response logged twice: only the fuller copy counts.
   claude("m1", "claude-opus-5-5", now, 10),
@@ -64,10 +69,12 @@ write(main, [
 write(join(home, ".claude/projects/p/subagents/b.jsonl"), [
   // A copy of m1 in another file (resumed chat): still counted once.
   claude("m1", "claude-opus-5-5", now, 1_000_000),
-  claude("m2", "claude-sonnet-5-5", now, 1_000_000),
+]);
+write(join(home, ".claude/projects/blog/d.jsonl"), [
+  claude("m2", "claude-sonnet-5-5", now, 1_000_000, join(home, "work/blog")),
 ]);
 write(join(home, ".claude-exec/projects/q/c.jsonl"), [
-  claude("m3", "claude-fable-5-2", now, 1_000_000),
+  claude("m3", "claude-fable-5-2", now, 1_000_000, `${shop}-worktrees/mc-1`),
   claude("m4", "claude-opus-5-5", threeDaysAgo, 1_000_000),
 ]);
 const tokens = (total, input, cached, output) => ({
