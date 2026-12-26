@@ -230,7 +230,7 @@ export class PhoneMachines {
     for (const { from, clue, at } of removals) {
       if (from === id || clue.room !== room) continue;
       const device = "code" in clue ? await usedBy(clue.code) : clue.device;
-      if (device && isThere(device) && !cameBack(there, clue, at)) {
+      if (device && isThere(device) && !cameBack(there, device, clue, at)) {
         try {
           // It may note other places to go from there. The phone may be back in one of them since the person removed it.
           const age = at === undefined ? undefined : Math.max(0, Date.now() - at);
@@ -331,12 +331,13 @@ export async function allowOnOthers(
   return clues.some(({ room }) => !heard.has(room)) ? [...failed, ...silent] : failed;
 }
 
-/** Joined there by hand after it was removed here, so the person wants it there. A code passed on from here doesn't
- * count: that one has to go. */
-function cameBack(there: Snapshot, clue: HostPhoneRemoval, at: number | undefined) {
-  if ("code" in clue || at === undefined) return false;
-  const age = there.phones.find(phone => phone.id === clue.device)?.age;
-  return age !== undefined && age >= 0 && age < there.sent - at;
+/** Joined there by hand after it was removed here, so the person wants it there. */
+function cameBack(there: Snapshot, device: string, clue: HostPhoneRemoval, at: number | undefined) {
+  if (at === undefined) return false;
+  // A code passed on from here could still be used until it ran out, and that phone has to go. Both times are from one clock.
+  const left = "code" in clue && clue.at !== undefined ? Math.max(0, clue.until - clue.at) : 0;
+  const age = there.phones.find(phone => phone.id === device)?.age;
+  return age !== undefined && age >= 0 && age < there.sent - at - left;
 }
 
 /** If in doubt the phone goes, so each counts from the latest moment it can have been. */

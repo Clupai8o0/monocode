@@ -596,17 +596,19 @@ it("leaves a phone that was added there by hand after it was removed here", asyn
   const at = Date.now() - 60_000;
   here().removals = [
     { room: "pi-room", device: "before", at }, { room: "pi-room", device: "after", at }, { room: "pi-room", device: "old" },
-    { room: "pi-room", device: "odd", at }, { room: "pi-room", code: "pi-code-1", until: 0, at },
+    { room: "pi-room", device: "odd", at }, { room: "pi-room", code: "pi-code-1", until: at + 20_000, at },
+    { room: "pi-room", code: "pi-code-2", until: at + 20_000, at },
   ] as HostPhones["removals"] & {};
-  codes.pi = [{ secret: "pi-code-1", used: "passed-on" }];
+  codes.pi = [{ secret: "pi-code-1", used: "passed-on" }, { secret: "pi-code-2", used: "scanned" }];
   engines.pi.phones = [
     { ...phone("before"), age: 61_000 }, { ...phone("after"), age: 59_000 }, { ...phone("old"), age: 1 },
     // Its clock was set back since, so nothing is known.
     { ...phone("odd"), age: -5 },
-    { ...phone("passed-on"), age: 1 },
+    // The first came while its code still worked, the second later, so with another code.
+    { ...phone("passed-on"), age: 45_000 }, { ...phone("scanned"), age: 35_000 },
   ];
   await round();
-  expect(ids("pi")).toEqual(["after"]);
+  expect(ids("pi")).toEqual(["after", "scanned"]);
   expect(here().removals).toEqual([]);
 });
 
