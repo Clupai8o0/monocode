@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Bug 5: one rail project per real folder; the local engine's sessions show
 // under the local project.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { engineProjectForFolder, localFolderFor, mergeLocalEngineProjects, rememberRailProject, setLocalEngineEnvironment } from "./localEngineProjects";
 import { remoteProjectKey } from "./remoteProjects";
 import { loadRecents, rememberProject } from "../../projects/model/recents";
@@ -124,6 +124,36 @@ describe("rememberRailProject", () => {
     await mergeLocalEngineProjects(ENV, [project("p", "/real/demo")], canon);
     rememberRailProject(remoteProjectKey(ENV, "/real/demo"));
     expect(loadRecents().map((r) => r.path)).toEqual(["/link/demo"]);
+  });
+
+  it("folds into the symlinked entry when the chat was opened before the match", async () => {
+    rememberProject("/link/early");
+    rememberRailProject(remoteProjectKey(ENV, "/real/early"));
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/early")], canon);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/link/early"]);
+  });
+
+  it("keeps the session folders of a project first added by a phone chat", async () => {
+    rememberRailProject(remoteProjectKey(ENV, "/real/alone"));
+    saveSessionFolders("/real/alone", [{ id: "f1", name: "Work", sessionIds: ["s1"], collapsed: false }]);
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/alone")], canon);
+    expect(loadSessionFolders("/real/alone").map((f) => f.name)).toEqual(["Work"]);
+  });
+
+  it("leaves two entries the user opened themselves alone", async () => {
+    rememberProject("/link/both");
+    rememberProject("/real/both");
+    rememberRailProject(remoteProjectKey(ENV, "/real/both"));
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/both")], canon);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/both", "/link/both"]);
+  });
+
+  it("knows this computer's engine at the next launch, before it answers", async () => {
+    setLocalEngineEnvironment(undefined);
+    setLocalEngineEnvironment(ENV);
+    vi.resetModules();
+    const fresh = await import("./localEngineProjects");
+    expect(fresh.localFolderFor(remoteProjectKey(ENV, "/real/demo"))).toBe("/real/demo");
   });
 
   it("falls back to the engine's path once the symlinked entry is gone", async () => {

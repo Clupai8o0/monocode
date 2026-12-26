@@ -3856,7 +3856,7 @@ function Workspace({
       const detail = (event as CustomEvent<LearnChatRequest>).detail;
       if (!detail?.cwd || !detail.prompt) return;
       const { title, prompt } = detail;
-      const rail = collectRailProjects(recents, projectCwd);
+      const rail = collectRailProjects(recents, localFolderFor(projectCwd));
       const cwd = chatProjectFor(
         detail.cwd,
         [...rail.values()].map((project) => project.path),
@@ -16195,7 +16195,9 @@ function Workspace({
 
   const onNavigateProjectList = useCallback(
     (delta: number) => {
-      const current = normalizeProjectPath(projectCwdRef.current);
+      const current = normalizeProjectPath(
+        localFolderFor(projectCwdRef.current),
+      );
       const ids = projectRailItems(loadRecents(), current).map(
         (project) => project.path,
       );
