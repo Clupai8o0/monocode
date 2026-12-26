@@ -16,7 +16,7 @@ import { request } from "node:http";
 import { Readable } from "node:stream";
 import { HostEngine } from "./engine";
 import { HostStore } from "./store";
-import { createHostServer } from "./server";
+import { createHostRpc, createHostServer } from "./server";
 import { HostChildBackend } from "./child-backend";
 import { configureChildBackend } from "../src/integrations/harness/core/child";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
@@ -630,6 +630,19 @@ describe("remote host API", () => {
     const later = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
     expect(later.value.result.models.codex).toEqual([{ id: "codex:warm", name: "Warm" }]);
     expect(modelProbe.mock.calls.length).toBe(before + 1);
+  });
+  it("prewarms only projects whose folder is still there", async () => {
+    const s = await setup(["codex"]);
+    const gone = join(s.directory, "gone");
+    mkdirSync(gone);
+    await s.engine.openProject(gone);
+    rmSync(gone, { recursive: true });
+    modelProbe.mockClear();
+    modelProbe.mockResolvedValueOnce([{ id: "codex:warm", name: "Warm" }]);
+    createHostRpc(s.engine, ["codex"], { prewarmModels: true });
+    await vi.waitFor(() => expect(modelProbe).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(modelProbe.mock.calls).toEqual([[s.project.cwd]]);
   });
   it("advertises newer providers only to desktops that request them", async () => {
     const s = await setup(["codex", "cursor"]);

@@ -6,6 +6,7 @@ import {
 import { hostname, homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { version } from "../package.json";
@@ -314,7 +315,9 @@ export function createHostRpc(
   // Per project folder, for the first few, since a list is kept per folder.
   if (options.prewarmModels) {
     setTimeout(() => void (async () => {
-      for (const project of engine.store.projects().slice(0, 8)) {
+      // Nothing can start in a folder that is gone, so asking there only fails.
+      const there = engine.store.projects().filter(({ cwd }) => existsSync(cwd));
+      for (const project of there.slice(0, 8)) {
         await models(project.id).catch(() => {});
       }
     })(), 0).unref?.();

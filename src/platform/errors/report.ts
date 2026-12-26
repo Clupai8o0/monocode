@@ -62,6 +62,13 @@ function flush(): void {
   }
   const entries = pending;
   pending = [];
+  if (typeof window === "undefined") {
+    // The engine has no window behind it. Its own log is where errors go.
+    for (const { where, message, stack } of entries) {
+      logToConsole(`[monocode] ${where}: ${message}`, ...(stack ? [stack] : []));
+    }
+    return;
+  }
   for (let offset = 0; offset < entries.length; offset += 100) {
     try {
       void invoke("error_log_append", {
