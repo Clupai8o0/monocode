@@ -2,10 +2,18 @@ package com.clupai.monocode.model
 
 import com.clupai.monocode.core.DESCRIPTOR
 import com.clupai.monocode.core.HostProject
+import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.TEST_PNG
+import com.clupai.monocode.core.params
+import com.clupai.monocode.core.parseObject
 import com.clupai.monocode.core.result
+import com.clupai.monocode.core.sha256
+import com.clupai.monocode.core.snapshot
+import com.clupai.monocode.core.watchResult
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -14,10 +22,13 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +69,9 @@ class SeveralMachinesTest
     private class Machine(val name: String, var refuseSends: Boolean = false) : AutoCloseable
     {
         val asked = CopyOnWriteArrayList<String>()
+        @Volatile var look = "null"
+        @Volatile var iconAnswer = result("""{"data":"$TEST_PNG"}""")
+        @Volatile var behindHub = false
         val server = MockWebServer()
         val url: String get() = server.url("/").toString().trimEnd('/')
 
@@ -65,17 +79,29 @@ class SeveralMachinesTest
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse
                 {
-                    val method = Regex("\"method\":\"([^\"]+)\"").find(request.body.readUtf8())!!.groupValues[1]
+                    val body = parseObject(request.body.readUtf8())
+                    val method = body.getValue("method").jsonPrimitive.content
+                    val params = body.params()
                     asked.add(method)
+                    val machine = if (behindHub) """{"id":"mac","name":"Mac"}""" else "null"
                     val answer = when (method) {
                         "environment.describe" -> result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name"))
-                        "projects.list" -> result("""[{"id":"p-$name","cwd":"/$name","name":"$name project"}]""")
+                        "projects.list" -> result("""[{"id":"p-$name","cwd":"/$name","name":"$name project","look":$look,"machine":$machine}]""")
+                        "projects.icon" -> iconAnswer
+                        "sessions.sync" -> if (count(method) == 1) "offline" else result(snapshot())
+                        "sessions.watch" -> if ("s" in params.getValue("known").jsonObject && "listRevision" !in params) {
+                            result(watchResult())
+                        } else {
+                            return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                        }
                         else -> """{"error":"not here"}"""
                     }
                     return MockResponse().setBody(answer)
                 }
             }
         }
+
+        fun count(method: String) = asked.count { it == method }
 
         override fun close() = server.close()
     }
@@ -120,6 +146,58 @@ class SeveralMachinesTest
     private fun names(phone: RealPhoneModel) = phone.machines.value.map { it.name to it.current }
 
     private fun cached() = folder.root.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.toSet()
+
+    @Test fun aChatReconnectAlsoLetsAnUpdatedHubSupplyItsIcon() = withTwo { phone, _, hub ->
+        val hash = sha256(Base64.decode(TEST_PNG)).toHexString()
+        hub.behindHub = true
+        hub.look = """{"icon":"$hash"}"""
+        hub.iconAnswer = """{"error":"Unsupported host method"}"""
+        phone.refresh()
+        awaitIo { hub.count("projects.icon") == 1 && phone.projects.value?.single()?.machine != null }
+        phone.openSession(SessionSummary("s", phone.projects.value!!.single().id))
+        awaitIo { hub.count("sessions.sync") == 1 && phone.link.value is Link.Offline }
+        hub.iconAnswer = result("""{"data":"$TEST_PNG"}""")
+        phone.refresh()
+        awaitIo { phone.link.value == Link.Online && hub.count("projects.list") >= 3 }
+        awaitIo { hash in phone.icons.value }
+        assertEquals(2, hub.count("projects.icon"))
+    }
+
+    @Test fun returningToARestedMachineTriesItsIconMethodAgain() = withTwo { phone, _, second ->
+        val hash = sha256(Base64.decode(TEST_PNG)).toHexString()
+        second.look = """{"icon":"$hash"}"""
+        second.iconAnswer = """{"error":"Unsupported host method"}"""
+        phone.refresh()
+        awaitIo { "projects.icon" in second.asked }
+        val (firstId, secondId) = phone.machines.value.map { it.id }
+        phone.openMachine(firstId)
+        second.iconAnswer = result("""{"data":"$TEST_PNG"}""")
+        phone.openMachine(secondId)
+        awaitIo { hash in phone.icons.value }
+        assertEquals(2, second.asked.count { it == "projects.icon" })
+    }
+
+    @Test fun projectsListRefreshesCorruptIconsAndPrunesUnreferencedFiles() = withTwo { phone, _, second ->
+        val bytes = Base64.decode(TEST_PNG)
+        val hash = sha256(bytes).toHexString()
+        second.look = """{"icon":"$hash"}"""
+        phone.refresh()
+        val file = File(folder.root, "icons/$hash")
+        awaitIo { hash in phone.icons.value && file.isFile }
+        pauseAndWait(phone)
+        file.writeBytes(byteArrayOf(1))
+        val stale = File(file.parentFile, "b".repeat(64))
+        stale.writeBytes(bytes)
+        val restored = RealPhoneModel(store, folder.root.path)
+        awaitIo { !file.exists() && !stale.exists() }
+        assertTrue(restored.icons.value.isEmpty())
+        assertEquals(1, second.asked.count { it == "projects.icon" })
+        restored.resume()
+        awaitIo { hash in restored.icons.value && file.isFile }
+        assertArrayEquals(bytes, restored.icons.value[hash])
+        assertEquals(2, second.asked.count { it == "projects.icon" })
+        pauseAndWait(restored)
+    }
 
     @Test fun aSecondMachineSitsBesideTheFirst() = withTwo { phone, first, second ->
         assertEquals(listOf("anvil" to false, "birch" to true), names(phone))

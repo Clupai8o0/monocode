@@ -152,7 +152,8 @@ struct NewChatSheet: View {
 
     @ViewBuilder private var chips: some View {
         let all = board.feed.projects
-        if let project = state.project {
+        if let selected = state.project {
+            let project = all.first { $0.id == selected.id } ?? selected
             let place = Place(project)
             Menu {
                 ForEach(all.filter { Place($0) == place }, id: \.id) { option in
@@ -160,7 +161,7 @@ struct NewChatSheet: View {
                 }
             } label: {
                 Chip(title: project.project.displayName) {
-                    ProjectMascotView(cwd: project.project.cwd, size: 24)
+                    ProjectMascotView(picture: ProjectMascot(project: project.project), size: 24)
                 }
             }
             .accessibilityLabel("Project: \(project.project.displayName)")

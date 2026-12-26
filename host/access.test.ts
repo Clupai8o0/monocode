@@ -756,6 +756,34 @@ function waiting(store: HostStore, id: string, updatedAt: number, decided?: "all
   }, { type: "test" });
 }
 
+it("allows icon reads only for projects this phone can read, including node ids", async () => {
+  const { engine, store, folder, phone } = setup();
+  const cwd = folder("private");
+  const { id } = await engine.openProject(cwd);
+  await engine.publish({ nodeId: "other", projects: [{ id: "p", name: "shop", cwd }], sessions: [] });
+  const { call } = phone([]);
+  const read = (projectId: string) => call("projects.icon", { projectId, icon: "0".repeat(64) });
+  for (const projectId of [id, "node:other:p"]) {
+    expect(await read(projectId)).toMatchObject({ status: 200, result: { data: null } });
+  }
+  store.setHiddenFolders([cwd]);
+  for (const projectId of [id, "node:other:p"]) expect((await read(projectId)).status).toBe(400);
+});
+
+it("checks missing folders on each list and skips their chats before the cut", async () => {
+  const { engine, store, folder, phone, chat } = setup();
+  const shown = await chat((await engine.openProject(folder("a"))).id);
+  const gone = await engine.openProject(folder("b"));
+  for (let i = 0; i < 100; i++) waiting(store, await chat(gone.id), Date.now() + 1000 + i);
+  const { call } = phone();
+  expect((await call("projects.list")).result).toHaveLength(2);
+  rmSync(gone.cwd, { recursive: true });
+  expect((await call("projects.list")).result).toHaveLength(1);
+  expect((await call("chats.list")).result.ids).toEqual([shown]);
+  folder("b");
+  expect((await call("chats.list")).result.ids).toHaveLength(100);
+});
+
 it("lists no trace of a hidden project's chats", async () => {
   const { store, engine, folder, phone, chat, directory } = setup();
   const open = await engine.openProject(folder("a"));

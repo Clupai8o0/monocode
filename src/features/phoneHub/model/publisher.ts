@@ -1,10 +1,11 @@
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
-import type { HostCommand, HostSession, HostSessionSummary } from "../../connections/model/protocol";
+import type { HostCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
-import { MAX_PUBLISH_BODY, pendingApproval } from "./limits";
+import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
+import { createLooks } from "./looks";
 import {
-  buildEntry, needsContent, phoneCommand, projectsFor, shareable,
+  buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable,
   type HubChat, type HubEntry, type PublishedEntry,
 } from "./phoneHub";
 
@@ -20,7 +21,9 @@ type Options = {
   nodeId: string;
   request: (machineId: string, method: string, params: unknown) => Promise<unknown>;
   /** `clients` in these: a phone of this computer may see its client projects. */
-  read: (clients: boolean) => Promise<{ name: string; chats: HubChat[] }>;
+  read: (clients: boolean) => Promise<{
+    name: string; chats: HubChat[]; rail?: string[]; seen?: (omitted: string[]) => string[];
+  }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
   load: (id: string, clients: boolean) => Promise<Session | null>;
   runtime: (id: string, published: HostSessionSummary, clients: boolean) => Runtime | undefined | Promise<Runtime | undefined>;
@@ -95,6 +98,8 @@ export function startPublisher(options: Options) {
   let sent = new Map<string, PublishedChat>();
   let commandTargets: ReadonlyMap<string, PublishedChat> | undefined;
   let need = new Set<string>();
+  let needIcons = new Set<string>();
+  const buildLooks = createLooks(changed);
   let waiting = new Map<string, number>();
   const retryContentAt = new Map<string, number>();
   let lastSuccess: HubStatus = {};
@@ -250,7 +255,7 @@ export function startPublisher(options: Options) {
       const leaving = retiring.get(machineId);
       if (leaving) await leaving;
       if (signal.aborted) return;
-      const { name, chats } = await options.read(clients);
+      const { name, chats, rail = [], seen } = await options.read(clients);
       computer = name;
       const entries = new Map<string, HubEntry>();
       const next = new Map<string, PublishedChat>();
@@ -307,7 +312,13 @@ export function startPublisher(options: Options) {
       }
       if (signal.aborted) return;
       const sessions = chats.flatMap(chat => entries.get(chat.row.id) ?? []);
-      const params = { nodeId, name, here, projects: projectsFor(sessions), sessions };
+      const projects = projectsFor(sessions);
+      const paths = lookPaths(rail, projects);
+      const { looks, icons } = buildLooks(paths.slice(0, MAX_LOOKS));
+      const params = {
+        nodeId, name, here, projects, sessions, looks,
+        seen: here && seen?.(paths.slice(MAX_LOOKS)).slice(0, MAX_SEEN),
+      };
       const budget = MAX_PUBLISH_BODY - RPC_OVERHEAD - bytes(params);
       if (budget < 0) throw new Error("Chat summaries exceed the hub request limit");
       let remaining = budget;
@@ -323,16 +334,29 @@ export function startPublisher(options: Options) {
           remaining -= size;
         }
       }
+      // Icons only get space left after chats. A later heartbeat can carry the rest.
+      const batch: Record<string, string> = {};
+      let room = Math.min(ICON_BUDGET, remaining) - ',"icons":{}'.length;
+      for (const key of needIcons) {
+        const data = icons.get(key);
+        if (!data) continue;
+        const size = key.length + data.length + 6;
+        if (size > room) continue;
+        batch[key] = data;
+        room -= size;
+      }
       // A restarted Mac can receive commands for chats already on the hub
       // before its first receipt. After that only accepted publishes change targets.
       commandTargets ??= next;
       if (!polling) void poll();
       lastAttempt = Date.now();
-      sending = request(machineId, "node.publish", params);
-      const result = await sending as { need: string[]; clients?: true };
+      sending = request(machineId, "node.publish", Object.keys(batch).length ? { ...params, icons: batch } : params);
+      const result = await sending as PublishReceipt;
       if (signal.aborted) return;
       if (!Array.isArray(result.need)) throw new Error("Invalid publish receipt");
       sent = next;
+      needIcons = new Set(Array.isArray(result.needIcons) ? result.needIcons.filter(key => icons.has(key)) : []);
+      if ([...needIcons].some(key => !batch[key])) dirty = true;
       const allowed = !!here && result.clients === true;
       if (allowed !== clients) {
         clients = allowed;
@@ -394,13 +418,11 @@ export function startPublisher(options: Options) {
     retiring.set(machineId, last);
   }
 
+  function changed() {
+    dirty = true;
+    schedule();
+  }
+
   schedule();
-  return {
-    changed() {
-      dirty = true;
-      schedule();
-    },
-    stop,
-    retire,
-  };
+  return { changed, stop, retire };
 }

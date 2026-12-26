@@ -46,6 +46,8 @@ interface PhoneModel
     /** The link for what is on screen now. */
     val link: StateFlow<Link>
     val projects: StateFlow<List<HostProject>?>
+    /** Verified project PNGs, keyed by the hash in the look and shared across machines. */
+    val icons: StateFlow<Map<String, ByteArray>>
     /** The open project's sessions (Screen.Sessions), else null. */
     val sessions: StateFlow<List<SessionSummary>?>
     /** The open chat (Screen.Chat), else null. */

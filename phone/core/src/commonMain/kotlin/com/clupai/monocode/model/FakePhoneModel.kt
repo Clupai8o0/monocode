@@ -50,17 +50,20 @@ class FakePhoneModel(
             id = "proj-monocode",
             cwd = "/home/sam/projects/monocode",
             name = "monocode",
+            look = monocodeLook,
         ),
         HostProject(
             id = "node:mac:proj-curio",
             cwd = "/Users/clupa/Documents/projects/curio",
             name = "curio",
+            look = curioLook,
             machine = ProjectMachine("mac", "Mac", lastSeenAt = now),
         ),
         HostProject(
             id = "node:mac-old:proj-tempo",
             cwd = "/Users/clupa/Documents/projects/tempo",
             name = "tempo",
+            look = tempoLook,
             machine = ProjectMachine("mac-old", "Mac", online = false, lastSeenAt = now - 15 * 60_000L),
         ),
     )
@@ -368,6 +371,7 @@ class FakePhoneModel(
     override val host: StateFlow<HostDescriptor?> = _host.asStateFlow()
     override val link: StateFlow<Link> = _link.asStateFlow()
     override val projects: StateFlow<List<HostProject>?> = _projects.asStateFlow()
+    override val icons = MutableStateFlow(mapOf(checkNotNull(monocodeLook.icon) to demoIcon)).asStateFlow()
     override val sessions: StateFlow<List<SessionSummary>?> = _sessions.asStateFlow()
     override val session: StateFlow<HostSession?> = _session.asStateFlow()
     override val notice: StateFlow<String?> = _notice.asStateFlow()

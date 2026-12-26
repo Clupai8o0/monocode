@@ -4,17 +4,29 @@ import com.clupai.monocode.core.ChatRequest
 import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.ProjectLook
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
+import com.clupai.monocode.core.sha256
+import kotlin.io.encoding.Base64
 
 private const val MINUTE = 60_000L
+
+/** A 32-pixel M for the demo, small enough to ship with the sample data on both phones. */
+internal val demoIcon = Base64.decode(
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAASklEQVR4nGMQkTOnKWIYtWDUgiFmgf+dS3BEqkGffvyHo1EL" +
+        "qGMBMZYhGzpqAfUtwCWOy6BRC2hrATFo1ALqWEALNGrBqAVDwAIA8CErrklNoDQAAAAASUVORK5CYII=",
+)
+internal val monocodeLook = ProjectLook("#4fdcd2", "247edbff7e5aa500", sha256(demoIcon).toHexString())
+internal val tempoLook = ProjectLook("#df9654", "3c42819189423c00")
+internal val curioLook = ProjectLook("#af90ed", "183c7edbff7e3c18")
 
 /** Three machines, one of them off, for the demo, the previews and the tests that look at screens. */
 internal fun demoFeed(now: Long): Feed
 {
-    val monocode = HostProject("proj-monocode", "/Users/sam/projects/monocode", "monocode")
-    val tempo = HostProject("proj-tempo", "/Users/sam/projects/tempo", "tempo")
-    val curio = HostProject("proj-curio", "/home/sam/projects/curio", "curio")
+    val monocode = HostProject("proj-monocode", "/Users/sam/projects/monocode", "monocode", look = monocodeLook)
+    val tempo = HostProject("proj-tempo", "/Users/sam/projects/tempo", "tempo", look = tempoLook)
+    val curio = HostProject("proj-curio", "/home/sam/projects/curio", "curio", look = curioLook)
     val recall = HostProject("proj-recall", "/home/pi/projects/recall", "recall")
 
     fun chat(

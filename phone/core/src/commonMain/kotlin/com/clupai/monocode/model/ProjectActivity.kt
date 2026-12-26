@@ -56,6 +56,7 @@ internal class ProjectActivity
         client: HostClient,
         watchEmpty: Boolean,
         onHealthy: () -> Unit,
+        listed: (List<HostProject>) -> Unit,
         publish: suspend (List<HostProject>) -> Unit,
     ) =
         coroutineScope {
@@ -64,6 +65,7 @@ internal class ProjectActivity
             var rows: List<HostProject>
             while (isActive) {
                 rows = client.projects()
+                listed(rows)
                 publish(sorted(rows))
                 if (rows.none { it.machine != null } && !(rows.isEmpty() && watchEmpty)) {
                     break

@@ -24,6 +24,11 @@ import org.junit.Test
 
 class RelayConnectionTest
 {
+    @Test fun theSocketHasRoomForAFullSealedRecordToGrow()
+    {
+        assertTrue(MAX_SOCKET_MESSAGE_BYTES >= MAX_RECORD_BYTES + 1_024)
+    }
+
     private class Setup(val machine: TestMachine, val connection: RelayConnection)
     {
         val link = machine.links.single()

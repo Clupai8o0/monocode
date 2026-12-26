@@ -33,6 +33,7 @@ final class FeedState: ObservableObject {
 final class AppState: ObservableObject {
     let model: any PhoneModel
     let board: FeedState
+    let projectImages = ProjectImages()
     @Published private(set) var screen: any Screen
     @Published private(set) var projects: [HostProject]?
     @Published private(set) var sessions: [SessionSummary]?
@@ -124,6 +125,11 @@ final class AppState: ObservableObject {
         if let list = screen as? ScreenSessions { project = known(list.project) }
 
         observe(model.screen) { $0.show($1) }
+        collectors.append(Task { [projectImages] in
+            for await icons in model.icons {
+                await projectImages.update(icons)
+            }
+        })
         observe(model.feed) { state, feed in
             state.board.feed = feed
             let places = feed.projects.map(WorkPlace.init)

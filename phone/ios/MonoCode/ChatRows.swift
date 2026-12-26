@@ -44,19 +44,18 @@ struct ChatLine: View, Equatable {
     let mark: ChatMark
     let age: String?
     let finished: Bool
-    /// The project's folder, where the row has to say which project it is.
-    let cwd: String?
+    let picture: ProjectMascot?
 
     nonisolated static func ==(a: Self, b: Self) -> Bool
     {
         a.title == b.title && a.line == b.line && a.mark == b.mark && a.age == b.age
-            && a.finished == b.finished && a.cwd == b.cwd
+            && a.finished == b.finished && a.picture == b.picture
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: cwd == nil ? 12 : 14) {
-            if let cwd {
-                ProjectMascotView(cwd: cwd, size: 48)
+        HStack(alignment: .center, spacing: picture == nil ? 12 : 14) {
+            if let picture {
+                ProjectMascotView(picture: picture, size: 48)
                     .overlay(alignment: .bottomTrailing) {
                         icon(13)
                             .frame(width: 23, height: 23)
@@ -132,7 +131,7 @@ struct FeedChatRow: View {
             ChatLine(title: chat.title, line: line, mark: mark,
                      // A chat that works was always changed just now.
                      age: chat.working && !row.needsInput ? nil : ChatAge.text(row.updatedAt, now: now),
-                     finished: chat.finished, cwd: showsProject ? chat.project?.cwd ?? "" : nil)
+                     finished: chat.finished, picture: showsProject ? ProjectMascot(project: chat.project) : nil)
                 .equatable()
         }
         .buttonStyle(ChatRowStyle())

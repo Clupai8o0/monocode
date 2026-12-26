@@ -6,6 +6,7 @@ import com.clupai.monocode.core.ModelSetting
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.RUNTIME_MODES
 import com.clupai.monocode.core.ProjectMachine
+import com.clupai.monocode.core.ProjectLook
 import com.clupai.monocode.core.SettingChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -15,6 +16,38 @@ import org.junit.Test
 class AgentTest
 {
     private val names = listOf("", "a", "monocode", "Monocode", "café", "🚀", "x".repeat(10_000))
+
+    @Test
+    fun aProjectUsesItsIconWhenReadyAndKeepsEachKnownPartOfItsSprite()
+    {
+        val hash = "d".repeat(64)
+        val look = ProjectLook("#1234ab", "8000000000000001", hash)
+        val sprite = Mascot.picture("/monocode", look, emptySet())
+        assertEquals(0xff1234abL, sprite.color)
+        assertEquals(0x8000000000000001uL, sprite.bits)
+        assertNull(sprite.icon)
+        assertEquals(hash, Mascot.picture("/monocode", look, setOf(hash)).icon)
+        val guess = Mascot.picture("/monocode", null, emptySet())
+        assertEquals(0xff459bf7L, guess.color)
+        assertEquals(0x247edbff7e5aa500uL, guess.bits)
+        assertEquals(guess.bits, Mascot.picture("/monocode", look.copy(sprite = null), emptySet()).bits)
+        assertEquals(guess.color, Mascot.picture("/monocode", look.copy(color = null), emptySet()).color)
+    }
+
+    @Test
+    fun aSharedIconIsDecodedOnceEvenIfOtherIconsArrive()
+    {
+        var count = 0
+        val icons = ProjectImages { bytes ->
+            count++
+            bytes.firstOrNull()
+        }
+        val bytes = mapOf("a" to byteArrayOf(7), "b" to byteArrayOf())
+        assertEquals(mapOf("a" to 7.toByte()), icons.update(bytes))
+        icons.update(bytes + ("c" to byteArrayOf(8)))
+        assertEquals(3, count)
+        assertTrue(icons.update(emptyMap()).isEmpty())
+    }
 
     @Test
     fun mascotSeedIsTheFolderName()

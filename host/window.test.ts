@@ -1,6 +1,7 @@
 // What the MonoCode window on this computer shares with the engine here, and
 // how it manages the phones that then see it.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -106,6 +107,121 @@ it("shows a phone the window's chats in the engine's own project, and the window
   expect(engine.store.windowProjects()).toEqual([]);
 });
 
+const style = { color: "#123abc", sprite: "0123456789abcdef" };
+const empty = { nodeId: "here", here: true, projects: [], sessions: [] };
+
+const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const icon = createHash("sha256").update(Buffer.from(data, "base64")).digest("hex");
+
+it("matches local looks by real folder even without chats and keeps computers' names", async () => {
+  const { window, phone, folder, directory, restart, store } = setup();
+  const cwd = folder("shop");
+  const { id } = await window("projects.open", { cwd });
+  const alias = join(directory, "link");
+  symlinkSync(cwd, alias);
+  const looks = [{ cwd: alias, name: "Market", ...style, icon }, { cwd: folder("rail"), ...style }];
+  await window("node.publish", { ...empty, looks, seen: [id], icons: { [icon]: data } });
+  const expected = [{ id, name: "Market", cwd, look: { ...style, icon } }];
+  expect(await phone("projects.list")).toMatchObject(expected);
+  expect((await phone("chats.list")).projects).toMatchObject(expected);
+  expect(await phone("projects.icon", { projectId: id, icon })).toEqual({ data });
+  expect(store.windowProjects()).toEqual([]);
+  expect((await window("projects.list"))[0]).not.toHaveProperty("look");
+  expect((await window("chats.list")).projects[0].name).toBe("shop");
+  const next = await restart();
+  expect((await next.phone("chats.list")).projects).toMatchObject(expected);
+  expect(await next.phone("projects.icon", { projectId: id, icon })).toEqual({ data: null });
+  await next.window("node.publish", empty);
+  expect(await next.phone("projects.list")).toMatchObject([{ id, name: "shop" }]);
+});
+
+it("keeps remote looks on their own node and ignores another computer's seen ids", async () => {
+  const { window, phone, folder } = setup();
+  const cwd = folder("shop");
+  const { id } = await window("projects.open", { cwd });
+  const looks = [{ cwd, name: "Other", ...style, icon }];
+  await window("node.publish", { ...shared(cwd), here: false, looks, seen: [id], icons: { [icon]: data } });
+  const expected = [{ name: "shop", id }, { id: "node:here:p", name: "Other", look: { ...style, icon } }];
+  expect(await phone("projects.list")).toMatchObject(expected);
+  expect((await phone("chats.list")).projects).toMatchObject(expected);
+  expect((await window("projects.list"))[1].name).toBe("Shop");
+  expect(await phone("projects.icon", { projectId: "node:here:p", icon })).toEqual({ data });
+  expect(await phone("projects.icon", { projectId: id, icon })).toEqual({ data: null });
+});
+
+it("remembers removal across restarts and heartbeats until a project is opened or a chat is used", async () => {
+  const { window, phone, folder, restart, engine } = setup();
+  vi.useFakeTimers();
+  const cwd = folder("shop");
+  const one = await window("projects.open", { cwd });
+  const two = await window("projects.open", { cwd: folder("second") });
+  const create = (commandId: string, projectId: string) => ({
+    type: "create", commandId, projectId, harness: "codex", model: "m", runtimeMode: "supervised",
+  });
+  const { sessionId } = await window("commands.dispatch", create("old", one.id));
+  await window("node.publish", empty);
+  const first = engine.listPosition();
+  const update = { ...empty, looks: [], seen: [one.id, two.id] };
+  await vi.advanceTimersByTimeAsync(10);
+  await window("node.publish", update);
+  expect(engine.listPosition().listRevision).toBeGreaterThan(first.listRevision);
+  const removed = engine.listPosition();
+  await vi.advanceTimersByTimeAsync(10);
+  await window("node.publish", update);
+  expect(engine.listPosition()).toEqual(removed);
+  expect(await phone("chats.list", { known: { [sessionId]: 1 } })).toMatchObject({ projects: [], ids: [] });
+  expect((await window("chats.list")).ids).toEqual([sessionId]);
+  const next = await restart();
+  expect(await next.phone("projects.list")).toEqual([]);
+  const before = next.engine.listPosition();
+  const reopened = await next.window("projects.open", { cwd });
+  expect(reopened.createdAt).toBeGreaterThan(one.createdAt);
+  expect(next.engine.listPosition().listRevision).toBeGreaterThan(before.listRevision);
+  expect((await next.phone("chats.list")).ids).toEqual([sessionId]);
+  await next.window("commands.dispatch", create("new", two.id));
+  await vi.advanceTimersByTimeAsync(10);
+  await next.window("node.publish", update);
+  expect(await next.phone("projects.list")).toHaveLength(2);
+  await next.window("node.publish", { ...update, looks: [{ cwd, ...style }] });
+  await next.window("node.publish", update);
+  expect(await next.phone("projects.list")).toMatchObject([{ id: two.id }]);
+  await next.window("node.publish", empty);
+  expect(await next.phone("projects.list")).toHaveLength(2);
+});
+
+it("strips client looks, including aliases, before requesting or saving icons", async () => {
+  const { window, folder, directory } = setup();
+  const client = folder("Documents/projects/upwork/acme");
+  const alias = join(directory, "link");
+  symlinkSync(client, alias);
+  const looks = [client, alias].map(cwd => ({ cwd, name: "Private", ...style, icon: "a".repeat(64) }));
+  expect(await window("node.publish", { ...empty, looks })).toEqual({ need: [] });
+  expect(readFileSync(join(directory, "node-mirror.json"), "utf8")).not.toContain("Private");
+});
+
+it("keeps a client's label and icon out of another phone's view of the same real folder", async () => {
+  const { window, phone, folder, store, as } = setup();
+  const cwd = folder("shared");
+  const alias = join(folder("Documents/projects/upwork"), "client");
+  symlinkSync(cwd, alias);
+  const { id: projectId } = await window("projects.open", { cwd });
+  const other = store.usePhoneCode(store.addPhoneCode(["clients"]).secret, "allowed", "Other")!;
+  const allowed = as(() => store.phone({ id: other.id }));
+  const looks = [{ cwd: alias, name: "Private", ...style, icon }];
+  await window("node.publish", { ...empty, looks, icons: { [icon]: data } });
+  expect((await allowed("projects.list"))[0].name).toBe("Private");
+  expect(await allowed("projects.icon", { projectId, icon })).toEqual({ data });
+  expect((await phone("projects.list"))[0].name).toBe("shared");
+  expect((await phone("chats.list")).projects[0]).not.toHaveProperty("look");
+  expect(await phone("projects.icon", { projectId, icon })).toEqual({ data: null });
+  const pending = [allowed("projects.list"), allowed("chats.list"), allowed("projects.icon", { projectId, icon })];
+  store.setPhoneRights(other.id, []);
+  const [projects, chats, reply] = await Promise.all(pending);
+  expect(projects[0].name).toBe("shared");
+  expect(chats.projects[0]).not.toHaveProperty("look");
+  expect(reply).toEqual({ data: null });
+});
+
 it("keeps one project for a folder the engine already has, also through a link", async () => {
   const { window, phone, folder, directory } = setup();
   const cwd = folder("shop");
@@ -114,6 +230,20 @@ it("keeps one project for a folder the engine already has, also through a link",
   await window("node.publish", shared(join(directory, "link")));
   expect((await phone("projects.list")).map(({ id }: { id: string }) => id)).toEqual([own.id]);
   expect(await phone("sessions.list", { projectId: own.id })).toHaveLength(1);
+});
+
+it("still matches a stored project after its path becomes a link", async () => {
+  const { window, phone, folder } = setup();
+  const old = folder("old");
+  const { id } = await window("projects.open", { cwd: old });
+  rmSync(old, { recursive: true });
+  const cwd = folder("new");
+  symlinkSync(cwd, old);
+  const looks = [{ cwd, name: "Market", ...style }];
+  await window("node.publish", { ...empty, looks, seen: [id] });
+  expect(await phone("projects.list")).toMatchObject([{ id, name: "Market", look: style }]);
+  await window("node.publish", { ...shared(cwd), looks, seen: [id] });
+  expect((await phone("chats.list")).chats).toMatchObject([{ projectId: id }]);
 });
 
 it("lets a phone still read the chats of a folder that is gone", async () => {

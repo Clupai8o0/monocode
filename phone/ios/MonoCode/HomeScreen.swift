@@ -142,7 +142,7 @@ private struct NeedsYouBar: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 12) {
-                ProjectMascotView(cwd: chat.project?.cwd ?? "", size: 32)
+                ProjectMascotView(picture: ProjectMascot(project: chat.project), size: 32)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: chat.title)
                         .font(.system(size: 15, weight: .semibold))

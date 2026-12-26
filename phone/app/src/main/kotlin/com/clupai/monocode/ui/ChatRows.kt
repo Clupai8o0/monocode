@@ -118,7 +118,8 @@ fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, open: () -> Un
         // A chat that works was always changed just now.
         age = if (chat.working && !row.needsInput) null else chatAge(row.updatedAt, now),
         finished = chat.finished,
-        cwd = if (showsProject) chat.project?.cwd.orEmpty() else null,
+        project = chat.project,
+        showsProject = showsProject,
         tag = "chat-row-${row.id}",
         open = open,
     )
@@ -145,7 +146,8 @@ fun OlderChatRow(summary: SessionSummary, away: String?, modelName: () -> String
         },
         age = chatAge(summary.updatedAt, now),
         finished = false,
-        cwd = null,
+        project = null,
+        showsProject = false,
         tag = "chat-row-${summary.id}",
         open = open,
     )
@@ -159,8 +161,8 @@ private fun ChatLine(
     mark: ChatMark,
     age: String?,
     finished: Boolean,
-    /** The project's folder, where the row has to say which project it is. */
-    cwd: String?,
+    project: HostProject?,
+    showsProject: Boolean,
     tag: String,
     open: () -> Unit,
 )
@@ -183,11 +185,11 @@ private fun ChatLine(
         Row(
             Modifier.clearAndSetSemantics {},
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (cwd == null) 12.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (showsProject) 14.dp else 12.dp),
         ) {
-            if (cwd != null) {
+            if (showsProject) {
                 Box {
-                    ProjectMascot(cwd, 48.dp)
+                    ProjectMascot(project, 48.dp)
                     Box(
                         Modifier.align(Alignment.BottomEnd).offset(9.dp, 9.dp).size(28.dp)
                             .background(Mono.Background, CircleShape),

@@ -139,7 +139,7 @@ private fun NeedsYouBar(chat: FeedChat, open: () -> Unit)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ProjectMascot(chat.project?.cwd.orEmpty(), 32.dp)
+            ProjectMascot(chat.project, 32.dp)
             Column(Modifier.weight(1f)) {
                 Text(chat.title, style = Type.Subheadline.semibold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("Needs you", color = Mono.NeedsYou, style = Type.Footnote, maxLines = 1)

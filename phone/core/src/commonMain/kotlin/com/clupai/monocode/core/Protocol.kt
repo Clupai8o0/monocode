@@ -4,9 +4,16 @@ package com.clupai.monocode.core
 
 import com.clupai.monocode.core.relay.RelayPairing
 import kotlin.native.ObjCName
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The host's `POST /rpc` protocol, as the phone sees it.
@@ -56,7 +63,33 @@ data class HostProject(
     val name: String,
     /** Hosts predating the hub omit this for their own projects. */
     val machine: ProjectMachine? = null,
+    @Serializable(with = LookSerializer::class)
+    val look: ProjectLook? = null,
 )
+
+@Serializable
+data class ProjectLook(val color: String? = null, val sprite: String? = null, val icon: String? = null)
+
+/** A broken decoration must never cost the phone its project list, including on a cache read. */
+private object LookSerializer : KSerializer<ProjectLook?>
+{
+    private val normal = ProjectLook.serializer().nullable
+    override val descriptor = normal.descriptor
+    private val color = Regex("#[0-9a-fA-F]{6}")
+    private val sprite = Regex("[0-9a-f]{16}")
+    private val icon = Regex("[0-9a-f]{64}")
+
+    override fun deserialize(decoder: Decoder): ProjectLook?
+    {
+        val fields = (decoder as JsonDecoder).decodeJsonElement() as? JsonObject ?: return null
+        fun part(key: String, pattern: Regex): String? =
+            (fields[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(pattern::matches)
+        val look = ProjectLook(part("color", color), part("sprite", sprite), part("icon", icon))
+        return look.takeUnless { it.color == null && it.sprite == null && it.icon == null }
+    }
+
+    override fun serialize(encoder: Encoder, value: ProjectLook?) = normal.serialize(encoder, value)
+}
 
 @Serializable
 data class SyncDocument(val rev: Long, val body: String?)

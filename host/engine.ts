@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, isAbsolute } from "node:path";
 import { renameHostWorktreeBranch, resolveHostWorktree } from "./git-worktrees";
 import {
@@ -37,6 +36,7 @@ import {
   type HostStopReason,
   type HostCommand,
   type HostProject,
+  type PublishReceipt,
   type HostSession,
   type HostSessionSummary,
   type CommandReceipt,
@@ -49,7 +49,7 @@ import { HostStore, summary } from "./store";
 import { SecretResolver } from "./secrets";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
-import { NodeMirror, withoutClients } from "./node-mirror";
+import { NodeMirror, readLooks, withoutClients } from "./node-mirror";
 import { accountEnv } from "./accounts";
 import { checkout, fromHome, PhoneAccess, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
@@ -446,11 +446,8 @@ export class HostEngine {
     }));
     if (!(await stat(cwd)).isDirectory())
       throw new Error("Project path is not a directory");
-    const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin);
-    if (added) {
-      this.listRevision++;
-      this.watches.notify();
-    }
+    const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin, Date.now());
+    if (added || this.mirror.removedAt[project.id] !== undefined) this.listsChanged();
     return project;
   }
 
@@ -483,21 +480,62 @@ export class HostEngine {
 
   /** Takes in what a MonoCode window has open. The projects of the window on
    * this computer are folders here, so a phone can go on in them by itself. */
-  async publish(params: Record<string, unknown>): Promise<{ need: string[]; clients?: true }> {
+  async publish(params: Record<string, unknown>): Promise<PublishReceipt> {
     if (params.here !== true || !Array.isArray(params.projects)) return this.mirror.publish(params);
     const clients = this.showsClients();
     if (!clients) params = withoutClients(params);
+    const folders = new Map<string, Promise<string | undefined>>();
+    const folder = (path: string) => {
+      let check = folders.get(path);
+      if (!check) {
+        check = realpath(fromHome(path)).then(cwd => {
+          if (clients || (!isClientPath(path) && !isClientPath(cwd))) return real(cwd);
+        }).catch(() => undefined);
+        folders.set(path, check);
+      }
+      return check;
+    };
+    const projects = this.store.projects();
+    // A registered folder may have moved and left a link at its old path.
+    const byFolder = new Map<string, HostProject>();
+    await Promise.all(projects.map(async project => {
+      const cwd = await folder(project.cwd);
+      if (cwd && (!byFolder.has(cwd) || cwd === project.cwd)) byFolder.set(cwd, project);
+    }));
     const own = new Map<string, string>();
     for (const project of params.projects as { id: string; cwd: string }[]) {
       try {
-        const cwd = await realpath(project.cwd.replace(/^~(?=\/)/, homedir()));
-        if ((clients || (!isClientPath(project.cwd) && !isClientPath(cwd))) && (await stat(cwd)).isDirectory())
-          own.set(project.id, this.store.windowProject(cwd, basename(cwd)).id);
+        const cwd = await folder(project.cwd);
+        if (cwd && (await stat(cwd)).isDirectory()) {
+          const registered = byFolder.get(cwd) ?? this.store.windowProject(cwd, basename(cwd));
+          own.set(project.id, registered.id);
+        }
       } catch {
         // The folder is gone. Its chats can still be read.
       }
     }
-    return { ...this.mirror.publish(params, own, clients), ...(clients ? { clients } : {}) };
+    const looks = await Promise.all(readLooks(params.looks, !!clients).map(async look => {
+      const resolved = await folder(look.cwd);
+      if (!resolved) return [];
+      const cwd = byFolder.get(resolved)?.cwd ?? resolved;
+      return [{ ...look, cwd, source: cwd === look.cwd ? undefined : look.cwd }];
+    }));
+    const local = { own, clients, looks: looks.flat(), projects };
+    return { ...this.mirror.publish(params, local), ...(clients ? { clients } : {}) };
+  }
+
+  async phoneProjects(): Promise<HostProject[]> {
+    const projects = this.store.projects();
+    const removed = this.mirror.removedAt;
+    const activity = Object.keys(removed).length ? this.store.projectActivity() : undefined;
+    const exists = await Promise.all(projects.map(({ cwd }) =>
+      stat(cwd).then(info => info.isDirectory(), () => false)));
+    return projects.filter(({ id, createdAt }, i) => {
+      if (!exists[i]) return false;
+      const at = removed[id];
+      return at === undefined || (createdAt ?? 0) > at || (activity?.get(id) ?? 0) > at ||
+        this.mirror.windowSummaries(id).some(chat => chat.updatedAt > at);
+    });
   }
 
   /** Whether a phone may see the client projects, so the window here should share those too. */
@@ -582,7 +620,9 @@ export class HostEngine {
     this.revisions.set(value.session.id, value.revision);
     // The list shows each session's summary; any change in it but the
     // revision and time stamp (status, title, needs-you, draft ...) is a list change.
-    if (!previous || listKey(previous) !== listKey(value)) {
+    const removed = this.mirror.removedAt[value.projectId];
+    if (!previous || listKey(previous) !== listKey(value) ||
+      (removed !== undefined && previous.updatedAt <= removed && value.updatedAt > removed)) {
       this.listRevision++;
     }
     this.watches.notify();

@@ -1,12 +1,13 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostEngine } from "./engine";
-import { NodeMirror } from "./node-mirror";
+import { NodeMirror, withoutClients } from "./node-mirror";
 import { createHostServer } from "./server";
 import { HostStore } from "./store";
 
@@ -82,6 +83,82 @@ function setup() {
 }
 
 describe("phone hub mirror", () => {
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const icon = digest(Buffer.from(data, "base64"));
+  const look = { cwd: project.cwd, name: "Market", color: "#123abc", sprite: "0123456789abcdef", icon };
+
+  it("loads a mirror saved before projects had looks and removal dates", async () => {
+    const { rpc, restart, store } = setup();
+    const path = join(store.directory, "node-mirror.json");
+    await rpc("node.publish", publish);
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    for (const field of ["looks", "seen", "removedAt"]) delete saved.nodes[0][field];
+    writeFileSync(path, JSON.stringify(saved));
+    await restart();
+    expect(await rpc("sessions.list", { projectId })).toMatchObject([{ id: sessionId }]);
+    expect(await rpc("node.publish", publish)).toEqual({ need: [] });
+  });
+
+  it("keeps remote looks by cwd across restarts, asks again for bytes and forgets unused icons", async () => {
+    const { rpc, restart, store, engine } = setup();
+    const update = { ...publish, looks: [look], seen: ["unrelated"] };
+    expect(await rpc("node.publish", update)).toEqual({ need: [], needIcons: [icon] });
+    const first = engine.listPosition();
+    await rpc("node.publish", update);
+    expect(engine.listPosition()).toEqual(first);
+    const withIcon = { ...update, icons: { [icon]: data } };
+    expect(await rpc("node.publish", withIcon)).toEqual({ need: [] });
+    expect(await rpc("projects.icon", { projectId, icon })).toEqual({ data });
+    expect(await rpc("projects.icon", { projectId, icon: "0".repeat(64) })).toEqual({ data: null });
+    const saved = readFileSync(join(store.directory, "node-mirror.json"), "utf8");
+    expect(saved).not.toContain(data);
+    expect(saved).not.toContain("unrelated");
+    await restart();
+    expect(await rpc("projects.icon", { projectId, icon })).toEqual({ data: null });
+    expect(await rpc("node.publish", update)).toMatchObject({ needIcons: [icon] });
+    await rpc("node.publish", withIcon);
+    await rpc("node.publish", { ...publish, looks: [{ ...look, cwd: project.cwd + "2" }] });
+    expect(await rpc("projects.icon", { projectId, icon })).toEqual({ data: null });
+    await rpc("node.publish", publish);
+    expect(await rpc("node.publish", update)).toMatchObject({ needIcons: [icon] });
+  });
+
+  it("drops malformed looks, client paths and excess entries without losing chats or valid looks", async () => {
+    const { rpc, engine } = setup();
+    const client = { ...look, cwd: "~/Documents/projects/upwork/shop" };
+    expect(withoutClients({ ...publish, looks: [client, look] }).looks).toEqual([look]);
+    const invalid = [null, 3, ...[
+      { color: "#abcd" }, { color: ["#123abc"] }, { sprite: "A".repeat(16) }, { sprite: "0" },
+      { icon: "a".repeat(63) }, { name: "x".repeat(513) }, { name: false }, { cwd: "a".repeat(4097) },
+    ].map(change => ({ ...look, ...change })), client];
+    expect(await rpc("node.publish", { ...publish, looks: invalid, icons: [data] })).toEqual({ need: [] });
+    expect(await rpc("sessions.list", { projectId })).toHaveLength(1);
+    const before = engine.listPosition();
+    await rpc("node.publish", { ...publish, looks: [null, look] });
+    expect(engine.listPosition().listRevision).toBeGreaterThan(before.listRevision);
+    const many = Array.from({ length: 201 }, (_, i) => ({ ...look, cwd: "/" + i, icon: i.toString(16).padStart(64, "0") }));
+    expect((await rpc("node.publish", { ...publish, looks: many })).needIcons).toHaveLength(200);
+  });
+
+  it("checks base64, PNG signature, dimensions, size and digest independently", async () => {
+    const { rpc } = setup();
+    const big = Buffer.from(data, "base64");
+    big.writeUInt32BE(129, 16);
+    const over = Buffer.concat([Buffer.from(data, "base64"), Buffer.alloc(65537)]);
+    const png = Buffer.from(data, "base64");
+    const bad = [Buffer.from("not png"), big, over, png.subarray(0, 33), png.subarray(0, -12)];
+    const invalid = Object.fromEntries(bad.map(bytes => [digest(bytes), bytes.toString("base64")]));
+    invalid["a".repeat(64)] = data;
+    const looks = Object.keys(invalid).map((icon, i) => ({ ...look, cwd: "/" + i, icon }));
+    const update = { ...publish, looks: [look, ...looks] };
+    expect(await rpc("node.publish", { ...update, icons: { [icon]: data + "!" } }))
+      .toMatchObject({ needIcons: expect.arrayContaining([icon]) });
+    const answer = await rpc("node.publish", { ...update, icons: { ...invalid, [icon]: data } });
+    expect(answer.needIcons.sort()).toEqual(Object.keys(invalid).sort());
+    expect(await rpc("projects.icon", { projectId, icon })).toEqual({ data });
+  });
+
   it("evicts the oldest content across publishes per node and globally, keeping summaries and revisions", () => {
     const mirror = new NodeMirror(undefined, vi.fn(), () => { throw new Error("unexpected command"); });
     const text = "é".repeat(3 * 1024 * 1024);

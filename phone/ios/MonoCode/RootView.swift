@@ -80,6 +80,7 @@ struct RootView: View {
                 .onAppear(perform: state.sheetAppeared)
                 .modifier(PhoneMessages(visible: true))
         }
+        .environmentObject(state.projectImages)
         .task(id: state.notice) {
             guard let message = state.notice else {
                 return

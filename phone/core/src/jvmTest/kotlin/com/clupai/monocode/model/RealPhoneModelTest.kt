@@ -2,12 +2,15 @@ package com.clupai.monocode.model
 
 import com.clupai.monocode.core.DESCRIPTOR
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.DiskCache
 import com.clupai.monocode.core.MODEL_CATALOG
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.result
+import com.clupai.monocode.core.snapshot
+import com.clupai.monocode.core.watchResult
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -62,6 +65,23 @@ class RealPhoneModelTest
     }
 
     private fun receipt() = MockResponse().setBody(result("""{"commandId":"c","sessionId":"s","revision":2}"""))
+
+    @Test fun theLastWordIsStillSavedWhenThePhoneGoesToSleepBetweenWrites() = withChat { phone, server ->
+        val disk = DiskCache(File(folder.root, store.get("cacheId")!!))
+        server.enqueue(MockResponse().setBody(result(snapshot(1))))
+        phone.resume()
+        awaitIo { phone.session.value?.revision == 1L && disk.session("s")?.revision == 1L }
+        main.scheduler.advanceTimeBy(200)
+        server.enqueue(MockResponse().setBody(result(watchResult(2, """[{"id":"s","revision":2}]"""))))
+        server.enqueue(MockResponse().setBody(result(snapshot(2, "newest"))))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        awaitIo { phone.session.value?.revision == 2L }
+        assertEquals(1L, disk.session("s")?.revision)
+        pauseAndWait(phone)
+        main.scheduler.advanceTimeBy(1_000)
+        awaitIo { disk.session("s")?.revision == 2L }
+        assertEquals("newest", disk.session("s")?.blocks?.single()?.text)
+    }
 
     @Test fun decisionsShareOneFlightButOtherRequestsCanProceed() = withChat { phone, server ->
         repeat(3) { server.enqueue(receipt()) }

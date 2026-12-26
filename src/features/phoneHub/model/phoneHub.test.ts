@@ -4,7 +4,7 @@ import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type { Session } from "../../sessions/model/session";
 import { setup } from "../../sessions/runtime/sessionRuntime.testkit";
 import {
-  buildEntry, needsContent, phoneCommand, pickSessions, projectsFor,
+  buildEntry, lookPaths, needsContent, phoneCommand, pickSessions, projectsFor,
   type HubChat,
 } from "./phoneHub";
 
@@ -22,6 +22,12 @@ const session: Session = {
 const chat: HubChat = { row, session };
 
 describe("Mac mirror", () => {
+  it("uses the published cwd for rail duplicates so remote matches are exact", () => {
+    const projects = projectsFor([buildEntry(chat, true)]);
+    expect(lookPaths(["/pin", "/pin/"], projects)).toEqual(["/pin", row.cwd]);
+    expect(lookPaths([row.cwd + "/"], projects)).toEqual([row.cwd]);
+  });
+
   it("filters before taking the most recent 200, without privileging pins", () => {
     const chats = Array.from({ length: 201 }, (_, i) => ({
       row: { ...row, id: String(i), updatedAt: cutoff + i, pinned: i === 0 },

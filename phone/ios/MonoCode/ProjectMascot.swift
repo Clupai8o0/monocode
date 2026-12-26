@@ -1,6 +1,59 @@
+import MonoCore
 import SwiftUI
 
-enum ProjectMascot {
+/// Owned by the app, observed only by the pictures. The single icons collector calls update in order.
+@MainActor
+final class ProjectImages: ObservableObject {
+    @Published private(set) var images: [String: UIImage] = [:]
+    private var tried: Set<String> = []
+
+    func update(_ icons: [String: KotlinByteArray]) async
+    {
+        let hashes = Set(icons.keys)
+        guard hashes != tried else { return }
+        let incoming = icons.filter { !tried.contains($0.key) }.mapValues { CacheFilesKt.projectIconData(bytes: $0) }
+        let decoded = await Task.detached(priority: .utility) {
+            incoming.compactMapValues { data -> UIImage? in
+                guard let image = UIImage(data: data) else { return nil }
+                return image.preparingForDisplay() ?? image
+            }
+        }.value
+        tried = hashes
+        images = images.filter { hashes.contains($0.key) }.merging(decoded) { _, new in new }
+    }
+}
+
+nonisolated struct ProjectMascot: Equatable {
+    enum Choice: Equatable {
+        case icon(UIImage)
+        case sprite(bits: UInt64, rgb: UInt32)
+    }
+
+    let icon: String?
+    let bits: UInt64
+    let rgb: UInt32
+
+    init(project: HostProject?)
+    {
+        self.init(cwd: project?.cwd ?? "", look: project?.look)
+    }
+
+    init(cwd: String, look: ProjectLook?)
+    {
+        let seed = Self.seed(from: cwd)
+        icon = look?.icon
+        bits = look?.sprite.flatMap { UInt64($0, radix: 16) }
+            ?? MascotTable.sprites[Self.spriteIndex(project: seed)].bits
+        rgb = look?.color.flatMap { UInt32($0.dropFirst(), radix: 16) }
+            ?? UInt32(MascotTable.colors[Self.colorIndex(project: seed)])
+    }
+
+    func choice(in images: [String: UIImage]) -> Choice
+    {
+        if let icon, let image = images[icon] { return .icon(image) }
+        return .sprite(bits: bits, rgb: rgb)
+    }
+
     nonisolated static func seed(from cwd: String) -> String
     {
         cwd.lastPathComponent
@@ -30,26 +83,37 @@ enum ProjectMascot {
     {
         MascotTable.sprites[spriteIndex(project: project)].name
     }
-
-    nonisolated static func color(project: String) -> Color
-    {
-        Color(rgb: UInt32(MascotTable.colors[colorIndex(project: project)]))
-    }
 }
 
 struct ProjectMascotView: View {
     @Environment(\.displayScale) private var displayScale
-    let cwd: String
+    @EnvironmentObject private var images: ProjectImages
+    let picture: ProjectMascot
     var size: CGFloat = 40
 
-    private var seed: String { ProjectMascot.seed(from: cwd) }
-    private var bits: UInt64 { MascotTable.sprites[ProjectMascot.spriteIndex(project: seed)].bits }
-
     var body: some View {
-        let tint = ProjectMascot.color(project: seed)
+        Group {
+            switch picture.choice(in: images.images) {
+            case .icon(let image):
+                Image(uiImage: image)
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(.mono(size * 0.29))
+            case .sprite(let bits, let rgb):
+                sprite(bits, tint: Color(rgb: rgb))
+            }
+        }
+        .background(Mono.surface, in: .mono(size * 0.29))
+        .accessibilityHidden(true)
+    }
+
+    private func sprite(_ bits: UInt64, tint: Color) -> some View
+    {
         // Whole screen pixels per square, or thin seams show between them.
         let cell = max(1, (size * 0.55 / 8 * displayScale).rounded(.down)) / displayScale
-        Canvas { context, _ in
+        return Canvas { context, _ in
             for row in 0..<8 {
                 for column in 0..<8 {
                     let shift = (7 - row) * 8 + (7 - column)
@@ -62,8 +126,6 @@ struct ProjectMascotView: View {
         .frame(width: cell * 8, height: cell * 8)
         .frame(width: size, height: size)
         .background(tint.opacity(0.17), in: .mono(size * 0.29))
-        .background(Mono.surface, in: .mono(size * 0.29))
-        .accessibilityHidden(true)
     }
 }
 

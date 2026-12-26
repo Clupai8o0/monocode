@@ -323,14 +323,14 @@ export function createHostRpc(
   const nameFor = (device: HostDevice) =>
     (device.rights && options.phones?.()?.status().name) || hostname();
   /** This machine's projects and the mirrored ones, as this caller sees them. */
-  const projectRows = (device: HostDevice) => {
+  const projectRows = async (device: HostDevice) => {
     const machine = {
       id: engine.store.environmentId, name: nameFor(device), online: true, lastSeenAt: Date.now(),
     };
     // This computer's own window doesn't need its chats back; a phone does.
     const phone = !!device.rights;
     return [
-      ...engine.store.projects(),
+      ...(phone ? await engine.phoneProjects() : engine.store.projects()),
       ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
     ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
   };
@@ -541,8 +541,16 @@ export function createHostRpc(
         result = engine.mirror.ack(params);
         break;
       case "projects.list":
-        result = projectRows(device);
+        result = await projectRows(device);
         break;
+      case "projects.icon": {
+        const { projectId, icon } = params;
+        if (typeof projectId !== "string" || typeof icon !== "string" || !/^[0-9a-f]{64}$/.test(icon))
+          throw new Error("Invalid request");
+        const cwd = !projectId.startsWith("node:") && device.rights ? engine.store.project(projectId).cwd : undefined;
+        result = engine.mirror.icon(projectId, icon, cwd);
+        break;
+      }
       case "chats.list": {
         const known = (params.known === undefined ? {} : params.known) as Record<string, number>;
         if (!known || typeof known !== "object" || Array.isArray(known) || Object.keys(known).length > 500 ||
@@ -552,16 +560,18 @@ export function createHostRpc(
         }
         // Read before the rows, so a change in between is seen by the next watch.
         const position = engine.listPosition();
+        const projects = await projectRows(device);
+        const shown = new Set(projects.map(project => project.id));
         // Before the cut, so hidden chats don't take the place of others.
-        const sees = (id: string) => !access || access.sees(id);
+        const sees = (id: string, projectId: string) => !access || (shown.has(projectId) && access.sees(id));
         const rows = [
           ...engine.store.recentSummaries(100, sees),
-          ...engine.mirror.recentSummaries(!!device.rights).filter(({ id }) => sees(id)),
+          ...engine.mirror.recentSummaries(!!device.rights).filter(({ id, projectId }) => sees(id, projectId)),
         ].sort((a, b) => Number(!!b.needsInput) - Number(!!a.needsInput) || b.updatedAt - a.updatedAt)
           .slice(0, 100);
         result = {
           ...position,
-          projects: projectRows(device).map(({ id, name, cwd, machine }) =>
+          projects: projects.map(({ id, name, cwd, machine }) =>
             ({ id, name, cwd, machine: { id: machine.id, name: machine.name, online: machine.online } })),
           ids: rows.map(({ id }) => id),
           chats: rows.filter(({ id, revision }) => known[id] !== revision).map((row): HostChat => ({

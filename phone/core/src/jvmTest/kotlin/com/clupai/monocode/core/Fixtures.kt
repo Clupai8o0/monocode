@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal const val TEST_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
 internal const val DESCRIPTOR = """{"protocolVersion":1,"environmentId":"env-1","name":"Mac.local","platform":"darwin","boot":{"bootId":"boot-1","startedAt":123},"providers":["codex","claude"],"capabilities":["sessions"]}"""
 
 internal const val MODEL_CATALOG = """{

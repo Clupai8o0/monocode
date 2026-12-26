@@ -11,13 +11,12 @@ import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MachineChats
 import com.clupai.monocode.core.PhoneRight
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /** Every machine's chats in one list. */
@@ -87,8 +86,37 @@ internal fun projectRights(project: HostProject, rights: Set<String>): ProjectRi
 
 internal data class BoardMachine(val id: String, val name: String, val client: HostClient)
 
+/** One pending snapshot per file. Closing a page stops new offers but leaves its last save with the model. */
+internal class LatestSaves(private val scope: CoroutineScope)
+{
+    private val pending = mutableMapOf<String, (suspend () -> Unit)?>()
+
+    fun offer(key: String, write: suspend () -> Unit)
+    {
+        if (key in pending) {
+            pending[key] = write
+            return
+        }
+        pending[key] = write
+        scope.launch {
+            try {
+                while (true) {
+                    val latest = pending[key] ?: break
+                    pending[key] = null
+                    // Count time spent writing towards the interval, without ever overlapping writes.
+                    coroutineScope {
+                        launch { delay(1_000) }
+                        latest()
+                    }
+                }
+            } finally {
+                pending.remove(key)
+            }
+        }
+    }
+}
+
 /** Runs one [ChatFeed] per machine, joins them into a [Feed], and sends the answers given on its cards. Main thread only. */
-@OptIn(FlowPreview::class)
 internal class ChatBoard(
     private val scope: CoroutineScope,
     private val read: suspend (String) -> MachineChats?,
@@ -98,6 +126,7 @@ internal class ChatBoard(
     private val offered: (String) -> Unit = {},
     /** This machine doesn't know the phone any more. */
     private val refused: (String) -> Unit = {},
+    private val listed: (BoardMachine, List<HostProject>, Boolean) -> Unit = { _, _, _ -> },
 )
 {
     private class Entry(val machine: BoardMachine, val feed: ChatFeed, val jobs: Job)
@@ -105,6 +134,7 @@ internal class ChatBoard(
     private data class Answer(val chat: String, val key: ReplyKey)
 
     private val current = MutableStateFlow(Feed())
+    private val saves = LatestSaves(scope)
     val state: StateFlow<Feed> = current.asStateFlow()
 
     private var entries = emptyList<Entry>()
@@ -138,7 +168,9 @@ internal class ChatBoard(
 
     private fun open(machine: BoardMachine, saved: MachineChats?): Entry
     {
-        val feed = ChatFeed(machine.client, scope, saved) { offered(machine.id) }
+        val feed = ChatFeed(machine.client, scope, saved, listed = { rows, reconnected ->
+            listed(machine, rows, reconnected)
+        }) { offered(machine.id) }
         val jobs = scope.launch {
             if (saved == null) {
                 read(machine.id)?.let(feed::restore)
@@ -147,7 +179,14 @@ internal class ChatBoard(
             if (running) {
                 feed.start()
             }
-            launch { feed.state.collect { join() } }
+            launch {
+                feed.state.collect { chats ->
+                    join()
+                    if (chats != null) {
+                        saves.offer(machine.id) { save(machine.id, chats) }
+                    }
+                }
+            }
             launch {
                 feed.link.collect {
                     join()
@@ -157,7 +196,6 @@ internal class ChatBoard(
                 }
             }
             launch { feed.outdated.collect { join() } }
-            launch { feed.state.filterNotNull().debounce(1_000).collect { save(machine.id, it) } }
         }
         return Entry(machine, feed, jobs)
     }

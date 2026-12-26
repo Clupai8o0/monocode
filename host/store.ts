@@ -170,11 +170,15 @@ export class HostStore {
     cwd: string,
     name: string,
     origin?: HostProject["origin"],
+    openedAt?: number,
   ): { project: HostProject; added: boolean } {
     const inserted = this.db
       .prepare("INSERT OR IGNORE INTO projects (id, cwd, name, origin, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(randomUUID(), cwd, name, origin ?? null, Date.now());
+      .run(randomUUID(), cwd, name, origin ?? null, openedAt ?? Date.now());
     const find = () => projectFromRow(this.db.prepare("SELECT * FROM projects WHERE cwd=?").get(cwd)!);
+    if (!inserted.changes && openedAt !== undefined) {
+      this.db.prepare("UPDATE projects SET created_at=? WHERE cwd=?").run(openedAt, cwd);
+    }
     const added = inserted.changes > 0 || this.adoptProject(find().id, origin);
     return { project: find(), added };
   }
@@ -247,22 +251,28 @@ export class HostStore {
     return fresh;
   }
 
+  projectActivity(): Map<string, number> {
+    const rows = this.db.prepare(`SELECT project_id, MAX(json_extract(COALESCE(summary, snapshot), '$.updatedAt')) AS latest
+      FROM sessions GROUP BY project_id`).all();
+    return new Map(rows.map(row => [String(row.project_id), Number(row.latest)]));
+  }
+
   /** The chats of every project that aren't archived, those that need the person
    * first, then the newest. Only the ones returned are parsed. */
-  recentSummaries(limit: number, sees: (id: string) => boolean = () => true): HostSessionSummary[] {
+  recentSummaries(limit: number, sees: (id: string, projectId: string) => boolean = () => true): HostSessionSummary[] {
     // Summaries from before this list are written again, once.
     for (const { id } of this.db
       .prepare("SELECT id FROM sessions WHERE summary IS NULL OR json_extract(summary, '$.line') IS NULL")
       .all()) {
       this.refreshSummary(String(id));
     }
-    const rows = this.db.prepare(`SELECT id, summary FROM sessions
+    const rows = this.db.prepare(`SELECT id, project_id, summary FROM sessions
       WHERE json_extract(summary, '$.archived') IS NOT 1
       ORDER BY json_extract(summary, '$.needsInput') DESC, json_extract(summary, '$.updatedAt') DESC`).all();
     const result: HostSessionSummary[] = [];
     for (const row of rows) {
       if (result.length === limit) break;
-      if (sees(String(row.id))) result.push(JSON.parse(String(row.summary)) as HostSessionSummary);
+      if (sees(String(row.id), String(row.project_id))) result.push(JSON.parse(String(row.summary)) as HostSessionSummary);
     }
     return result;
   }

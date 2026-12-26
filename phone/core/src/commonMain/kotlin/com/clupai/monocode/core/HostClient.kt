@@ -3,6 +3,7 @@ package com.clupai.monocode.core
 import com.clupai.monocode.core.relay.RelayPairing
 import com.clupai.monocode.core.relay.RelayTransport
 import kotlin.concurrent.Volatile
+import kotlin.io.encoding.Base64
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,22 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     suspend fun projects(): List<HostProject>
     {
         return decoding { HostJson.decodeFromJsonElement(rpc("projects.list", buildJsonObject {})) }
+    }
+
+    @Throws(Exception::class)
+    suspend fun projectIcon(projectId: String, icon: String): ByteArray?
+    {
+        return decoding {
+            val answer = rpc("projects.icon", buildJsonObject {
+                put("projectId", projectId)
+                put("icon", icon)
+            })
+            val data = (answer.jsonObject["data"] as? JsonPrimitive)?.contentOrNull ?: return@decoding null
+            if (data.length > (MAX_ICON_BYTES + 2) / 3 * 4) {
+                return@decoding null
+            }
+            Base64.decode(data).takeIf { it.matchesIcon(icon) }
+        }
     }
 
     @Throws(Exception::class)

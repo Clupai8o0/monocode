@@ -7,6 +7,7 @@ import kotlinx.io.IOException
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
+import kotlinx.io.readByteArray
 import kotlinx.io.readString
 import kotlinx.serialization.encodeToString
 
@@ -154,12 +155,56 @@ internal expect fun writeSynced(file: Path, text: String)
 
 internal fun writeCacheFile(dir: Path, name: String, text: String)
 {
+    writeAtomically(dir, name) { writeSynced(it, text) }
+}
+
+private inline fun writeAtomically(dir: Path, name: String, write: (Path) -> Unit)
+{
     SystemFileSystem.createDirectories(dir)
     val temp = Path(dir, "cache-${Uuid.random()}.tmp")
     try {
-        writeSynced(temp, text)
+        write(temp)
         SystemFileSystem.atomicMove(temp, Path(dir, name))
     } finally {
         deleteIfPossible(temp)
     }
+}
+
+internal const val MAX_ICON_BYTES = 65_536
+private val pngHeader = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82)
+
+/** Bound the decoded surface too. PNG stores width and height as big-endian words just after IHDR. */
+internal fun ByteArray.matchesIcon(hash: String): Boolean
+{
+    fun dimension(at: Int) = this[at] == 0.toByte() && this[at + 1] == 0.toByte() &&
+        this[at + 2] == 0.toByte() && this[at + 3].toUByte().toInt() in 1..128
+    return size in 24..MAX_ICON_BYTES && pngHeader.indices.all { this[it] == pngHeader[it] } &&
+        dimension(16) && dimension(20) && sha256(this).toHexString() == hash
+}
+
+/** One copy of each verified PNG, regardless of which machine supplied it. Used on the cache dispatcher. */
+internal class IconCache(private val dir: Path)
+{
+    fun read(hash: String): ByteArray?
+    {
+        val file = Path(dir, hash)
+        val size = SystemFileSystem.metadataOrNull(file)?.size ?: return null
+        if (size in 1..MAX_ICON_BYTES.toLong()) {
+            val bytes = SystemFileSystem.source(file).buffered().use { it.readByteArray(size.toInt()) }
+            if (bytes.matchesIcon(hash)) {
+                return bytes
+            }
+        }
+        deleteIfPossible(file)
+        return null
+    }
+
+    fun write(hash: String, verified: ByteArray)
+    {
+        writeAtomically(dir, hash) { file ->
+            SystemFileSystem.sink(file).buffered().use { it.write(verified) }
+        }
+    }
+
+    fun retain(hashes: Set<String>) = deleteContents(dir, keep = hashes)
 }

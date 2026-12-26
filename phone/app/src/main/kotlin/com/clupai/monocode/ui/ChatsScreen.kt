@@ -237,7 +237,7 @@ fun NeedCard(chat: FeedChat, model: PhoneModel, settled: () -> Boolean, modifier
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ProjectMascot(chat.project?.cwd.orEmpty(), 40.dp)
+                ProjectMascot(chat.project, 40.dp)
                 Column(Modifier.weight(1f)) {
                     Text(chat.title, style = Type.Headline, maxLines = if (largeText) 4 else 2, overflow = TextOverflow.Ellipsis)
                     Text(chat.place, color = Mono.TextMuted, style = Type.Footnote, maxLines = if (largeText) 3 else 1,

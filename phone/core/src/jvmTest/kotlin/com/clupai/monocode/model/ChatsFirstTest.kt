@@ -6,12 +6,17 @@ import com.clupai.monocode.core.ChatsAnswer
 import com.clupai.monocode.core.DESCRIPTOR
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostDescriptor
+import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MODEL_CATALOG
+import com.clupai.monocode.core.MachineChats
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.ProjectLook
+import com.clupai.monocode.core.TEST_PNG
+import com.clupai.monocode.core.sha256
 import com.clupai.monocode.core.RUNTIME_MODES
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.params
@@ -22,6 +27,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,6 +38,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -102,6 +110,9 @@ class ChatsFirstTest
         val url: String get() = server.url("/").toString().trimEnd('/')
         val project = "p-$name"
         @Volatile var title = "$name project"
+        @Volatile var look: ProjectLook? = null
+        @Volatile var iconAnswer = result("""{"data":"$TEST_PNG"}""")
+        @Volatile var holdIcon: CountDownLatch? = null
 
         init {
             server.dispatcher = object : Dispatcher() {
@@ -122,9 +133,13 @@ class ChatsFirstTest
                             result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name"))
                         "chats.list" -> result(HostJson.encodeToString(ChatsAnswer(
                             "boot-1", revision,
-                            if (empty) emptyList() else listOf(HostProject(project, "/$name", title)),
+                            if (empty) emptyList() else listOf(HostProject(project, "/$name", title, look = look)),
                             rows.map { it.id }, rows, codes.isNotEmpty(),
                         )))
+                        "projects.icon" -> {
+                            holdIcon?.await(5, TimeUnit.SECONDS)
+                            iconAnswer
+                        }
                         "phones.machines" -> {
                             params["have"]?.jsonArray?.forEach {
                                 codes.remove(it.jsonObject.getValue("room").jsonPrimitive.content)
@@ -171,6 +186,9 @@ class ChatsFirstTest
     }
 
     private val ask = ChatRequest("approval", "run-1", 7, "Run it?")
+    private val png = Base64.decode(TEST_PNG)
+    private val hash = sha256(png).toHexString()
+    private val look = ProjectLook("#aaaabb", "8000000000000001", hash)
 
     private suspend fun awaitIo(ready: () -> Boolean)
     {
@@ -233,6 +251,157 @@ class ChatsFirstTest
     }
 
     private fun ids(chats: List<FeedChat>) = chats.map { it.row.id }
+
+    @Test fun theDemoIncludesAFetchFreePngAndASpriteFromTheMac()
+    {
+        val demo = FakePhoneModel()
+        val looks = demo.feed.value.projects.mapNotNull { it.project.look }
+        assertTrue(looks.any { it.sprite != null && it.icon == null })
+        val hash = looks.mapNotNull { it.icon }.single()
+        val logo = demo.icons.value.getValue(hash)
+        assertEquals(hash, sha256(logo).toHexString())
+        assertEquals(32, javax.imageio.ImageIO.read(logo.inputStream()).width)
+    }
+
+    @Test fun puttingThePhoneAwayCancelsAnIconAndDoesNotStartTheNextOne() =
+        withTwo { phone, first, second ->
+            val gate = CountDownLatch(1)
+            first.holdIcon = gate
+            second.holdIcon = gate
+            first.look = look
+            second.look = look.copy(icon = "c".repeat(64))
+            fun calls() = first.count("projects.icon") + second.count("projects.icon")
+            try {
+                phone.refresh()
+                awaitIo { calls() > 0 && phone.feed.value.projects.all { it.project.look != null } }
+                pauseAndWait(phone)
+            } finally {
+                gate.countDown()
+            }
+            assertEquals(1, calls())
+            assertTrue(phone.icons.value.isEmpty())
+            phone.resume()
+            awaitIo { hash in phone.icons.value && calls() == 3 }
+        }
+
+    @Test fun anIconIsSharedAcrossMachinesAndComesBackOfflineUntilTheLastReferenceLeaves() =
+        withTwo { phone, first, second ->
+            first.look = look
+            second.look = look
+            val gate = CountDownLatch(1)
+            first.holdIcon = gate
+            second.holdIcon = gate
+            fun calls() = first.count("projects.icon") + second.count("projects.icon")
+            try {
+                phone.refresh()
+                awaitIo { calls() > 0 && phone.feed.value.projects.all { it.project.look == look } }
+                assertTrue(phone.icons.value.isEmpty())
+                first.title = "Still responsive"
+                phone.refresh()
+                awaitIo { project(phone, first.name).project.name == first.title }
+                assertEquals(1, calls())
+            } finally {
+                gate.countDown()
+            }
+            val file = File(folder.root, "icons/$hash")
+            awaitIo { hash in phone.icons.value && file.isFile }
+            assertArrayEquals(png, file.readBytes())
+            main.scheduler.advanceTimeBy(2_000)
+            pauseAndWait(phone)
+            val restored = model()
+            awaitIo { restored.feed.value.projects.size == 2 && hash in restored.icons.value }
+            assertArrayEquals(png, restored.icons.value[hash])
+            restored.unpair()
+            awaitIo { restored.machines.value.size == 1 && !restored.pairingBusy.value }
+            restored.resume()
+            first.title = "Back"
+            restored.refresh()
+            awaitIo { project(restored, first.name).project.name == "Back" }
+            assertEquals(1, calls())
+            assertTrue(file.isFile)
+            first.look = null
+            restored.refresh()
+            awaitIo { !file.exists() && restored.icons.value.isEmpty() }
+            first.look = look
+            restored.refresh()
+            awaitIo { file.exists() && hash in restored.icons.value }
+            restored.unpair()
+            awaitIo { restored.screen.value == Screen.Pair && !file.parentFile.exists() }
+            assertTrue(restored.icons.value.isEmpty())
+            pauseAndWait(restored)
+        }
+
+    @Test fun missingDataAndFailuresRetryOnlyOnAnotherListFromThatMachineAfterAMinute() =
+        withTwo { phone, first, _ ->
+            var failures = 0
+            phone.projectIcons.failedAt = {
+                failures++
+                main.scheduler.timeSource.markNow()
+            }
+            first.look = look
+            first.iconAnswer = result("""{"data":null}""")
+            phone.refresh()
+            awaitIo { failures == 1 }
+            first.look = null
+            phone.refresh()
+            awaitIo { project(phone, first.name).project.look == null }
+            main.scheduler.advanceTimeBy(59_999)
+            first.look = look
+            phone.refresh()
+            awaitIo { project(phone, first.name).project.look == look }
+            assertEquals(1, first.count("projects.icon"))
+            main.scheduler.advanceTimeBy(1)
+            first.iconAnswer = """{"error":"busy"}"""
+            phone.refresh()
+            awaitIo { failures == 2 }
+            assertEquals(2, first.count("projects.icon"))
+            first.iconAnswer = result("""{"data":"$TEST_PNG"}""")
+            main.scheduler.advanceTimeBy(60_000)
+            assertTrue(phone.icons.value.isEmpty())
+            phone.refresh()
+            awaitIo { hash in phone.icons.value }
+            assertEquals(3, first.count("projects.icon"))
+        }
+
+    @Test fun anOldMachineIsLeftAloneUntilItReconnects() = withTwo { phone, first, second ->
+        first.look = look
+        second.look = look.copy(icon = "a".repeat(64))
+        first.iconAnswer = """{"error":"Unsupported host method"}"""
+        second.iconAnswer = """{"error":"This can only be done on the computer"}"""
+        phone.refresh()
+        awaitIo { listOf(first, second).all { it.count("projects.icon") == 1 } }
+        first.look = look.copy(icon = "b".repeat(64))
+        second.look = look
+        phone.refresh()
+        awaitIo { project(phone, first.name).project.look == first.look && project(phone, second.name).project.look == look }
+        pauseAndWait(phone)
+        assertTrue(listOf(first, second).all { it.count("projects.icon") == 1 })
+        second.iconAnswer = result("""{"data":"$TEST_PNG"}""")
+        phone.resume()
+        awaitIo { hash in phone.icons.value }
+        assertEquals(2, second.count("projects.icon"))
+    }
+
+    @Test fun continuousChangesSaveTheLatestListEverySecondAndOnceAfterTheyStop() = runTest {
+        val ids = (1..11).map { it.toString() }
+        val saved = mutableListOf<Pair<Long, Set<String>>>()
+        val board = ChatBoard(backgroundScope, read = { MachineChats(finished = ids.toSet()) },
+            save = { _, list -> saved += testScheduler.currentTime to list.finished }, failed = { fail(it) })
+        board.show(listOf(BoardMachine("mac", "Mac", HostClient(Pairing("https://example.com", "token")))))
+        runCurrent()
+        for (id in ids) {
+            advanceTimeBy(180)
+            board.looking("mac", id)
+            runCurrent()
+            if (id == "6") {
+                assertEquals(ids.drop(5).toSet(), saved.lastOrNull()?.second)
+            }
+        }
+        advanceTimeBy(3_000)
+        assertEquals(emptySet<String>(), saved.last().second)
+        assertTrue(saved.zipWithNext().all { (a, b) -> b.first - a.first >= 1_000 })
+        assertEquals(1, saved.count { it.second.isEmpty() })
+    }
 
     @Test fun bothMachinesShareOneFeedAndOneBeingDownLeavesTheOther() = withTwo { phone, first, _ ->
         val feed = phone.feed.value

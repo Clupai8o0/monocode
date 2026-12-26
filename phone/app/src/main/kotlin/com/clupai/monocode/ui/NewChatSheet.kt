@@ -186,7 +186,8 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    state.project?.let { project ->
+                    state.project?.let { selected ->
+                        val project = feed.projects.firstOrNull { it.id == selected.id } ?: selected
                         val same = projectsAt(project.place, feed.projects)
                         MenuChip(
                             project.project.displayName,
@@ -197,7 +198,7 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                             { it.project.id == project.project.id },
                             ::move,
                             !state.starting,
-                        ) { ProjectMascot(project.project.cwd, 24.dp) }
+                        ) { ProjectMascot(project.project, 24.dp) }
                         val places = places(feed.projects)
                         if (places.size > 1) {
                             MenuChip(

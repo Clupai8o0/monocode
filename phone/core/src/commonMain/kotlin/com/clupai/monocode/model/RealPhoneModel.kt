@@ -8,6 +8,7 @@ import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.HostSession
+import com.clupai.monocode.core.IconCache
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.LiveSession
 import com.clupai.monocode.core.LiveSessionList
@@ -31,15 +32,12 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -66,7 +64,6 @@ private data class SavedMachine(val id: String, val pairing: Pairing, val host: 
  * first screen lists every machine's chats and each keeps its list current. Loops run only while the app is in front
  * ([resume] / [pause]), so a closed app holds none at all.
  */
-@OptIn(FlowPreview::class)
 class RealPhoneModel(
     store: PhoneStore,
     cacheRoot: String,
@@ -85,10 +82,13 @@ class RealPhoneModel(
     @Volatile private var cache = DiskCache(cachePath(cacheId))
 
     /**
-     * Every cache write and prune runs here, one at a time. A write whose cache is no longer current is dropped, and
+     * Every cache write and prune runs here, one at a time. A write for a forgotten machine is dropped, and
      * a folder only appears through a write, so a prune can never race a write or delete the current folder.
      */
     private val cacheThread = Dispatchers.IO.limitedParallelism(1)
+    private val saves = LatestSaves(scope)
+    internal val projectIcons = ProjectIcons(scope, cacheThread, IconCache(Path(this.cacheRoot, ICONS)))
+    override val icons = projectIcons.icons
 
     private fun cachePath(id: String): String = Path(cacheRoot, id).toString()
 
@@ -113,7 +113,11 @@ class RealPhoneModel(
     private val board = if (chatsFirst) {
         ChatBoard(
             scope,
-            read = { id -> withContext(cacheThread) { DiskCache(cachePath(id)).chats() } },
+            read = { id ->
+                val saved = withContext(cacheThread) { DiskCache(cachePath(id)).chats() }
+                projectIcons.listed(id, saved?.projects.orEmpty())
+                saved
+            },
             save = { id, chats ->
                 withContext(cacheThread) {
                     if (id in kept) {
@@ -125,6 +129,9 @@ class RealPhoneModel(
             offered = ::takeMachines,
             // Another machine may have a new code of it, passed over while this one still seemed to work.
             refused = { id -> clients.keys.filter { it != id }.forEach(::takeMachines) },
+            listed = { machine, rows, reconnected ->
+                projectIcons.listed(machine.id, rows, machine.client, reconnected)
+            },
         )
     } else {
         null
@@ -261,6 +268,15 @@ class RealPhoneModel(
             }
             scope.launch { screen.collect { board.looking(cacheId, (it as? Screen.Chat)?.sessionId) } }
         } else {
+            if (saved != null) {
+                projectIcons.listed(cacheId, projects.value.orEmpty())
+                for (machine in others) {
+                    scope.launch {
+                        val rows = withContext(cacheThread) { DiskCache(cachePath(machine.id)).projects() }
+                        projectIcons.listed(machine.id, rows.orEmpty())
+                    }
+                }
+            }
             warmCatalogMemory()
         }
         pruneCaches()
@@ -291,6 +307,7 @@ class RealPhoneModel(
     {
         val shown = current()
         kept = (others.map { it.id } + cacheId).toSet()
+        projectIcons.keep(kept - NO_CACHE)
         client?.let { now -> clients.put(cacheId, now)?.takeIf { it !== now }?.rest() }
         (clients.keys - kept).forEach { clients.remove(it)?.rest() }
         board?.show((others + listOfNotNull(shown)).map { BoardMachine(it.id, it.label, clientFor(it)) })
@@ -341,7 +358,8 @@ class RealPhoneModel(
         scope.launch {
             withContext(cacheThread) {
                 runCatching {
-                    deleteContents(cacheRoot, keep = kept + NEW_CHAT)
+                    val folders = kept + NEW_CHAT
+                    deleteContents(cacheRoot, keep = if (NO_CACHE in folders) folders else folders + ICONS)
                 }
             }
         }
@@ -362,6 +380,7 @@ class RealPhoneModel(
     fun resume()
     {
         awake.value = true
+        projectIcons.resume()
         projectActivity = ProjectActivity()
         if (screen.value != Screen.Recall) {
             client?.let { recallFor(it).resume() }
@@ -376,6 +395,7 @@ class RealPhoneModel(
     fun pause(onPaused: (() -> Unit)?)
     {
         awake.value = false
+        projectIcons.pause()
         recallModel?.pause()
         stopLoops()
         board?.stop()
@@ -606,6 +626,9 @@ class RealPhoneModel(
                 host.value = described
                 showMachines()
                 projects.value = board?.projects(newCacheId)
+                if (board == null && !renew) {
+                    projectIcons.listed(newCacheId, emptyList())
+                }
                 screen.value = home
                 if (awake.value && renew) {
                     recallFor(next).resume()
@@ -668,6 +691,7 @@ class RealPhoneModel(
         dropNewSession()
         stopLoops()
         if (board == null) {
+            projectIcons.disconnect(cacheId)
             client?.rest()
         }
         others = rest
@@ -679,6 +703,9 @@ class RealPhoneModel(
         showMachines()
         link.value = Link.Connecting
         projects.value = if (board == null) cache.projects() else board.projects(cacheId)
+        if (board == null) {
+            projectIcons.listed(cacheId, projects.value.orEmpty())
+        }
         sessions.value = null
         session.value = null
         screen.value = at
@@ -1373,11 +1400,11 @@ class RealPhoneModel(
     }
 
     /** A full disk or a vanished folder must not crash the app; the cache is only a head start. */
-    private suspend fun saveQuietly(store: DiskCache, write: (DiskCache) -> Unit)
+    private suspend fun saveQuietly(store: DiskCache, id: String, write: (DiskCache) -> Unit)
     {
         withContext(cacheThread) {
-            // A loop from an earlier pairing may still hold its old cache; its late writes are dropped.
-            if (store === cache) {
+            // A queued snapshot still belongs to its machine after switching, but never after forgetting it.
+            if (id in kept) {
                 runCatching { write(store) }
             }
         }
@@ -1393,16 +1420,32 @@ class RealPhoneModel(
         loadProjects()
     }
 
+    /** Without a board, a chat can be the only watch to see a disconnect before the next project list. */
+    private fun showLink(next: Link)
+    {
+        if (board == null && next is Link.Offline) {
+            projectIcons.disconnect(cacheId)
+        }
+        link.value = next
+    }
+
     private fun loadProjects()
     {
         val current = client ?: return
         val store = cache
+        val id = cacheId
         val activity = projectActivity
         val onProjects = screen.value == Screen.Projects
         projectsJob?.cancel()
         projectsJob = scope.launch {
             if (onProjects) {
                 link.value = Link.Connecting
+            }
+            fun listed(rows: List<HostProject>)
+            {
+                if (isActive && client === current) {
+                    projectIcons.listed(id, rows, current)
+                }
             }
             suspend fun publish(rows: List<HostProject>)
             {
@@ -1414,24 +1457,24 @@ class RealPhoneModel(
                 }
                 if (projects.value != rows) {
                     projects.value = rows
-                    saveQuietly(store) { it.putProjects(rows) }
+                    saveQuietly(store, id) { it.putProjects(rows) }
                 }
             }
             if (onProjects) {
                 val watchEmpty = host.value?.capabilities?.contains("sessions.watch") == true
                 watchProjects(failed = { error ->
                     if (isActive && client === current) {
-                        link.value = when (error) {
+                        showLink(when (error) {
                             is HostError.Unauthorized -> Link.Unauthorized
                             else -> Link.Offline(error.message ?: "Can't reach the host")
-                        }
+                        })
                     }
                 }) { onHealthy ->
-                    activity.watch(current, watchEmpty, onHealthy, ::publish)
+                    activity.watch(current, watchEmpty, onHealthy, ::listed, ::publish)
                 }
             } else {
                 try {
-                    publish(activity.sorted(current.projects()))
+                    publish(activity.sorted(current.projects().also(::listed)))
                 } catch (error: HostError) {
                     println("Could not refresh project machines")
                 }
@@ -1443,6 +1486,7 @@ class RealPhoneModel(
     {
         val current = client ?: return
         val store = cache
+        val id = cacheId
         if (!awake.value) {
             return
         }
@@ -1455,18 +1499,18 @@ class RealPhoneModel(
                 liveList = live
                 live.start(sessions.value)
                 mirror = scope.launch {
-                    launch { live.link.collect { link.value = it } }
+                    launch { live.link.collect(::showLink) }
                     launch {
                         live.state.collect { rows ->
+                            if (rows != null && rows != sessions.value) {
+                                saves.offer("$id/list/${now.project.id}") {
+                                    saveQuietly(store, id) { it.putSessions(now.project.id, rows) }
+                                }
+                            }
                             sessions.value = rows
                             if (rows != null) {
                                 projectActivity.record(now.project.id, rows)
                             }
-                        }
-                    }
-                    launch {
-                        live.state.filterNotNull().debounce(500).collect {
-                            saveQuietly(store) { disk -> disk.putSessions(now.project.id, it) }
                         }
                     }
                 }
@@ -1476,16 +1520,16 @@ class RealPhoneModel(
                 liveChat = live
                 live.start(session.value)
                 mirror = scope.launch {
-                    launch { live.link.collect { link.value = it } }
+                    launch { live.link.collect(::showLink) }
                     launch {
-                        live.state.collect {
-                            session.value = it
-                            reconcileReplies(it)
-                        }
-                    }
-                    launch {
-                        live.state.filterNotNull().debounce(1_000).collect {
-                            saveQuietly(store) { disk -> disk.putSession(it) }
+                        live.state.collect { chat ->
+                            if (chat != null && chat !== session.value) {
+                                saves.offer("$id/chat/${now.sessionId}") {
+                                    saveQuietly(store, id) { it.putSession(chat) }
+                                }
+                            }
+                            session.value = chat
+                            reconcileReplies(chat)
                         }
                     }
                 }
@@ -1514,5 +1558,6 @@ class RealPhoneModel(
         const val NO_CACHE = "none"
         /** The draft key of a sheet that can move between projects. */
         const val NEW_CHAT = "new-chat"
+        const val ICONS = "icons"
     }
 }

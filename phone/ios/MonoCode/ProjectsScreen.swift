@@ -110,7 +110,7 @@ private struct ProjectCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ProjectMascotView(cwd: project.project.cwd, size: 56)
+            ProjectMascotView(picture: ProjectMascot(project: project.project), size: 56)
                 .padding(.bottom, 14)
             Text(verbatim: project.project.displayName)
                 .font(.headline)
@@ -260,7 +260,7 @@ struct ProjectScreen: View {
     private func header(_ project: FeedProject) -> some View
     {
         HStack(spacing: 16) {
-            ProjectMascotView(cwd: project.project.cwd, size: 64)
+            ProjectMascotView(picture: ProjectMascot(project: project.project), size: 64)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: project.project.displayName)
                     .font(.title.bold())
@@ -295,7 +295,7 @@ struct ProjectScreen: View {
                                      harness: summary.harness, modelId: summary.model)
         return Button { state.open(summary) } label: {
             ChatLine(title: DisplayNames.sessionTitle(summary.title, harness: summary.harness), line: line,
-                     mark: mark, age: ChatAge.text(summary.updatedAt, now: now), finished: false, cwd: nil)
+                     mark: mark, age: ChatAge.text(summary.updatedAt, now: now), finished: false, picture: nil)
                 .equatable()
         }
         .buttonStyle(ChatRowStyle())

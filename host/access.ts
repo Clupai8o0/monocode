@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { checkWatch } from "./session-watch";
-import type { HostChats, HostDirectory, SessionWatchResult } from "../src/features/connections/model/protocol";
+import type { HostChats, HostDirectory, HostProject, SessionWatchResult } from "../src/features/connections/model/protocol";
 import type { NodeMirror } from "./node-mirror";
 import type { HostStore, PhoneRight } from "./store";
 
@@ -16,6 +16,7 @@ type Method = Exclude<PhoneRight, "clients">;
 export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = {
   "environment.describe": "read",
   "projects.list": "read",
+  "projects.icon": "read",
   "models.list": "read",
   "sessions.list": "read",
   "sessions.sync": "read",
@@ -236,7 +237,7 @@ export class PhoneAccess {
 
   constructor(
     private readonly store: HostStore,
-    private readonly nodes: Pick<NodeMirror, "folders" | "windowSummaries">,
+    private readonly nodes: Pick<NodeMirror, "folders" | "windowSummaries" | "lookFor">,
     private readonly rights: readonly PhoneRight[],
   ) {
     this.clients = rights.includes("clients");
@@ -414,6 +415,15 @@ export class PhoneAccess {
       : message;
   }
 
+  private projects<T extends HostProject>(rows: T[]): T[] {
+    return rows.filter(project => !this.hides(project.cwd)).map(project => {
+      const item = this.nodes.lookFor(project.id, project.cwd);
+      if (!item || (item.source && this.hides(item.source))) return project;
+      const { name, color, sprite, icon } = item;
+      return { ...project, name: name ?? project.name, look: { color, sprite, icon } };
+    });
+  }
+
   /** Takes out of an answer what the phone may not see. */
   trim(method: unknown, result: unknown): unknown {
     switch (method) {
@@ -427,7 +437,11 @@ export class PhoneAccess {
         };
       }
       case "projects.list":
-        return (result as { cwd: string }[]).filter((project) => !this.hides(project.cwd));
+        return this.projects(result as HostProject[]);
+      case "projects.icon": {
+        const { source, data } = result as { source?: string; data: string | null };
+        return { data: source && this.hides(source) ? null : data };
+      }
       case "projects.browse": {
         const list = result as HostDirectory;
         return {
@@ -459,7 +473,7 @@ export class PhoneAccess {
       }
       case "chats.list": {
         const list = result as HostChats;
-        const projects = list.projects.filter((project) => !this.hides(project.cwd));
+        const projects = this.projects(list.projects);
         const shown = new Set(projects.map((project) => project.id));
         const lost = new Set(list.chats.filter((chat) => !shown.has(chat.projectId)).map((chat) => chat.id));
         const ids = list.ids.filter((id) => !lost.has(id) && this.sees(id));

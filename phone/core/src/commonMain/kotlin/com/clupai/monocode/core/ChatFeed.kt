@@ -32,6 +32,8 @@ class ChatFeed(
     private val client: HostClient,
     private val scope: CoroutineScope,
     saved: MachineChats? = null,
+    /** Every live list, even one equal to the last. The flag marks the first list on a connection. */
+    private val listed: (List<HostProject>, Boolean) -> Unit = { _, _ -> },
     /** The machine has codes of other machines for this phone. Told again with every list until they are used. */
     private val offered: () -> Unit = {},
 )
@@ -73,6 +75,7 @@ class ChatFeed(
                     if (needsList) {
                         val answer = client.chats(current.value?.chats.orEmpty().associate { it.id to it.revision })
                         current.update { merge(it, answer) }
+                        listed(answer.projects, connection.value != Link.Online || answer.bootId != bootId)
                         bootId = answer.bootId
                         listRevision = answer.listRevision
                         needsList = false
@@ -158,6 +161,6 @@ class ChatFeed(
     {
         const val LINE_PAUSE_MS = 2_000L
         /** What a machine without this list answers. The second is for a phone, whose methods are all listed there. */
-        private val UNKNOWN_METHOD = setOf("Unsupported host method", "This can only be done on the computer")
+        internal val UNKNOWN_METHOD = setOf("Unsupported host method", "This can only be done on the computer")
     }
 }

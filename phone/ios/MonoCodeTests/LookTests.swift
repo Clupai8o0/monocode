@@ -4,6 +4,34 @@ import XCTest
 @testable import MonoCode
 
 nonisolated final class LookTests: XCTestCase {
+    @MainActor func testProjectPictureUsesTheSpriteUntilItsIconIsReady() throws
+    {
+        let hash = String(repeating: "d", count: 64)
+        let look = ProjectLook(color: "#1234ab", sprite: "8000000000000001", icon: hash)
+        let picture = ProjectMascot(cwd: "/monocode", look: look)
+        XCTAssertEqual(picture.choice(in: [:]), .sprite(bits: 0x8000000000000001, rgb: 0x1234ab))
+        let image = UIImage()
+        XCTAssertEqual(picture.choice(in: [hash: image]), .icon(image))
+        XCTAssertEqual(ProjectMascot(cwd: "/monocode", look: nil).choice(in: [:]),
+                       .sprite(bits: 0x247edbff7e5aa500, rgb: 0x459bf7))
+        let colorOnly = ProjectLook(color: "#1234ab", sprite: nil, icon: nil)
+        XCTAssertEqual(ProjectMascot(cwd: "/monocode", look: colorOnly).choice(in: [:]),
+                       .sprite(bits: 0x247edbff7e5aa500, rgb: 0x1234ab))
+    }
+
+    @MainActor func testTheDemoIconIsDecodedOnlyOnce() async throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
+        let hash = try XCTUnwrap(model.feed.value.projects.compactMap { $0.project.look?.icon }.first)
+        let icons = ProjectImages()
+        await icons.update(model.icons.value)
+        let image = try XCTUnwrap(icons.images[hash])
+        await icons.update(model.icons.value)
+        XCTAssertTrue(image === icons.images[hash])
+        await icons.update([:])
+        XCTAssertTrue(icons.images.isEmpty)
+    }
+
     func testMascotMatchesTypeScriptSeeds() throws
     {
         let samples: [(cwd: String, name: String, color: Int)] = [

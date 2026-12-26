@@ -2,6 +2,7 @@
 
 package com.clupai.monocode.core
 
+import com.clupai.monocode.core.relay.toNSData
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
@@ -12,6 +13,7 @@ import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.writeString
 import platform.CoreCrypto.CC_SHA256
 import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
+import platform.Foundation.NSData
 import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
@@ -19,6 +21,9 @@ import platform.posix.O_WRONLY
 import platform.posix.close
 import platform.posix.fsync
 import platform.posix.open
+
+/** One copy across the Swift bridge per new PNG, rather than a call for each byte. */
+fun projectIconData(bytes: ByteArray): NSData = bytes.toNSData()
 
 internal actual fun excludeDraftsFromBackup(directory: Path): Boolean
 {

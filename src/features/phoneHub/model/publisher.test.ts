@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import type { HubChat, HubEntry } from "./phoneHub";
+import * as looks from "./looks";
+import { MAX_PUBLISH_BODY } from "./limits";
 import { startPublisher } from "./publisher";
 
 const row = {
@@ -25,7 +27,7 @@ afterEach(() => {
 });
 
 function setup(publisher = startPublisher) {
-  const publish = vi.fn(async (_params: { sessions: HubEntry[] }) => ({ need: [] as string[] }));
+  const publish = vi.fn(async (_params: { sessions: HubEntry[]; icons?: Record<string, string> }) => ({ need: [] as string[] }));
   const commands = vi.fn(() => new Promise<{ commands: HostCommand[] }>(() => undefined));
   const ack = vi.fn(async (_params: unknown) => ({ ok: true }));
   const request = vi.fn(async (_machine: string, method: string, params: unknown) => {
@@ -48,6 +50,58 @@ function setup(publisher = startPublisher) {
   });
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
 }
+
+it("only sends requested icons in bounded batches, after chat content and the rail fit", async () => {
+  const keys = ["a", "b", "c", "d", "e"].map(c => c.repeat(64));
+  const icons = new Map(keys.map(key => [key, "A".repeat(80_000)]));
+  const rail = keys.map((icon, i) => ({ cwd: "/" + i, color: "#112233", sprite: "0".repeat(16), icon }));
+  vi.spyOn(looks, "createLooks").mockReturnValue(() => ({ looks: rail, icons }));
+  const { publish, start, read } = setup();
+  const wanted = new Set(keys.slice(0, 4));
+  publish.mockImplementation(async params => {
+    for (const key of Object.keys(params.icons ?? {})) wanted.delete(key);
+    return { need: [], needIcons: [...wanted] };
+  });
+  const hub = start();
+  await tick();
+  const sent = () => publish.mock.calls.map(([params]) => params);
+  expect(sent()[0]).toMatchObject({ looks: rail });
+  expect(Object.keys(sent()[0].icons ?? {})).toEqual([]);
+  const next = { ...row, updatedAt: 3 };
+  const text = "x".repeat(MAX_PUBLISH_BODY - 10_000);
+  read.mockResolvedValue({ name: "Mac", chats: [{ row: next, session: {
+    ...session, blocks: [{ id: "m", role: "user", text }],
+  } }] });
+  await tick(1000);
+  expect(sent()[1].sessions[0].content?.session.blocks[0].text.length).toBe(text.length);
+  expect(JSON.stringify(sent()[1]).length).toBeLessThan(MAX_PUBLISH_BODY);
+  await tick(2000);
+  expect(sent().flatMap(params => Object.keys(params.icons ?? {}))).toEqual(keys.slice(0, 4));
+  for (const params of sent()) expect(JSON.stringify(params.icons ?? {}).length).toBeLessThanOrEqual(256 * 1024);
+  hub.stop();
+});
+
+it("counts the full rail and local seen list before fitting chat snapshots", async () => {
+  const { publish, request, runtime, status, saving } = setup();
+  const rail = Array.from({ length: 200 }, (_, i) => "/work/" + i);
+  const seen = Array.from({ length: 1000 }, (_, i) => String(i).padStart(36, "0"));
+  const chats = ["first", "second"].map(id => ({
+    row: { ...row, id },
+    session: { ...session, id, blocks: [{ id, role: "user" as const, text: "x".repeat(MAX_PUBLISH_BODY / 2 - 22_000) }] },
+  }));
+  const hub = startPublisher({
+    machineId: "local-engine", nodeId: "mac", request, runtime, status, saving,
+    read: async () => ({ name: "Mac", chats, rail, seen: () => seen }), load: async () => null,
+  });
+  await tick(1000);
+  expect(publish.mock.calls.map(([params]) => params.sessions.filter(e => e.content).map(e => e.summary.id)))
+    .toEqual([["first"], ["second"]]);
+  for (const [params] of publish.mock.calls) {
+    expect(params).toMatchObject({ seen, looks: expect.any(Array) });
+    expect(JSON.stringify(params).length).toBeLessThan(MAX_PUBLISH_BODY);
+  }
+  hub.stop();
+});
 
 it("doesn't starve smaller chats behind a single oversized snapshot", async () => {
   const { start, publish, read } = setup();
@@ -381,8 +435,7 @@ it("drops the success reservation when storage can't hold the rejection", async 
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => {
-      writes++;
-      if (writes === 2) throw new Error("Storage full");
+      if (key === "monocode.phoneHub.receipts.v1" && ++writes === 2) throw new Error("Storage full");
       store.set(key, value);
     },
   });
@@ -664,6 +717,7 @@ it("sends the empty list only after the publish already on its way", async () =>
   finish();
   await tick();
   expect(publish.mock.calls.map(([params]) => params.sessions.length)).toEqual([1, 0, 1]);
+  expect(publish.mock.calls[1][0]).toEqual({ nodeId: "mac", name: "Mac", here: undefined, projects: [], sessions: [] });
   next.stop();
 });
 

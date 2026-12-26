@@ -3,7 +3,7 @@ import { remoteRequest, useRemoteMachines } from "./connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "./localEngine";
 import { holdMachineLink } from "./machineLink";
 import type { HostProject } from "./protocol";
-import { rememberRemoteProject, type RemoteProject } from "./remoteProjects";
+import { rememberRemoteProject, remoteProjectsOn, type RemoteProject } from "./remoteProjects";
 import { invoke } from "@tauri-apps/api/core";
 import { mergeLocalEngineProjects, setLocalEngineEnvironment } from "./localEngineProjects";
 
@@ -14,17 +14,29 @@ export const canonicalFolder = (path: string) =>
 const RECENTS_KEY = "monocode.recentProjects";
 export const CLI_PROJECTS_SEEN_KEY = "monocode.cli-projects-seen.v1";
 
-export function takeNewCliProjects(environmentId: string, projects: readonly HostProject[]): RemoteProject[] {
-  let saved: string[] = [];
+function seenKeys(): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(CLI_PROJECTS_SEEN_KEY) ?? "[]");
     if (Array.isArray(value) && value.every((key) => typeof key === "string")) {
-      saved = value;
+      return value;
     }
   } catch (reason) {
     console.debug("[monocode] cli projects", reason);
   }
-  const seen = new Set(saved);
+  return [];
+}
+
+export function seenCliProjects(environmentId: string, omitted: Set<string>): string[] {
+  const prefix = environmentId + ":";
+  const ids = seenKeys().filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
+  if (!omitted.size) return ids;
+  // A project left out by the look limit wasn't removed from the rail.
+  const kept = new Set(remoteProjectsOn(environmentId).filter(p => omitted.has(p.cwd)).map(p => p.projectId));
+  return ids.filter(id => !kept.has(id));
+}
+
+export function takeNewCliProjects(environmentId: string, projects: readonly HostProject[]): RemoteProject[] {
+  const seen = new Set(seenKeys());
   const added: RemoteProject[] = [];
   for (const project of projects) {
     const key = `${environmentId}:${project.id}`;

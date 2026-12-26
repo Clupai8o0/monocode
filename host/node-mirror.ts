@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { crc32 } from "node:zlib";
 import {
   SESSION_WATCH_MAX_MS,
   type CommandReceipt,
@@ -9,10 +10,12 @@ import {
   type HostProject,
   type HostSession,
   type HostSessionSummary,
+  type PublishedLook,
+  type PublishReceipt,
   type SessionSync,
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
-import { pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
+import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 import { chatLine, chatRequest } from "./chat-line";
 
 const ONLINE_MS = 45_000;
@@ -29,6 +32,8 @@ type Entry = { summary: HostSessionSummary; contentKey: string; content?: HostSe
 type Row = Entry & { revision: number; places?: string[] };
 /** `own` is the engine's project for the same folder (see `HostEngine.publish`). */
 type NodeProject = HostProject & { own?: string };
+/** A link on the rail can itself be in a hidden folder. */
+type NodeLook = PublishedLook & { source?: string };
 type NodeState = {
   nodeId: string;
   name: string;
@@ -36,7 +41,16 @@ type NodeState = {
   here?: boolean;
   lastSeenAt: number;
   projects: NodeProject[];
+  looks: NodeLook[];
+  seen: string[];
+  removedAt: Record<string, number>;
   sessions: Map<string, Row>;
+};
+type LocalWindow = {
+  own: ReadonlyMap<string, string>;
+  clients?: true;
+  looks: NodeLook[];
+  projects: HostProject[];
 };
 type Receipt = {
   nodeId: string;
@@ -99,12 +113,60 @@ export function withoutClients(params: Params): Params {
   return {
     ...params,
     projects: projects.filter((project) => !gone.has(project?.id)),
+    looks: Array.isArray(params.looks) ? params.looks.filter(look => !isClient(look?.cwd)) : undefined,
     sessions: !Array.isArray(sessions) ? sessions : (sessions as Partial<Entry>[]).filter((entry) => {
       const { summary, content } = entry ?? {};
       return !(summary && gone.has(summary.projectId)) && !isClient(
         summary?.cwd, summary?.worktreeCwd, content?.session?.cwd, content?.session?.worktreeCwd);
     }),
   };
+}
+
+export function readLooks(input: unknown, clients: boolean, saved = false): NodeLook[] {
+  if (!Array.isArray(input)) return [];
+  const looks: NodeLook[] = [];
+  for (const item of input.slice(0, MAX_LOOKS)) {
+    if (!item || typeof item.color !== "string" || !/^#[0-9a-f]{6}$/.test(item.color) ||
+      typeof item.sprite !== "string" || !/^[0-9a-f]{16}$/.test(item.sprite) ||
+      (item.icon !== undefined && (typeof item.icon !== "string" || !/^[0-9a-f]{64}$/.test(item.icon)))) continue;
+    try {
+      const cwd = checkPath(item.cwd, clients);
+      const name = item.name === undefined ? undefined : identifier(item.name, "project name", 512);
+      const source = saved && item.source !== undefined ? checkPath(item.source, clients) : undefined;
+      looks.push({ cwd, source, name, color: item.color, sprite: item.sprite, icon: item.icon });
+    } catch {
+      // A bad label or path must not cost the window its chats.
+    }
+  }
+  return looks;
+}
+
+function readSeen(input: unknown): string[] {
+  return Array.isArray(input) ? input.slice(0, MAX_SEEN).filter(id =>
+    typeof id === "string" && id.trim() && id.length <= 128 && !id.includes("\0")) : [];
+}
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+function validIcon(hash: string, data: string) {
+  if (data.length > Math.ceil(MAX_ICON_BYTES / 3) * 4) return false;
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length < 33 || bytes.length > MAX_ICON_BYTES || bytes.toString("base64") !== data ||
+    !bytes.subarray(0, PNG.length).equals(PNG)) return false;
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+  if (!width || width > 128 || !height || height > 128 || createHash("sha256").update(bytes).digest("hex") !== hash)
+    return false;
+  let pixels = false;
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const size = bytes.readUInt32BE(offset);
+    const end = offset + 8 + size;
+    if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false;
+    const type = bytes.toString("latin1", offset + 4, offset + 8);
+    if (type === "IDAT" && size) pixels = true;
+    if (type === "IEND") return pixels && size === 0 && end + 4 === bytes.length;
+    offset = end + 4;
+  }
+  return false;
 }
 
 function readProjects(input: unknown, clients: boolean): HostProject[] {
@@ -159,6 +221,7 @@ export class NodeMirror {
   private readonly path?: string;
   private revision = 0;
   private nodes = new Map<string, NodeState>();
+  private icons = new Map<string, string>();
   // Missing = never published this boot. Null = expired, a poll can revive it.
   private expiry = new Map<string, ReturnType<typeof setTimeout> | null>();
   private receipts = new Map<string, Receipt>();
@@ -188,7 +251,11 @@ export class NodeMirror {
           checkEntry(row, ids, !!node.here);
           sessions.set(row.summary.id, row);
         }
-        nodes.set(nodeIdOf(node.nodeId), { ...node, projects, sessions });
+        const looks = readLooks(node.looks, !!node.here, true);
+        const seen = node.here ? readSeen(node.seen) : [];
+        const removedAt = Object.fromEntries(seen.filter(id => Number.isSafeInteger(node.removedAt?.[id]))
+          .map(id => [id, node.removedAt[id]]));
+        nodes.set(nodeIdOf(node.nodeId), { ...node, projects, sessions, looks, seen, removedAt });
       }
       this.receipts = new Map(saved.receipts.map((receipt) => [receipt.result.commandId, receipt]));
       this.pruneReceipts();
@@ -305,10 +372,9 @@ export class NodeMirror {
     }
   }
 
-  /** `own` has the engine's project for each project of the window here, and `clients` says whether that window may
-   * share client projects. */
-  publish(params: Params, own?: ReadonlyMap<string, string>, clients = false): { need: string[] } {
+  publish(params: Params, local?: LocalWindow): PublishReceipt {
     if (this.closed) throw new Error("Host is stopping");
+    const { own, clients = false } = local ?? {};
     const nodeId = nodeIdOf(params.nodeId);
     const name = identifier(params.name || "Mac", "node name", 256);
     const projects = readProjects(params.projects, clients).map((project): NodeProject => ({ ...project, own: own?.get(project.id) }));
@@ -331,9 +397,18 @@ export class NodeMirror {
         : old?.places;
       sessions.set(id, { summary, contentKey, content, revision: 0, places });
     }
+    const looks = local?.looks ?? readLooks(params.looks, false);
+    const seen = local && Array.isArray(params.looks) ? readSeen(params.seen) : [];
+    const folders = new Set(looks.map(look => look.cwd));
+    const now = Date.now();
+    const removedAt: Record<string, number> = {};
+    for (const { id, cwd } of local?.projects ?? []) {
+      if (seen.includes(id) && !folders.has(cwd)) removedAt[id] = previous?.removedAt[id] ?? now;
+    }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
+      !isDeepStrictEqual(previous.looks, looks) || !isDeepStrictEqual(previous.removedAt, removedAt) ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
-    const node: NodeState = { nodeId, name, here: own && true, projects, sessions, lastSeenAt: Date.now() };
+    const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, lastSeenAt: now };
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
     const withdrawn: Pending[] = [];
@@ -373,9 +448,58 @@ export class NodeMirror {
     }
     for (const pending of withdrawn) pending.finish(pending.receipt.error);
     this.scheduleExpiry(node);
-    if (changed || this.revision !== oldRevision) this.changed();
+    const before = this.icons.size;
+    const needIcons = this.receiveIcons(looks, params.icons);
+    if (changed || this.revision !== oldRevision || before !== this.icons.size) this.changed();
     const need = [...sessions.values()].filter(row => !row.content).map(row => row.summary.id);
-    return { need };
+    return needIcons.length ? { need, needIcons } : { need };
+  }
+
+  private receiveIcons(looks: PublishedLook[], input: unknown): string[] {
+    const named = new Set<string>();
+    for (const node of this.nodes.values()) {
+      for (const { icon } of node.looks) if (icon) named.add(icon);
+    }
+    for (const key of this.icons.keys()) if (!named.has(key)) this.icons.delete(key);
+    const offered = input && typeof input === "object" && !Array.isArray(input) ? input as Params : {};
+    const missing = new Set<string>();
+    let room = ICON_BUDGET;
+    for (const { icon } of looks) {
+      if (!icon || this.icons.has(icon) || missing.has(icon)) continue;
+      const data = offered[icon];
+      if (typeof data === "string" && data.length <= room && validIcon(icon, data)) {
+        this.icons.set(icon, data);
+        room -= data.length;
+      } else {
+        missing.add(icon);
+      }
+    }
+    return [...missing];
+  }
+
+  private get localWindow() {
+    let latest: NodeState | undefined;
+    for (const node of this.nodes.values()) {
+      if (node.here && (!latest || node.lastSeenAt >= latest.lastSeenAt)) latest = node;
+    }
+    return latest;
+  }
+
+  get removedAt(): Readonly<Record<string, number>> {
+    return this.localWindow?.removedAt ?? {};
+  }
+
+  lookFor(id: string, cwd?: string) {
+    const key = splitId(id);
+    const node = key ? this.nodes.get(key.nodeId) : this.localWindow;
+    if (key) cwd = node?.projects.find(project => project.id === key.local && !project.own)?.cwd;
+    return node?.looks.find(look => look.cwd === cwd);
+  }
+
+  icon(id: string, icon: string, cwd?: string) {
+    const look = this.lookFor(id, cwd);
+    if (look?.icon !== icon) return { data: null };
+    return { data: this.icons.get(icon) ?? null, source: look.source };
   }
 
   /** With `here`, also what the window on this computer has open and the

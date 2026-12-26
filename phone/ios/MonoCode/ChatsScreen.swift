@@ -199,7 +199,7 @@ struct NeedCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Button(action: open) {
                 HStack(spacing: 12) {
-                    ProjectMascotView(cwd: chat.project?.cwd ?? "", size: 40)
+                    ProjectMascotView(picture: ProjectMascot(project: chat.project), size: 40)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: chat.title)
                             .font(.headline)

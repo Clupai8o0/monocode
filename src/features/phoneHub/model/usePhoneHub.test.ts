@@ -4,6 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import type { HostCommand, RemoteMachine } from "../../connections/model/protocol";
+import { rememberRemoteProject } from "../../connections/model/remoteProjects";
+import { savePinnedProjects } from "../../projects/model/recents";
+import { notifyTabGroupLogosChanged, saveTabGroupLabel } from "../../workspace/model/tabGroups";
 import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
 import type { TurnSink } from "../../sessions/runtime/runtimeTypes";
 import { SessionStateStore } from "../../sessions/model/sessionStateStore";
@@ -36,7 +39,7 @@ let root: Root;
 let container: HTMLDivElement;
 let history: SessionSummary[];
 let machines: RemoteMachine[];
-let publications: { nodeId: string; sessions: HubEntry[] }[];
+let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; name?: string }[]; seen?: string[] }[];
 let failNextPublish: boolean;
 let aliases: Set<string>;
 let deliver: (result: { commands: HostCommand[] }) => void;
@@ -85,7 +88,7 @@ beforeEach(() => {
     }
     if (cmd !== "remote_request") throw new Error(cmd);
     const { machineId, method, params } = input as { machineId: string; method: string; params: typeof publications[number] };
-    if (machineId !== hub.id) throw new Error("Unexpected machine");
+    if (machineId !== hub.id && machineId !== local.id) throw new Error("Unexpected machine");
     if (method === "node.publish") {
       publications.push(params);
       if (failNextPublish) {
@@ -201,6 +204,49 @@ it("takes its chats off the old hub when another is chosen", async () => {
   expect(publications[1]).toMatchObject({ projects: [], sessions: [] });
 });
 
+it("publishes safe recents, pins and chat folders, refreshing on rail, label and logo changes", async () => {
+  history.push({ ...row, id: "extra", cwd: "/extra" });
+  store.update([chat, { ...chat, id: "extra", cwd: "/extra" }]);
+  savePinnedProjects(["/pin", "/alias", "/broken", "remote://other/work", "~/Documents/projects/upwork/client"]);
+  await render();
+  await click();
+  expect(publications[0].looks.map(item => item.cwd).sort()).toEqual(["/extra", "/pin", row.cwd, saved.cwd]);
+  expect(publications[0].seen).toBeUndefined();
+  for (const change of [
+    () => savePinnedProjects(["/new"]),
+    () => saveTabGroupLabel("/new", "Personal"),
+    notifyTabGroupLogosChanged,
+  ]) {
+    await act(async () => {
+      change();
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+  }
+  expect(publications).toHaveLength(4);
+  expect(publications[3].looks).toContainEqual(expect.objectContaining({ cwd: "/new", name: "Personal" }));
+  expect(publications[3].looks.some(item => item.cwd === "/pin")).toBe(false);
+});
+
+it("only sends ids seen on this engine, without the environment prefix", async () => {
+  const ids = Array.from({ length: 1001 }, (_, i) => "local:" + i);
+  localStorage.setItem("monocode.cli-projects-seen.v1", JSON.stringify(["remote:x", "local2:y", ...ids]));
+  configurePhoneHub(local.id, true);
+  await render();
+  expect(publications[0].seen).toHaveLength(1000);
+  expect(publications[0].seen!.every(id => /^\d+$/.test(id))).toBe(true);
+});
+
+it("doesn't report a pin beyond the 200 looks as removed", async () => {
+  const pins = Array.from({ length: 201 }, (_, i) => "/work/pin" + i);
+  savePinnedProjects(pins);
+  rememberRemoteProject(local.environmentId, { id: "last", cwd: pins[200], name: "last" });
+  localStorage.setItem("monocode.cli-projects-seen.v1", JSON.stringify(["local:last", "local:deleted"]));
+  configurePhoneHub(local.id, true);
+  await render();
+  expect(publications[0].looks).toHaveLength(200);
+  expect(publications[0].seen).toEqual(["deleted"]);
+});
+
 it("keeps archived and aliased client chats off the wire, including their projects", async () => {
   aliases.add("/Users/me/shortcut");
   history = [
@@ -210,7 +256,9 @@ it("keeps archived and aliased client chats off the wire, including their projec
   ];
   await render();
   await click();
-  expect(JSON.stringify(publications)).not.toMatch(/live|alias/);
+  // The folder itself is still on the rail, even with its chat archived.
+  expect(JSON.stringify(publications.map(({ looks: _, ...rest }) => rest))).not.toMatch(/live|alias/);
+  expect(JSON.stringify(publications)).not.toContain("/alias");
   expect(peekSession).toHaveBeenCalledExactlyOnceWith("saved");
 });
 
@@ -291,7 +339,9 @@ it("keeps a transcript-only client worktree out of retries until the hub accepts
   expect(publications).toHaveLength(4);
   for (const attempt of publications.slice(2)) {
     expect(attempt.sessions.map(entry => entry.summary.id)).toEqual(["live"]);
-    expect(JSON.stringify(attempt)).not.toContain(saved.cwd);
+    const { looks: _, ...publishedChats } = attempt;
+    expect(JSON.stringify(publishedChats)).not.toContain(saved.cwd);
+    expect(JSON.stringify(attempt)).not.toContain("/tree");
   }
   expect(container.textContent).toContain("1 chat");
 

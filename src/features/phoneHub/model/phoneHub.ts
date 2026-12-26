@@ -110,6 +110,16 @@ export function projectsFor(entries: HubEntry[]): HostProject[] {
   return [...projects.values()];
 }
 
+export function lookPaths(rail: string[], projects: HostProject[]) {
+  const paths = new Map<string, string>();
+  for (const cwd of rail) {
+    const key = projectKey(cwd);
+    if (!paths.has(key)) paths.set(key, cwd);
+  }
+  for (const { cwd } of projects) paths.set(projectKey(cwd), cwd);
+  return [...paths.values()];
+}
+
 export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
   switch (command.type) {
     case "approve":

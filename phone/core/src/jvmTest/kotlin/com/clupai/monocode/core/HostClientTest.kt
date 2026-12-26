@@ -1,6 +1,7 @@
 package com.clupai.monocode.core
 
 import java.util.UUID
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,6 +33,51 @@ class HostClientTest
     private fun enqueue(value: String)
     {
         server.enqueue(MockResponse().setBody(result(value)))
+    }
+
+    @Test fun bothListsAcceptMissingOrPartlyInvalidLooks() = runBlocking {
+        val hash = "ab".repeat(32)
+        val rows = """[
+            {"id":"a","cwd":"/a","name":"A","look":{"color":"#bbccdd","sprite":"f0123456789abcde","icon":"$hash"}},
+            {"id":"b","cwd":"/b","name":"B","look":{"color":"#zzz","sprite":"0000000000000001","icon":"../bad"}},
+            {"id":"c","cwd":"/c","name":"C","look":{"color":"#abc012","sprite":"FFFFFFFFFFFFFFFF","icon":42}},
+            {"id":"d","cwd":"/d","name":"D","look":{"color":[],"sprite":1234567890123456,"icon":"$hash"}},
+            {"id":"e","cwd":"/e","name":"E","look":false},
+            {"id":"f","cwd":"/f","name":"F"}
+        ]"""
+        enqueue(DESCRIPTOR)
+        enqueue(rows)
+        enqueue("""{"bootId":"b","listRevision":1,"projects":$rows}""")
+        val projects = client.projects()
+        assertEquals(projects, client.chats(emptyMap()).projects)
+        assertEquals(listOf(
+            ProjectLook("#bbccdd", "f0123456789abcde", hash),
+            ProjectLook(sprite = "0000000000000001"),
+            ProjectLook(color = "#abc012"),
+            ProjectLook(icon = hash),
+            null,
+            null,
+        ), projects.map { it.look })
+        assertEquals(projects, HostJson.decodeFromString<List<HostProject>>(HostJson.encodeToString(projects)))
+    }
+
+    @Test fun anIconHasToMatchTheRequestedHashAndFitInTheLimit() = runBlocking {
+        val bytes = Base64.decode(TEST_PNG)
+        val hash = sha256(bytes).toHexString()
+        enqueue(DESCRIPTOR)
+        enqueue("""{"data":"$TEST_PNG"}""")
+        assertArrayEquals(bytes, client.projectIcon("node:mac:p", hash))
+        server.takeRequest()
+        val body = parseObject(server.takeRequest().body.readUtf8())
+        assertEquals(JsonPrimitive("projects.icon"), body["method"])
+        assertEquals(json("""{"projectId":"node:mac:p","icon":"$hash"}"""), body.params())
+        enqueue("""{"data":null}""")
+        assertNull(client.projectIcon("p", hash))
+        enqueue("""{"data":"$TEST_PNG"}""")
+        assertNull(client.projectIcon("p", "0".repeat(64)))
+        val huge = bytes.copyOf(65_537)
+        enqueue("""{"data":"${Base64.encode(huge)}"}""")
+        assertNull(client.projectIcon("p", sha256(huge).toHexString()))
     }
 
     @Test fun requestsDescribeFirstAndCachesEnvironment() = runBlocking {

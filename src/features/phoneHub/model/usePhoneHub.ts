@@ -1,16 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
 import { IS_MAC } from "../../../platform/tauri/platform";
+import { seenCliProjects } from "../../connections/model/cliProjects";
 import { remoteRequest, useRemoteMachines } from "../../connections/model/connections";
+import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostSessionSummary } from "../../connections/model/protocol";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
-import { loadPinnedProjects, type RecentProject } from "../../projects/model/recents";
+import { loadPinnedProjects, subscribeProjectPathsChanged, type RecentProject } from "../../projects/model/recents";
 import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import type { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import {
   listRuntimes, runtimeFor, subscribeRuntimeRegistry, usesSessionRuntime,
 } from "../../sessions/runtime/appRuntimes";
+import { subscribeTabGroupLabels, TAB_GROUP_LOGOS_CHANGED } from "../../workspace/model/tabGroups";
 import { pickSessions, shareable, shareablePath, type HubChat } from "./phoneHub";
 import { startPublisher, type PublishedChat } from "./publisher";
 import { readPhoneHubConfig, updateHubStatus, usePhoneHubConfig } from "./settings";
@@ -30,10 +33,11 @@ function lastMessageAt(session: Session) {
 
 // Deduplicate within one publication only. A symlink can be repointed while
 // the app stays open. Check the current destination again before dispatch.
-function pathCheck(clients: boolean) {
+function pathCheck(clients: boolean, folders?: Map<string, string>) {
   const checks = new Map<string, Promise<boolean>>();
   let home: Promise<string> | undefined;
   async function canonical(path: string) {
+    const original = path;
     // operator_path_canonical expects an OS path and doesn't expand a tilde.
     if (path.startsWith("~/")) {
       home ??= invoke<string>("home_dir");
@@ -43,6 +47,7 @@ function pathCheck(clients: boolean) {
     // canonicalize always removes the trailing /. even for an unaliased path.
     const directory = path + "/.";
     const resolved = await invoke<string>("operator_path_canonical", { path: directory });
+    folders?.set(original, resolved);
     return resolved !== directory && shareablePath(resolved, clients);
   }
   function allowed(path: string) {
@@ -62,7 +67,7 @@ function pathCheck(clients: boolean) {
 }
 
 /** An unchanged heartbeat must not restamp a transcript, even if the chat is open. */
-function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
+function workspaceSource(store: SessionStateStore, workspace: () => Workspace, localEnvironment?: string) {
   const saved = new Map<string, SessionSummary[]>();
   // A chat can move to a new worktree and unload before the hub accepts
   // that change. Recheck both the last observed and the published paths.
@@ -87,9 +92,8 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
 
   async function read(clients: boolean) {
     const { history, recents, loadedProjects } = workspace();
-    const paths = new Set([
-      ...recents.map(project => project.path), ...loadPinnedProjects(), ...store.snapshot().map(s => s.cwd),
-    ].filter(path => shareablePath(path, clients)));
+    const rail = [...recents.map(project => project.path), ...loadPinnedProjects()].filter(path => shareablePath(path, clients));
+    const paths = new Set([...rail, ...store.snapshot().map(s => s.cwd).filter(path => shareablePath(path, clients))]);
     // The sidebar owns visited projects. Only read the missing lists, once.
     for (const [id, previous] of live) {
       if (!store.session(id)) {
@@ -133,7 +137,9 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
       });
     }
     const eligible = pickSessions([...chats.values()], now, clients);
-    allowed = pathCheck(clients);
+    const folders = new Map<string, string>();
+    allowed = pathCheck(clients, folders);
+    const verified = await Promise.all(rail.map(cwd => allowed({ cwd })));
     const safe = await Promise.all(eligible.map(async ({ row, session }) => {
       const source = session ?? savedPaths.get(row.id);
       const previous = published.get(row.id)?.paths;
@@ -142,6 +148,9 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
     return {
       name: await device,
       chats: eligible.filter((_, index) => safe[index]),
+      rail: rail.filter((_, index) => verified[index]),
+      seen: localEnvironment ? (omitted: string[]) =>
+        seenCliProjects(localEnvironment, new Set(omitted.flatMap(path => [path, folders.get(path) ?? path]))) : undefined,
     };
   }
 
@@ -175,7 +184,9 @@ export function usePhoneHub(
   const config = usePhoneHubConfig();
   const enabled = mainWindow && IS_MAC && config.enabled;
   const { machines, loaded } = useRemoteMachines(enabled);
-  const paired = loaded && machines.some(machine => machine.id === config.machineId);
+  const machine = machines.find(machine => machine.id === config.machineId);
+  const paired = loaded && !!machine;
+  const localEnvironment = machine?.id === LOCAL_ENGINE_MACHINE_ID ? machine.environmentId : undefined;
   const workspace = useRef({ history, recents, loadedProjects });
   const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
   useEffect(() => {
@@ -187,12 +198,15 @@ export function usePhoneHub(
     if (!enabled || !paired) return;
     const hub = startPublisher({
       machineId: config.machineId, nodeId: config.nodeId, request: remoteRequest,
-      ...workspaceSource(store, () => workspace.current),
+      ...workspaceSource(store, () => workspace.current, localEnvironment),
       saving: powerSaving, status: updateHubStatus,
     });
     publisher.current = hub;
     const stopSessions = store.observe(hub.changed);
     const stopPower = subscribePower(hub.changed);
+    const stopPaths = subscribeProjectPathsChanged(hub.changed);
+    const stopLabels = subscribeTabGroupLabels(hub.changed);
+    window.addEventListener(TAB_GROUP_LOGOS_CHANGED, hub.changed);
     const watchRuntimes = () => [...listRuntimes().values()].map(runtime => runtime.subscribe(hub.changed));
     let watches = watchRuntimes();
     const stopRegistry = subscribeRuntimeRegistry(() => {
@@ -209,8 +223,11 @@ export function usePhoneHub(
       else hub.stop();
       stopSessions();
       stopPower();
+      stopPaths();
+      stopLabels();
+      window.removeEventListener(TAB_GROUP_LOGOS_CHANGED, hub.changed);
       stopRegistry();
       for (const stop of watches) stop();
     };
-  }, [store, enabled, paired, config.machineId, config.nodeId]);
+  }, [store, enabled, paired, config.machineId, config.nodeId, localEnvironment]);
 }

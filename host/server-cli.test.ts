@@ -55,9 +55,11 @@ it("opens and lists CLI projects through the authenticated handler", async () =>
   expect(made.status).toBe(200);
   expect(made.value.result).toMatchObject({ cwd: realpathSync(directory), origin: "cli" });
   expect(made.value.result.createdAt).toBeGreaterThanOrEqual(before);
-  expect((await call("projects.open", { cwd: directory })).value.result).toEqual(made.value.result);
+  const reopened = (await call("projects.open", { cwd: directory })).value.result;
+  expect(reopened).toEqual({ ...made.value.result, createdAt: expect.any(Number) });
+  expect(reopened.createdAt).toBeGreaterThanOrEqual(made.value.result.createdAt);
   expect((await call("projects.list")).value.result).toEqual([
-    { ...made.value.result, machine: expect.objectContaining({ online: true }) },
+    { ...reopened, machine: expect.objectContaining({ online: true }) },
   ]);
 });
 

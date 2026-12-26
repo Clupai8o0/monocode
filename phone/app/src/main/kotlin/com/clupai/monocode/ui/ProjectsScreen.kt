@@ -163,7 +163,7 @@ private fun ProjectCard(project: FeedProject, open: () -> Unit)
     ) {
         Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.SpaceBetween) {
             Column {
-                ProjectMascot(project.project.cwd, 56.dp, Modifier.padding(bottom = 14.dp))
+                ProjectMascot(project.project, 56.dp, Modifier.padding(bottom = 14.dp))
                 Text(project.project.displayName, style = Type.Headline, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(activity, Modifier.padding(top = 2.dp),
                     color = if (project.needsYou > 0) Mono.NeedsYou else Mono.TextMuted, style = Type.Footnote.medium)
@@ -278,7 +278,7 @@ private fun ProjectHeader(project: FeedProject, branch: String?)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            ProjectMascot(project.project.cwd, 64.dp)
+            ProjectMascot(project.project, 64.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(project.project.displayName, style = Type.Title, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 MachineName(listOfNotNull(project.machine, branch).joinToString(" · "), !project.offline, Type.Subheadline)

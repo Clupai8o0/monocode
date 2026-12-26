@@ -96,8 +96,11 @@ export type SessionWatchResult = {
   timedOut: boolean;
 };
 export const SESSION_WATCH_MAX_MS = 25_000;
+export type ProjectLook = { color: string; sprite: string; icon?: string };
+export type PublishedLook = ProjectLook & { cwd: string; name?: string };
+export type PublishReceipt = { need: string[]; needIcons?: string[]; clients?: true };
 /** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
-export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
+export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number; look?: ProjectLook };
 
 /** What a phone connected through a relay may do besides reading. `full`: also add projects and use the terminal.
  * `clients`: also see this machine's client projects. Full control doesn't include it. */
@@ -282,7 +285,7 @@ export type HostChat = Pick<HostSessionSummary, "id" | "projectId" | "title" | "
 export type HostChats = {
   bootId: string;
   listRevision: number;
-  projects: { id: string; name: string; cwd: string; machine: { id: string; name: string; online: boolean } }[];
+  projects: (HostProject & { machine: { id: string; name: string; online: boolean } })[];
   ids: string[];
   chats: HostChat[];
   /** Only for a phone: `phones.machines` has codes of other machines for it. */
