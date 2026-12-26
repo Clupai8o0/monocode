@@ -292,6 +292,30 @@ it("answers a guessed project of another computer like a hidden one", async () =
   await expect(phone("projects.icon", { projectId: "node:here:guess", icon })).rejects.toThrow("Project not found on this machine");
 });
 
+it("keeps a client's look to itself when a link that led there now leads elsewhere", async () => {
+  const { window, phone, folder, store, as, engine } = setup();
+  const old = folder("old");
+  const { id: projectId } = await window("projects.open", { cwd: old });
+  rmSync(old, { recursive: true });
+  const client = folder("Documents/projects/upwork/acme");
+  await window("projects.open", { cwd: client });
+  symlinkSync(client, old);
+  const other = store.usePhoneCode(store.addPhoneCode(["clients"]).secret, "allowed", "Other")!;
+  const allowed = as(() => store.phone({ id: other.id }));
+  const open = folder("open");
+  const looks = [{ cwd: client, name: "Private", ...style, icon }, { cwd: open, name: "Open", ...style }];
+  await window("node.publish", { ...empty, looks, icons: { [icon]: data } });
+  expect((await allowed("projects.list"))[0].name).toBe("Private");
+  rmSync(old);
+  symlinkSync(open, old);
+  expect(JSON.stringify([await phone("projects.list"), await phone("chats.list")])).not.toContain("Private");
+  expect(await phone("projects.icon", { projectId, icon })).toEqual({ data: null });
+  const before = engine.listPosition().listRevision;
+  await window("node.publish", { ...empty, looks });
+  expect(engine.listPosition().listRevision).toBeGreaterThan(before);
+  expect((await phone("projects.list"))[0].name).toBe("Open");
+});
+
 it("lets a phone still read the chats of a folder that is gone", async () => {
   const { window, phone, directory } = setup();
   await window("node.publish", shared(join(directory, "gone")));

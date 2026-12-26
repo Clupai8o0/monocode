@@ -413,6 +413,7 @@ export class NodeMirror {
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
       !isDeepStrictEqual(previous.looks, looks) || !isDeepStrictEqual(previous.removedAt, removedAt) ||
+      !isDeepStrictEqual(previous.places, places) ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
     const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, places, lastSeenAt: now };
     // Only commands that haven't left the hub can be withdrawn. A cancel or
@@ -510,7 +511,7 @@ export class NodeMirror {
       throw new Error("Project not found on this machine");
     const look = this.lookFor(id, cwd);
     if (look?.icon !== icon) return { data: null };
-    return { data: this.icons.get(icon) ?? null, source: look.source };
+    return { data: this.icons.get(icon) ?? null, folders: look.source ? [look.cwd, look.source] : [look.cwd] };
   }
 
   /** With `here`, also what the window on this computer has open and the

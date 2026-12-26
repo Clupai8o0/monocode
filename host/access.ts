@@ -418,7 +418,7 @@ export class PhoneAccess {
   private projects<T extends HostProject>(rows: T[]): T[] {
     return rows.filter(project => !this.hides(project.cwd)).map(project => {
       const item = this.nodes.lookFor(project.id, project.cwd);
-      if (!item || (item.source && this.hides(item.source))) return project;
+      if (!item || this.hides(item.cwd) || (item.source && this.hides(item.source))) return project;
       const { name, color, sprite, icon } = item;
       return { ...project, name: name ?? project.name, look: { color, sprite, icon } };
     });
@@ -439,8 +439,8 @@ export class PhoneAccess {
       case "projects.list":
         return this.projects(result as HostProject[]);
       case "projects.icon": {
-        const { source, data } = result as { source?: string; data: string | null };
-        return { data: source && this.hides(source) ? null : data };
+        const { folders, data } = result as { folders?: string[]; data: string | null };
+        return { data: folders?.some((folder) => this.hides(folder)) ? null : data };
       }
       case "projects.browse": {
         const list = result as HostDirectory;

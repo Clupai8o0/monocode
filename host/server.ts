@@ -548,7 +548,9 @@ export function createHostRpc(
         if (typeof projectId !== "string" || typeof icon !== "string" || !/^[0-9a-f]{64}$/.test(icon))
           throw new Error("Invalid request");
         const cwd = !projectId.startsWith("node:") && device.rights ? engine.store.project(projectId).cwd : undefined;
-        result = engine.mirror.icon(projectId, icon, cwd);
+        const answer = engine.mirror.icon(projectId, icon, cwd);
+        // `trim` needs the folders to decide what a phone may have, and takes them out.
+        result = device.rights ? answer : { data: answer.data };
         break;
       }
       case "chats.list": {
