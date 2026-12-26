@@ -50,6 +50,8 @@ export async function mergeLocalEngineProjects(
   const realOf = new Map<string, string>();
   for (const recent of local) realOf.set(recent.path, await canonical(recent.path));
   const added: string[] = [];
+  const listed = new Set(projects.map((project) => remoteProjectKey(environmentId, project.cwd)));
+  for (const key of railFolders.keys()) if (!listed.has(key)) railFolders.delete(key);
   for (const project of projects) {
     rememberRemoteProject(environmentId, project);
     const real = await canonical(project.cwd);
@@ -62,7 +64,9 @@ export async function mergeLocalEngineProjects(
     if (existing) railFolders.set(key, existing);
     else railFolders.delete(key);
     // Opened before this folder's rail entry was known: fold it in now.
-    if (guessed.delete(pathKey(project.cwd)) && existing && !sameProjectPath(existing, project.cwd)) {
+    if (guessed.delete(pathKey(project.cwd)) && existing && !sameProjectPath(existing, project.cwd) &&
+      // Not if it left the rail while the folders were being read.
+      loadRecents().some((recent) => sameProjectPath(recent.path, existing))) {
       mergeSessionFolders(project.cwd, existing);
       replaceProjectPath(project.cwd, existing);
     }

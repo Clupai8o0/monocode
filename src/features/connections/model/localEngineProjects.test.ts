@@ -140,6 +140,24 @@ describe("rememberRailProject", () => {
     expect(loadSessionFolders("/real/alone").map((f) => f.name)).toEqual(["Work"]);
   });
 
+  it("does not bring back an entry removed while folders are being matched", async () => {
+    rememberProject("/link/gone");
+    rememberRailProject(remoteProjectKey(ENV, "/real/gone"));
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/gone")], async (path) => {
+      localStorage.setItem("monocode.recentProjects", JSON.stringify(
+        loadRecents().filter((r) => r.path !== "/link/gone")));
+      return canon(path);
+    });
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/gone"]);
+  });
+
+  it("forgets the match of a folder the engine no longer lists", async () => {
+    rememberProject("/link/old");
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/old")], canon);
+    await mergeLocalEngineProjects(ENV, [], canon);
+    expect(localFolderFor(remoteProjectKey(ENV, "/real/old"))).toBe("/real/old");
+  });
+
   it("leaves two entries the user opened themselves alone", async () => {
     rememberProject("/link/both");
     rememberProject("/real/both");
