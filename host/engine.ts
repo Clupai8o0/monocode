@@ -520,7 +520,12 @@ export class HostEngine {
       const cwd = byFolder.get(resolved)?.cwd ?? resolved;
       return [{ ...look, cwd, source: cwd === look.cwd ? undefined : look.cwd }];
     }));
-    const local = { own, clients, looks: looks.flat(), projects };
+    // Two registered projects can be one folder. The rail showing it keeps both.
+    const places = await Promise.all(projects.map(async project => {
+      const cwd = await folder(project.cwd);
+      return { ...project, cwd: (cwd && byFolder.get(cwd)?.cwd) ?? project.cwd };
+    }));
+    const local = { own, clients, looks: looks.flat(), projects: places };
     return { ...this.mirror.publish(params, local), ...(clients ? { clients } : {}) };
   }
 

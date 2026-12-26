@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -21,7 +22,7 @@ import kotlinx.coroutines.withContext
 
 /** List callbacks only update the work to do. One consumer reads disk first, then asks for one PNG at a time. */
 internal class ProjectIcons(
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val io: CoroutineDispatcher,
     private val cache: IconCache,
 )
@@ -171,6 +172,21 @@ internal class ProjectIcons(
         }
     }
 
+    /** The Mac can name an icon before it has the picture, and a quiet list may never change again. */
+    private fun retryLater(machine: Machine, hash: String)
+    {
+        scope.launch {
+            delay(1.minutes)
+            // Paused, forgotten and disconnected machines have no client. Their next list asks again.
+            if (machine.client != null && !machine.unsupported && hash in machine.projects.orEmpty() &&
+                hash !in current.value) {
+                machine.failed.remove(hash)
+                machine.pending += hash
+                changed.trySend(Unit)
+            }
+        }
+    }
+
     private suspend fun fetch(machine: Machine, hash: String)
     {
         val client = machine.client ?: return
@@ -188,6 +204,7 @@ internal class ProjectIcons(
         machine.pending.remove(hash)
         if (bytes == null) {
             machine.failed[hash] = failedAt()
+            retryLater(machine, hash)
             return
         }
         if (hash !in machine.projects.orEmpty()) {

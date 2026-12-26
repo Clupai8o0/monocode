@@ -246,6 +246,20 @@ it("still matches a stored project after its path becomes a link", async () => {
   expect((await phone("chats.list")).chats).toMatchObject([{ projectId: id }]);
 });
 
+it("keeps both projects of a folder that moved and was opened again", async () => {
+  const { window, phone, folder } = setup();
+  const old = folder("old");
+  const one = await window("projects.open", { cwd: old });
+  rmSync(old, { recursive: true });
+  const cwd = folder("new");
+  const two = await window("projects.open", { cwd });
+  symlinkSync(cwd, old);
+  await window("node.publish", { ...empty, looks: [{ cwd, ...style }], seen: [one.id, two.id] });
+  expect((await phone("projects.list")).map(({ id }: { id: string }) => id).sort()).toEqual([one.id, two.id].sort());
+  await window("node.publish", { ...empty, looks: [], seen: [one.id, two.id] });
+  expect(await phone("projects.list")).toEqual([]);
+});
+
 it("lets a phone still read the chats of a folder that is gone", async () => {
   const { window, phone, directory } = setup();
   await window("node.publish", shared(join(directory, "gone")));

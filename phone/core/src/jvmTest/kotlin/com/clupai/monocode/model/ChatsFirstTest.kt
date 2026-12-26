@@ -331,7 +331,7 @@ class ChatsFirstTest
             pauseAndWait(restored)
         }
 
-    @Test fun missingDataAndFailuresRetryOnlyOnAnotherListFromThatMachineAfterAMinute() =
+    @Test fun missingDataAndFailuresRetryAfterAMinuteEvenWhenTheListStaysQuiet() =
         withTwo { phone, first, _ ->
             var failures = 0
             phone.projectIcons.failedAt = {
@@ -350,15 +350,13 @@ class ChatsFirstTest
             phone.refresh()
             awaitIo { project(phone, first.name).project.look == look }
             assertEquals(1, first.count("projects.icon"))
-            main.scheduler.advanceTimeBy(1)
             first.iconAnswer = """{"error":"busy"}"""
-            phone.refresh()
+            main.scheduler.advanceTimeBy(2)
             awaitIo { failures == 2 }
             assertEquals(2, first.count("projects.icon"))
             first.iconAnswer = result("""{"data":"$TEST_PNG"}""")
-            main.scheduler.advanceTimeBy(60_000)
             assertTrue(phone.icons.value.isEmpty())
-            phone.refresh()
+            main.scheduler.advanceTimeBy(60_001)
             awaitIo { hash in phone.icons.value }
             assertEquals(3, first.count("projects.icon"))
         }
