@@ -20,7 +20,7 @@ const encodedBytes = (value: string) =>
 export class SyncTransfers {
   private transfers = new Map<
     string,
-    { sessionId: string; text: string; expires: number }
+    { sessionId: string; text: string; expires: number; folders: string[] }
   >();
 
   constructor(
@@ -30,7 +30,8 @@ export class SyncTransfers {
     },
   ) {}
 
-  respond(sessionId: string, sync: SessionSync): SessionSyncResponse {
+  /** `folders` are the chat's. They stay with the text, because the chat can be gone before the last piece is asked for. */
+  respond(sessionId: string, sync: SessionSync, folders: string[] = []): SessionSyncResponse {
     // UTF-8 uses at most 3 bytes per UTF-16 unit; skip measuring small syncs.
     if (sync.kind === "unchanged") return sync;
     const text = JSON.stringify(sync);
@@ -45,13 +46,19 @@ export class SyncTransfers {
       sessionId,
       text,
       expires: Date.now() + TRANSFER_TTL_MS,
+      folders,
     });
     return { kind: "chunked", transfer, length: text.length };
   }
 
-  chunk(sessionId: string, transfer: string, offset: number): SessionSyncChunk {
+  chunk(
+    sessionId: string,
+    transfer: string,
+    offset: number,
+    hides: (folder: string) => boolean = () => false,
+  ): SessionSyncChunk {
     const entry = this.transfers.get(transfer);
-    if (!entry || entry.sessionId !== sessionId || entry.expires < Date.now())
+    if (!entry || entry.sessionId !== sessionId || entry.expires < Date.now() || entry.folders.some(hides))
       throw new Error("Session transfer expired; reload the session");
     if (
       !Number.isSafeInteger(offset) ||

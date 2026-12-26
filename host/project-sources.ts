@@ -196,8 +196,10 @@ export class ProjectSources {
     }
   }
 
-  async sources(projects: readonly string[], limits: SourceLimits): Promise<HostProjectSources> {
+  /** `limitsNow` is asked after the wait for GitHub, because they can change meanwhile. */
+  async sources(projects: readonly string[], limitsNow: () => SourceLimits): Promise<HostProjectSources> {
     const { github, repos } = await this.repos();
+    const limits = limitsNow();
     return {
       folder: this.usualFolder(projects, limits),
       github,

@@ -326,11 +326,11 @@ describe("sources", () => {
 
   it("picks where most projects are, without worktrees or hidden ones", async () => {
     const one = sources();
-    expect((await one.sources([], see)).folder).toBe(join(root, "home"));
+    expect((await one.sources([], () => see)).folder).toBe(join(root, "home"));
     mkdirSync(join(root, "home/projects"));
-    expect((await one.sources([], see)).folder).toBe(join(root, "home/projects"));
+    expect((await one.sources([], () => see)).folder).toBe(join(root, "home/projects"));
     mkdirSync(join(root, "home/Documents/projects"), { recursive: true });
-    expect((await one.sources([], see)).folder).toBe(join(root, "home/Documents/projects"));
+    expect((await one.sources([], () => see)).folder).toBe(join(root, "home/Documents/projects"));
 
     const first = folder(join(root, "x/first"));
     const hidden = [folder(join(root, "h/one")), folder(join(root, "h/two"))];
@@ -341,7 +341,7 @@ describe("sources", () => {
       return join(root, "trees", name);
     });
     const limits = { ...see, hides: (path: string) => path.startsWith(join(root, "h")) };
-    expect((await one.sources([first, main, ...trees, ...hidden], limits)).folder).toBe(join(root, "x"));
+    expect((await one.sources([first, main, ...trees, ...hidden], () => limits)).folder).toBe(join(root, "x"));
   });
 
   it("lists repositories newest first, once for askers at the same time", async () => {
@@ -352,8 +352,12 @@ describe("sources", () => {
     ]));
     const one = sources();
     const limits = { ...see, hidesRepo: (name: string) => name === "me/secret" };
-    const [answer] = await Promise.all([one.sources([], limits), one.sources([], limits)]);
-    await one.sources([], limits);
+    let now = see;
+    const waiting = one.sources([], () => now);
+    now = { ...see, hidesRepo: () => true };
+    expect((await waiting).repos).toEqual([]);
+    const [answer] = await Promise.all([one.sources([], () => limits), one.sources([], () => limits)]);
+    await one.sources([], () => limits);
     expect(answer.github).toBe("ready");
     expect(answer.repos).toEqual([
       { name: "me/new", description: "New", private: true, pushedAt: "2026-01-01T00:00:00Z" },
@@ -364,11 +368,11 @@ describe("sources", () => {
 
   it.each([["4", "signedOut"], ["1", "failed"]])("answers %s from gh as %s", async (code, github) => {
     put("list-code", code);
-    expect(await sources().sources([], see)).toMatchObject({ github, repos: [] });
+    expect(await sources().sources([], () => see)).toMatchObject({ github, repos: [] });
   });
 
   it("says when gh is missing", async () => {
-    expect(await sources({ path: work }).sources([], see)).toMatchObject({ github: "missing", repos: [] });
+    expect(await sources({ path: work }).sources([], () => see)).toMatchObject({ github: "missing", repos: [] });
   });
 });
 

@@ -354,6 +354,8 @@ export function createHostRpc(
     caller: HostCaller,
     signal: AbortSignal,
     access?: PhoneAccess,
+    /** The same, with what changed since the request came in. */
+    current: () => PhoneAccess | undefined = () => access,
   ): Promise<unknown> => {
     let result: unknown;
     switch (method) {
@@ -532,7 +534,7 @@ export function createHostRpc(
       case "phones.removed":
       case "phones.hide":
         result = answerPhones(engine.store, options.phones?.(), method, params);
-        if (method === "phones.remove" || method === "phones.allow") engine.endUnallowed();
+        if (method === "phones.remove" || method === "phones.allow" || method === "phones.hide") engine.endUnallowed();
         if (method === "phones.hide" || method === "phones.offer" || method === "phones.allow") engine.listsChanged();
         break;
       case "phones.machines": {
@@ -553,7 +555,7 @@ export function createHostRpc(
         break;
       case "projects.sources":
         result = await engine.sources.sources(
-          [...engine.store.projects(), ...engine.store.windowProjects()].map(({ cwd }) => cwd), access ?? NO_LIMITS);
+          [...engine.store.projects(), ...engine.store.windowProjects()].map(({ cwd }) => cwd), () => current() ?? NO_LIMITS);
         break;
       case "projects.clone":
         result = await once(device.id, params.commandId, () => engine.sources.clone(
@@ -585,14 +587,16 @@ export function createHostRpc(
       case "terminal.read":
       case "terminal.write":
       case "terminal.resize":
-      case "terminal.close":
-        // Its folder may have been hidden since.
-        if (access?.hides(engine.terminals.find(device.id, params.id).cwd)) {
+      case "terminal.close": {
+        // Its folder may have been hidden since, or while a read waits.
+        const { cwd } = engine.terminals.find(device.id, params.id);
+        if (access?.hides(cwd)) {
           engine.terminals.close(device.id, params.id);
           throw new Error("This terminal is closed");
         }
         if (method === "terminal.read") {
-          result = await engine.terminals.read(device.id, params.id, params.from, params.timeoutMs, signal);
+          const news = await engine.terminals.read(device.id, params.id, params.from, params.timeoutMs, signal);
+          result = current()?.hides(cwd) ? { data: "", next: Number(params.from), ended: true } : news;
           break;
         }
         if (method === "terminal.write") engine.terminals.write(device.id, params.id, params.data);
@@ -600,6 +604,7 @@ export function createHostRpc(
         else engine.terminals.close(device.id, params.id);
         result = {};
         break;
+      }
       case "settings.get": {
         const settings = readCliSettings(engine.store);
         if (params.key === undefined) {
@@ -707,6 +712,7 @@ export function createHostRpc(
           sessionId.startsWith("node:")
             ? engine.mirror.sync(sessionId, revision)
             : engine.store.sync(sessionId, revision),
+          sessionId.startsWith("node:") ? engine.mirror.folders({ sessionId }) : engine.store.sessionPlace(sessionId),
         );
         break;
       }
@@ -721,6 +727,7 @@ export function createHostRpc(
           String(params.sessionId ?? ""),
           String(params.transfer ?? ""),
           Number(params.offset),
+          (folder) => !!access?.hides(folder),
         );
         break;
       case "sessions.get": {
@@ -995,23 +1002,34 @@ export function createHostRpc(
           ? (input.params as Record<string, unknown>)
           : {};
       const asked = params;
-      /** What the phone may see now. Both can change while its request runs, for 25 seconds in a watch. */
+      // The methods turn these into text, so a list with one id would slip past the checks.
+      for (const id of [params.projectId, params.sessionId]) {
+        if (id != null && typeof id !== "string") throw new Error("Invalid request");
+      }
       const limits = (rights: HostDevice["rights"]) => JSON.stringify([rights, engine.store.hiddenFolders()]);
-      const before = device.rights && limits(device.rights);
+      let known = device.rights && limits(device.rights);
+      /** What the phone may see now. It can change while its request runs, for 25 seconds in a watch. */
+      const current = () => {
+        const rights = access && caller.device()?.rights;
+        const now = rights && limits(rights);
+        if (now && now !== known) {
+          known = now;
+          access = new PhoneAccess(engine.store, engine.mirror, rights);
+        }
+        return access;
+      };
       if (device.rights) {
         access = new PhoneAccess(engine.store, engine.mirror, device.rights);
         params = access.check(input.method, params);
       } else if (engine.mirror.isHere(params.projectId) || engine.mirror.isHere(params.sessionId)) {
         throw new Error("Not found on this machine");
       }
-      let result = await dispatch(input.method, params, device, caller, signal, access);
+      const before = access;
+      let result = await dispatch(input.method, params, device, caller, signal, access, current);
       if (access) {
         const now = caller.device();
         if (input.method !== "devices.revokeSelf" && !now) return refused;
-        if (now?.rights && limits(now.rights) !== before) {
-          access = new PhoneAccess(engine.store, engine.mirror, now.rights);
-          access.check(input.method, asked);
-        }
+        if (current() !== before) access.check(input.method, asked);
         result = access.trim(input.method, result);
       }
       return { status: 200, body: JSON.stringify({ result }) };

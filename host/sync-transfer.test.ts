@@ -69,3 +69,11 @@ it("serves a transfer only for its session and forgets it after the last piece",
     "expired",
   );
 });
+
+it("gives no more pieces to who may not see the chat's folder any more", () => {
+  const transfers = new SyncTransfers({ inline: 64, chunk: 64 });
+  const response = transfers.respond("session", sync("x".repeat(500)), ["/open", "/client"]);
+  if (response.kind !== "chunked") throw new Error("Expected a transfer");
+  expect(transfers.chunk("session", response.transfer, 0, () => false).data).toBeTruthy();
+  expect(() => transfers.chunk("session", response.transfer, 10, (folder) => folder === "/client")).toThrow("expired");
+});

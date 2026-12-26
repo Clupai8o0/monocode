@@ -285,6 +285,7 @@ it("shows the window's client chats only to a phone that may see them, until it 
   for (const params of [{ sessionId: list.ids[0] }, { projectId: "node:here:p" }]) {
     await expect(next.window(params.sessionId ? "sessions.sync" : "sessions.list", params)).rejects.toThrow("Not found");
   }
+  await expect(next.window("sessions.sync", { sessionId: [list.ids[0]] })).rejects.toThrow("Invalid request");
 
   // Full control changes nothing about it. What the phone waits for when it is switched off doesn't arrive.
   expect((await next.window("phones.allow", { id: first.id, allow: ["full"] })).phones
@@ -298,8 +299,11 @@ it("shows the window's client chats only to a phone that may see them, until it 
     from = read.next;
   }
   const output = as(first.id)("terminal.read", { id: terminal, from, timeoutMs: 20_000 });
+  await as(first.id)("terminal.write", { id: terminal, data: "echo secret\n" });
+  while (next.engine.terminals.find(first.id, terminal).length === from) await setImmediate();
+  // Something was said already, and the read only waits for the rest of it.
   await next.window("phones.allow", { id: first.id, clients: false });
-  expect(await output).toMatchObject({ data: "", ended: true });
+  expect(await output).toEqual({ data: "", next: from, ended: true });
   expect(next.engine.terminals.devices()).toEqual([]);
   expect((await as(first.id)("chats.list"))).toMatchObject({ projects: [], ids: [] });
   await expect(as(first.id)("sessions.sync", { sessionId: list.ids[0] })).rejects.toThrow("Session not found");
