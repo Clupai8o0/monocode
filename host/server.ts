@@ -985,6 +985,18 @@ export function createHostRpc(
     const device = caller.device();
     if (!device) return refused;
     let access: PhoneAccess | undefined;
+    const limits = (rights: HostDevice["rights"]) => JSON.stringify([rights, engine.store.hiddenFolders()]);
+    let known = device.rights && limits(device.rights);
+    /** What the phone may see now. It can change while its request runs, for 25 seconds in a watch. */
+    const current = () => {
+      const rights = access && caller.device()?.rights;
+      const now = rights && limits(rights);
+      if (now && now !== known) {
+        known = now;
+        access = new PhoneAccess(engine.store, engine.mirror, rights);
+      }
+      return access;
+    };
     try {
       if (input.version !== HOST_PROTOCOL_VERSION)
         throw new Error("Incompatible protocol version");
@@ -1006,18 +1018,6 @@ export function createHostRpc(
       for (const id of [params.projectId, params.sessionId]) {
         if (id != null && typeof id !== "string") throw new Error("Invalid request");
       }
-      const limits = (rights: HostDevice["rights"]) => JSON.stringify([rights, engine.store.hiddenFolders()]);
-      let known = device.rights && limits(device.rights);
-      /** What the phone may see now. It can change while its request runs, for 25 seconds in a watch. */
-      const current = () => {
-        const rights = access && caller.device()?.rights;
-        const now = rights && limits(rights);
-        if (now && now !== known) {
-          known = now;
-          access = new PhoneAccess(engine.store, engine.mirror, rights);
-        }
-        return access;
-      };
       if (device.rights) {
         access = new PhoneAccess(engine.store, engine.mirror, device.rights);
         params = access.check(input.method, params);
@@ -1037,7 +1037,7 @@ export function createHostRpc(
       const message = error instanceof Error ? error.message : "Host request failed";
       return {
         status: error instanceof NotAllowed ? 403 : 400,
-        body: JSON.stringify({ error: access ? access.trimError(message) : message }),
+        body: JSON.stringify({ error: current()?.trimError(message) ?? message }),
       };
     }
   };

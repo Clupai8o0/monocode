@@ -404,6 +404,19 @@ it("answers with what the phone may see at the end of its request", async () => 
     const { result, error } = await answer;
     expect(result ?? error, method).toEqual(method === "projects.list" ? [] : "Project is not registered on this machine");
   }
+  // Nor does what went wrong name a place it may not see, or what was made there.
+  const parent = join(directory, "Documents/projects/upwork");
+  for (const [method, params] of [
+    ["files.read", { projectId: project.id, path: "gone.txt" }],
+    ["projects.create", { folder: parent, name: "fresh", commandId: "make-1" }],
+  ] as const) {
+    store.setPhoneRights(device.id, PHONE_RIGHTS);
+    const answer = call(method, params);
+    store.setPhoneRights(device.id, FULL);
+    const { result, error } = await answer;
+    expect(result, method).toBeUndefined();
+    expect(error, method).not.toContain("upwork");
+  }
 });
 
 it("doesn't let full control stand for seeing client projects", () => {

@@ -436,6 +436,12 @@ export class PhoneAccess {
           entries: list.entries.filter((entry) => !this.hides(entry.path)),
         };
       }
+      case "projects.open":
+      case "projects.clone":
+      case "projects.create":
+        // Hidden while it was being made or opened.
+        if (this.hides((result as { cwd: string }).cwd)) throw new Error(NO_FOLDER);
+        return result;
       case "projects.clones":
       case "projects.cloneStop":
       case "terminal.list":
