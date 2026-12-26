@@ -338,6 +338,7 @@ export function createHostRpc(
    * `about` is part of it, so an id can't bring back the answer of another request. */
   const steps = new Map<string, { device: string; expires: number; answer: Promise<unknown> }>();
   let nextSweep = 0;
+  const born = Date.now();
   const once = (
     { id: device, rights }: HostDevice, about: unknown[], id: unknown, run: () => Promise<unknown>,
     /** Whether an answer from before a restart says something that isn't so any more. Then the step runs again. */
@@ -375,10 +376,11 @@ export function createHostRpc(
         ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, receipt=excluded.receipt
         WHERE CAST(signature AS INTEGER) <= ?`).run(key, until, UNSURE, now);
       if (!claimed.changes) {
-        const row = db.prepare("SELECT receipt FROM receipts WHERE id=?").get(key)!;
+        const row = db.prepare("SELECT signature, receipt FROM receipts WHERE id=?").get(key)!;
         const saved = JSON.parse(String(row.receipt));
         if (saved.error !== undefined) throw new Error(saved.error);
-        if (!stale(saved.result)) return Promise.resolve(saved.result);
+        const before = Number(row.signature) - KEEP_ANSWER_MS < born;
+        if (!before || !stale(saved.result)) return Promise.resolve(saved.result);
         db.prepare("UPDATE receipts SET signature=?, receipt=? WHERE id=?").run(until, UNSURE, key);
       }
     }

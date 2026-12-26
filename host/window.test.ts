@@ -375,6 +375,11 @@ it("copies again when the engine stopped halfway, and only then", async () => {
   const step = { from: "https://example.com/a/app", folder: "/work" };
   expect(await window("projects.clone", { ...step, commandId: "cut" })).toEqual(running);
   await window("projects.clone", { ...step, commandId: "done" });
+  // Stopped by the person, and so many steps later that only the database still knows it.
+  vi.spyOn(engine.sources, "create").mockResolvedValue({ id: "made" });
+  for (let i = 0; i < 201; i++) await window("projects.create", { commandId: String(i) });
+  expect(await window("projects.clone", { ...step, commandId: "cut" })).toEqual(running);
+  await new Promise((done) => setTimeout(done, 5));
   const next = await restart();
   const clone = vi.spyOn(next.engine.sources, "clone").mockResolvedValue({ ...running, id: "new" });
   expect(await next.window("projects.clone", { ...step, commandId: "done" })).toMatchObject({ state: "done" });
