@@ -13,6 +13,7 @@ import {
   rememberProject,
   replaceProjectPath,
   sameProjectPath,
+  type RecentProject,
 } from "../../projects/model/recents";
 
 /** Resolves a folder to its real path (symlinks, trailing slashes). */
@@ -53,6 +54,8 @@ export async function mergeLocalEngineProjects(
     const real = await canonical(project.cwd);
     const existing = local.find((recent) => sameProjectPath(realOf.get(recent.path)!, real))?.path;
     const key = remoteProjectKey(environmentId, project.cwd);
+    if (existing) railFolders.set(key, existing);
+    else railFolders.delete(key);
     if (loadRecents().some((recent) => sameProjectPath(recent.path, key))) {
       const target = existing ?? project.cwd;
       mergeSessionFolders(key, target);
@@ -67,6 +70,10 @@ export async function mergeLocalEngineProjects(
 
 let localEnvironment: string | undefined;
 
+/** The rail's own path for an engine folder, by `remote://` key. It differs
+ * from the engine's path when the folder was opened through a symlink. */
+const railFolders = new Map<string, string>();
+
 /** Records which environment is this computer's own engine. */
 export function setLocalEngineEnvironment(environmentId: string | undefined): void {
   localEnvironment = environmentId;
@@ -76,7 +83,19 @@ export function setLocalEngineEnvironment(environmentId: string | undefined): vo
  * views keyed by project (the sidebar) show the local folder for it. */
 export function localFolderFor(path: string): string {
   const parsed = localEnvironment ? parseRemotePath(path) : undefined;
-  return parsed && parsed.environmentId === localEnvironment ? parsed.hostPath : path;
+  if (!parsed || parsed.environmentId !== localEnvironment) return path;
+  const known = railFolders.get(remoteProjectKey(parsed.environmentId, parsed.hostPath));
+  // A folder taken off the rail since the last merge no longer counts.
+  return known && loadRecents().some((recent) => sameProjectPath(recent.path, known))
+    ? known
+    : parsed.hostPath;
+}
+
+/** Remembers an opened project on the rail. A chat the local engine runs (one
+ * started on a phone or in the CLI) counts as its folder on this computer, so
+ * opening it never adds a second entry. */
+export function rememberRailProject(path: string): RecentProject[] {
+  return rememberProject(localFolderFor(path));
 }
 
 /** Moves the old entry's session folders under the local folder, merging

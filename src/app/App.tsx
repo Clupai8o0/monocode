@@ -697,7 +697,6 @@ import {
   normalizeProjectPath,
   projectRailItems,
   collectRailProjects,
-  rememberProject,
   replaceProjectPath,
   sameProjectPath,
 } from "../features/projects/model/recents";
@@ -1019,7 +1018,7 @@ import {
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
-import { localFolderFor } from "../features/connections/model/localEngineProjects";
+import { localFolderFor, rememberRailProject } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1511,7 +1510,7 @@ function Workspace({
   );
   const [recents, setRecents] = useState(() =>
     resumed?.projectCwd && looksLikeProject(resumed.projectCwd)
-      ? rememberProject(resumed.projectCwd)
+      ? rememberRailProject(resumed.projectCwd)
       : loadRecents(),
   );
   const [seed] = useState(() => {
@@ -3515,7 +3514,7 @@ function Workspace({
       .then((cwd) => {
         if (!looksLikeProject(cwd)) return;
         setProjectCwd(cwd);
-        setRecents((prev) => (prev.length > 0 ? prev : rememberProject(cwd)));
+        setRecents((prev) => (prev.length > 0 ? prev : rememberRailProject(cwd)));
         setSessions((prev) =>
           prev.map((s) => (s.cwd === "~" ? { ...s, cwd } : s)),
         );
@@ -3591,7 +3590,7 @@ function Workspace({
           const normalized = normalizeProjectPath(cwd);
           if (!sameProjectPath(normalized, projectCwdRef.current)) {
             setProjectCwd(normalized);
-            setRecents(rememberProject(normalized));
+            setRecents(rememberRailProject(normalized));
           }
         }
       }
@@ -3881,7 +3880,7 @@ function Workspace({
       setFilePickerOpen(false);
       setSidebarTab("sessions", cwd);
       setProjectCwd(cwd);
-      setRecents(rememberProject(cwd));
+      setRecents(rememberRailProject(cwd));
       setProjectTerminalFocused(false);
       setComposerFocused(true);
     };
@@ -6287,7 +6286,7 @@ function Workspace({
       setFilePickerOpen(false);
       setSidebarTab("sessions", session.cwd);
       setProjectCwd(session.cwd);
-      setRecents(rememberProject(session.cwd));
+      setRecents(rememberRailProject(session.cwd));
       await onSelectHistorySession(sessionId);
     },
     [ensureOpenSession, onSelectHistorySession],
@@ -6559,7 +6558,7 @@ function Workspace({
         const affected = new Set([...ids, ...removed.sessionIds]);
         if (isEqualOrInside(projectCwdRef.current, path)) {
           setProjectCwd(removed.projectCwd);
-          setRecents(rememberProject(removed.projectCwd));
+          setRecents(rememberRailProject(removed.projectCwd));
         }
         for (const id of affected) {
           invalidateLoadedSession(id);
@@ -7304,7 +7303,7 @@ function Workspace({
         !isBlankSession(current)
       ) {
         setProjectCwd(normalized);
-        setRecents(rememberProject(normalized));
+        setRecents(rememberRailProject(normalized));
         const session = newSession(
           current.harness,
           normalized,
@@ -7333,7 +7332,7 @@ function Workspace({
         void keepSessionChanges(sessionId, previous).catch(() => undefined);
       }
       setProjectCwd(normalized);
-      setRecents(rememberProject(normalized));
+      setRecents(rememberRailProject(normalized));
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
@@ -7666,7 +7665,7 @@ function Workspace({
           break;
       }
       // Every project opened is remembered, the one chosen last most recently.
-      for (const step of steps) setRecents(rememberProject(step.path));
+      for (const step of steps) setRecents(rememberRailProject(step.path));
     },
     [activateTab, insertBeside, onCwdChange, readProjectReturnMemory],
   );
@@ -7855,7 +7854,7 @@ function Workspace({
 
   const onRestoreProject = useCallback(
     (path: string) => {
-      setRecents(rememberProject(path));
+      setRecents(rememberRailProject(path));
       onSelectProject(path);
     },
     [onSelectProject],
@@ -15930,7 +15929,7 @@ function Workspace({
       setFilePickerOpen(false);
       setSidebarTab("sessions", session.cwd);
       setProjectCwd(session.cwd);
-      setRecents(rememberProject(session.cwd));
+      setRecents(rememberRailProject(session.cwd));
       await onSelectHistorySession(sessionId);
     },
     [ensureOpenSession, onSelectHistorySession],

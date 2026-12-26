@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 // Bug 5: one rail project per real folder; the local engine's sessions show
 // under the local project.
-import { beforeEach, describe, expect, it } from "vitest";
-import { engineProjectForFolder, localFolderFor, mergeLocalEngineProjects, setLocalEngineEnvironment } from "./localEngineProjects";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { engineProjectForFolder, localFolderFor, mergeLocalEngineProjects, rememberRailProject, setLocalEngineEnvironment } from "./localEngineProjects";
 import { remoteProjectKey } from "./remoteProjects";
 import { loadRecents, rememberProject } from "../../projects/model/recents";
 import { loadSessionFolders, saveSessionFolders } from "../../sessions/model/sessionFolders";
@@ -105,5 +105,39 @@ describe("localFolderFor", () => {
     expect(localFolderFor(remoteProjectKey("other", "/real/demo"))).toBe(remoteProjectKey("other", "/real/demo"));
     expect(localFolderFor("/real/demo")).toBe("/real/demo");
     setLocalEngineEnvironment(undefined);
+  });
+});
+
+describe("rememberRailProject", () => {
+  beforeEach(() => setLocalEngineEnvironment(ENV));
+  afterEach(() => setLocalEngineEnvironment(undefined));
+
+  it("keeps one entry when a chat started on the phone is opened", () => {
+    rememberProject("/real/demo");
+    const recents = rememberRailProject(remoteProjectKey(ENV, "/real/demo"));
+    expect(recents.map((r) => r.path)).toEqual(["/real/demo"]);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/demo"]);
+  });
+
+  it("uses the rail's own path when the folder was opened through a symlink", async () => {
+    rememberProject("/link/demo");
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo")], canon);
+    rememberRailProject(remoteProjectKey(ENV, "/real/demo"));
+    expect(loadRecents().map((r) => r.path)).toEqual(["/link/demo"]);
+  });
+
+  it("falls back to the engine's path once the symlinked entry is gone", async () => {
+    rememberProject("/link/demo");
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo")], canon);
+    localStorage.clear();
+    rememberRailProject(remoteProjectKey(ENV, "/real/demo"));
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/demo"]);
+  });
+
+  it("still gives a project on another machine its own entry", () => {
+    const other = remoteProjectKey("other", "/real/demo");
+    rememberProject("/real/demo");
+    rememberRailProject(other);
+    expect(loadRecents().map((r) => r.path)).toEqual([other, "/real/demo"]);
   });
 });
