@@ -93,14 +93,14 @@ private fun toolIcon(kind: String?): Int = when (kind?.lowercase()) {
 }
 
 @Composable
-internal fun TranscriptRow(block: Block, canReply: (Int) -> Boolean, decide: (Int, Decision) -> Unit)
+internal fun TranscriptRow(block: Block, draft: ChatDraft, canReply: (Int) -> Boolean, decide: (Int, Decision) -> Unit)
 {
     val approval = block.approval
     when (block.role) {
         "user" -> UserRow(block)
         "assistant" -> {
             val parsed = remember(block.text) { parseMarkdown(block.text) }
-            MarkdownText(parsed, streaming = block.streaming)
+            MarkdownText(parsed, streaming = block.streaming, blockId = block.id, picks = draft.picks, onPick = draft::pick)
         }
         "reasoning" -> FoldRow(
             block.id,

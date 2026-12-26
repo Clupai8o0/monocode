@@ -434,6 +434,8 @@ class FakePhoneModel(
 
     override fun unpair()
     {
+        picks.clear()
+        drafts.clear()
         _pairing.value = null
         _screen.value = Screen.Pair
     }
@@ -537,10 +539,28 @@ class FakePhoneModel(
             _session.value = if (summary.id == bigChat?.id) {
                 bigSession(summary)
             } else {
-                sampleSession.copy(
+                val session = sampleSession.copy(
                     projectId = summary.projectId,
                     meta = sampleSession.meta.copy(id = summary.id, title = summary.title, cwd = folder(summary.projectId)),
                 )
+                if (summary.id == "sess-3") {
+                    session.copy(
+                        meta = session.meta.copy(pendingQuestion = null, busy = false),
+                        blocks = session.blocks + Block("b-decisions", "assistant", """
+                            - **Decisions for you:**
+                              - Ship the phone cards now?
+                                - [ ] Ship now (recommended): goes out today
+                                - [ ] Wait: after the [review](https://example.com/review)
+                              - Which view opens first?
+                                - [ ] Chats (recommended): see who needs you
+                                - [ ] Projects: start with a folder
+                        """.trimIndent()),
+                        runId = null,
+                        status = "idle",
+                    )
+                } else {
+                    session
+                }
             }
         }
         if (_screen.value !is Screen.Chat) {
@@ -690,6 +710,7 @@ class FakePhoneModel(
         )
         val currentList = _sessions.value.orEmpty()
         _sessions.value = listOf(summary) + currentList
+        drafts.remove(state.draftKey)
         _newSession.value = null
         under = _screen.value
         _screen.value = Screen.Chat(
@@ -729,9 +750,17 @@ class FakePhoneModel(
 
     override fun takeUnsent(sessionId: String): String? = null
 
-    override fun draft(sessionId: String): String = ""
+    private val picks = mutableMapOf<String, DraftPicks>()
+    private val drafts = mutableMapOf<String, String>()
 
-    override fun saveDraft(sessionId: String, text: String) = Unit
+    override fun picks(sessionId: String): DraftPicks = picks.getOrPut(sessionId, ::DraftPicks)
+
+    override fun draft(sessionId: String): String = drafts[sessionId].orEmpty()
+
+    override fun saveDraft(sessionId: String, text: String)
+    {
+        drafts[sessionId] = text
+    }
 
     override fun send(text: String)
     {

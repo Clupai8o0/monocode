@@ -169,6 +169,80 @@ class MarkdownTest
     }
 
     @Test
+    fun taskMarkersNeedAListItemAndAChoice()
+    {
+        val tasks = parseMarkdown("- [ ] One\n  * [x]\tTwo\n3. [X] Three")
+        assertEquals(listOf(
+            MdBlock.Task(0, listOf(MdSpan.Plain("One")), false, "One"),
+            MdBlock.Task(1, listOf(MdSpan.Plain("Two")), true, "One: Two"),
+            MdBlock.Task(0, listOf(MdSpan.Plain("Three")), true, "Three"),
+        ), tasks)
+        assertEquals(MdBlock.Bullet(0, listOf(MdSpan.Link("x", "url"))), parseMarkdown("- [x](url)").single())
+        for (line in listOf("[ ] One", "- [ ]", "- [x]  ", "- [X]no", "- [o] What", "~~~\n- [x] code\n~~~")) {
+            assertTrue(parseMarkdown(line).none { it is MdBlock.Task })
+        }
+        val stream = "- **Decision for you** (Mac):\n  1. [ ] [Read](docs) (recommended)"
+        for (end in stream.indices) {
+            parseMarkdown(stream.take(end))
+        }
+    }
+
+    @Test
+    fun choicesCarryOnlyTheirOwnQuestion()
+    {
+        val blocks = parseMarkdown("""
+            - **Decisions for you:**
+              - **First screen?**
+                - [ ] Cards (recommended): answer right there
+                - [ ] Leave it
+              - Dot bug on Android:.
+                - [ ] Leave it
+            - **Decision for you** (Mac):
+              - [ ] Run `install(recommended)`
+            - Decisions for you:
+              - [ ] [Read](docs)   the *report* (RECOMMENDED) (recommended)
+            - Decisions for you (Mac): First screen?
+              - [ ] (recommended)
+        """.trimIndent())
+        assertEquals(listOf(
+            "First screen? Cards: answer right there", "First screen? Leave it", "Dot bug on Android: Leave it",
+            "Mac: Run install(recommended)", "Read the report (recommended)", "Mac: First screen? (recommended)",
+        ), blocks.filterIsInstance<MdBlock.Task>().map { it.pick })
+    }
+
+    @Test
+    fun continuationsBelongToTheNearestItemEvenWithOddIndentation()
+    {
+        val blocks = parseMarkdown("1. Which\n[view](url)?\n\n 1. [ ] Use\n   **cards**\n\n   - [x] Yes\n - [ ] No")
+        assertEquals(listOf(
+            MdBlock.Numbered(1, listOf(MdSpan.Plain("Which"))),
+            MdBlock.Paragraph(listOf(MdSpan.Link("view", "url"), MdSpan.Plain("?"))),
+            MdBlock.Task(0, listOf(MdSpan.Plain("Use "), MdSpan.Bold("cards")), false, "Which view? Use cards"),
+            MdBlock.Task(1, listOf(MdSpan.Plain("Yes")), true, "Use cards: Yes"),
+            MdBlock.Task(0, listOf(MdSpan.Plain("No")), false, "Which view? No"),
+        ), blocks)
+        val wrapped = parseMarkdown("- Pick\n\n  a   colour.\n  - [ ] Dark\nblue\n\n    today")
+        assertEquals(MdBlock.Task(1, listOf(MdSpan.Plain("Dark blue today")), false, "Pick a colour: Dark blue today"),
+            wrapped.last())
+    }
+
+    @Test
+    fun numberedQuestionsKeepTheirIndentationAcrossSiblings()
+    {
+        val blocks = parseMarkdown("- Outer?\n  1. Inner?\n    - [ ] Yes\n  2. [ ] No")
+        assertEquals(listOf("Inner? Yes", "Outer? No"), blocks.filterIsInstance<MdBlock.Task>().map { it.pick })
+    }
+
+    @Test
+    fun aNewBlockAfterABlankLineEndsTheList()
+    {
+        for (separate in listOf("# Title", "> Reply", "~~~\n- [ ] code\n~~~", "New paragraph")) {
+            val blocks = parseMarkdown("- Old question?\n\n$separate\n  - [ ] New")
+            assertEquals("New", blocks.filterIsInstance<MdBlock.Task>().single().pick)
+        }
+    }
+
+    @Test
     fun parsesQuotes()
     {
         val blocks = parseMarkdown("> first line\n> second *line*")

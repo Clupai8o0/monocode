@@ -194,7 +194,7 @@ actor RowBuilder {
             if let old, old.block.role == "assistant", old.block.text == block.text {
                 pieces = old.pieces
             } else {
-                pieces = MarkdownPiece.parse(block.text, fonts: fonts)
+                pieces = MarkdownPiece.parse(block.text, fonts: fonts, blockID: id)
             }
             var visible = pieces
             if block.streaming {
@@ -204,6 +204,8 @@ actor RowBuilder {
                 visible[visible.count - 1].addCursor()
             }
             let rows = visible.enumerated().map { index, piece in
+                var piece = piece
+                if case .task = piece.kind { piece.taskStreaming = block.streaming }
                 var spacing: CGFloat = index == 0 ? 12 : 8
                 if case .heading = piece.kind { spacing = 12 }
                 return ChatRow(id: "\(id)#\(index)", spacing: spacing, content: .markdown(piece))

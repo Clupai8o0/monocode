@@ -7,6 +7,10 @@ final class ReplyStatus: ObservableObject {
     @Published var away = false
 }
 
+final class PickStatus: ObservableObject {
+    @Published var ticked: [String: KotlinBoolean] = [:]
+}
+
 /// A card can turn into another request, or slide under the finger, in the moment before a tap. Answers given that soon
 /// after a change were meant for what was there before, so they don't count.
 final class AnswerGuard {

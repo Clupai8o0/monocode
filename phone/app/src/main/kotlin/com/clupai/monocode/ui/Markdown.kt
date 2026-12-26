@@ -1,25 +1,37 @@
 package com.clupai.monocode.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -33,14 +45,20 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.clupai.monocode.R
+import com.clupai.monocode.model.DraftPicks
 import com.clupai.monocode.model.MdBlock
 import com.clupai.monocode.model.MdSpan
+import com.clupai.monocode.model.pickKey
 
 @Composable
 fun MarkdownText(
     blocks: List<MdBlock>,
     modifier: Modifier = Modifier,
     streaming: Boolean = false,
+    blockId: String = "",
+    picks: DraftPicks? = null,
+    onPick: ((String, String, Boolean) -> Unit)? = null,
 )
 {
     val uriHandler = LocalUriHandler.current
@@ -97,6 +115,11 @@ fun MarkdownText(
                     }
                 }
 
+                is MdBlock.Task -> TaskRow(
+                    block, pickKey(blockId, index, block.pick), picks, showInlineCursor,
+                    if (streaming) null else onPick,
+                )
+
                 is MdBlock.Numbered -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -144,6 +167,48 @@ fun MarkdownText(
                 style = bodyStyle.copy(color = Mono.TextFaint),
             )
         }
+    }
+}
+
+@Composable
+private fun TaskRow(
+    task: MdBlock.Task,
+    key: String,
+    picks: DraftPicks?,
+    cursor: Boolean,
+    onPick: ((String, String, Boolean) -> Unit)?,
+)
+{
+    val haptics = LocalHapticFeedback.current
+    val on = picks?.ticked?.collectAsState()?.value?.get(key) ?: task.checked
+    val shape = RoundedCornerShape(5.dp)
+    Row(
+        Modifier.fillMaxWidth().testTag("task-box")
+            .tap(enabled = onPick != null, role = Role.Checkbox) {
+                if (onPick != null) {
+                    onPick(key, task.pick, !on)
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                }
+            }
+            .semantics(mergeDescendants = true) { toggleableState = ToggleableState(on) }
+            .heightIn(min = 48.dp).padding(start = (task.depth * 14).dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(20.dp).background(if (on) Mono.Accent else Color.Transparent, shape)
+                .border(1.5.dp, if (on) Mono.Accent else Mono.TextMuted, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (on) {
+                MonoIcon(R.drawable.ic_check, 14.dp, tint = Mono.OnPrimary)
+            }
+        }
+        Text(
+            text = buildSpanText(task.spans, LocalUriHandler.current, cursor),
+            style = Type.Body.copy(color = Mono.Text),
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

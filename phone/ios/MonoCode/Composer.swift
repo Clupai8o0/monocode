@@ -45,6 +45,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     @Published private(set) var meta: SessionMeta?
     @Published private(set) var modelName = ""
     weak var field: UITextView?
+    let picks: DraftPicks
     private let model: any PhoneModel
     private let chat: ScreenChat
     private let feed: TranscriptFeed
@@ -56,10 +57,15 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         self.model = model
         self.chat = chat
         self.feed = feed
+        picks = model.picks(sessionId: chat.sessionId)
         text = model.draft(sessionId: chat.sessionId)
+        super.init()
+        feed.picks.ticked = picks.ticked.value
     }
 
-    private var current: Bool { model.screen.value as? ScreenChat == chat }
+    private var current: Bool {
+        model.screen.value as? ScreenChat == chat && model.picks(sessionId: chat.sessionId) === picks
+    }
 
     func update(session meta: SessionMeta?, modelName: String, working: Bool, runID: String?)
     {
@@ -78,7 +84,20 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         guard !replacing, current else { return }
         text = textView.text
         textView.accessibilityValue = text
+        picks.update(draft: text)
         model.saveDraft(sessionId: chat.sessionId, text: text)
+    }
+
+    func pick(key: String, text: String, ticked: Bool)
+    {
+        guard current else { return }
+        // The field includes marked input the delegate may not have seen yet.
+        let draft = field?.text ?? self.text
+        let next = picks.pick(key: key, text: text, ticked: ticked, draft: draft)
+        if next != draft || next != self.text {
+            replace(next)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func replace(_ value: String)
@@ -88,6 +107,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
             ComposerText.set(value, in: field)
         }
         text = value
+        picks.update(draft: value)
         model.saveDraft(sessionId: chat.sessionId, text: value)
         replacing = false
     }

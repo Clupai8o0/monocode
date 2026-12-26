@@ -17,6 +17,7 @@ sealed interface MdBlock
     data class Code(val lang: String?, val text: String) : MdBlock
     data class Bullet(val depth: Int, val spans: List<MdSpan>) : MdBlock
     data class Numbered(val n: Int, val spans: List<MdSpan>) : MdBlock
+    data class Task(val depth: Int, val spans: List<MdSpan>, val checked: Boolean, val pick: String) : MdBlock
     data class Quote(val spans: List<MdSpan>) : MdBlock
 }
 
@@ -24,8 +25,43 @@ private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
 private val HEADING_LINE = Regex("""^ {0,3}(#{1,6})(?:\s+(.*))?$""")
 private val TRAILING_HASHES = Regex("""\s+#+\s*$""")
 private val QUOTE_LINE = Regex("""^ {0,3}>\s?(.*)$""")
-private val BULLET_LINE = Regex("""^( *)[-*+] +(.*)$""")
-private val NUMBERED_LINE = Regex("""^ *(\d+)\. +(.*)$""")
+private val LIST_LINE = Regex("""^( *)(?:[-*+]|(\d+)\.) +(.*)$""")
+private val TASK = Regex("""^\[([ xX])\]\s+(\S.*)$""")
+private val SPACE = Regex("""\s+""")
+private val RECOMMENDED = Regex("""\s+\(recommended\)""", RegexOption.IGNORE_CASE)
+private val DECISIONS = Regex("""^decisions? for you\b\s*(?:\(([^)]*)\))?\s*[:.]?\s*""", RegexOption.IGNORE_CASE)
+
+private fun pickText(label: String, question: String): String
+{
+    val choice = label.replaceFirst(RECOMMENDED, "").trim().ifEmpty { label }
+    val asked = question.replace(DECISIONS) {
+        val about = it.groupValues[1]
+        if (about.isEmpty()) "" else "$about: "
+    }.trimEnd { it.isWhitespace() || it == ':' || it == '.' }
+    return when {
+        asked.isEmpty() -> choice
+        asked.endsWith('?') -> "$asked $choice"
+        else -> "$asked: $choice"
+    }
+}
+
+// Resolve labels after parsing. A parent can continue even after a nested list.
+private class ListItem(val indent: Int, val index: Int, val parent: ListItem?, text: String)
+{
+    val source = StringBuilder(text)
+    val spans by lazy { parseInline(source.toString()) }
+    val label by lazy {
+        spans.joinToString("") {
+            when (it) {
+                is MdSpan.Plain -> it.text
+                is MdSpan.Bold -> it.text
+                is MdSpan.Italic -> it.text
+                is MdSpan.Code -> it.text
+                is MdSpan.Link -> it.label
+            }
+        }.replace(SPACE, " ").trim()
+    }
+}
 
 fun parseMarkdown(text: String): List<MdBlock>
 {
@@ -34,6 +70,8 @@ fun parseMarkdown(text: String): List<MdBlock>
     }
     val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
     val blocks = mutableListOf<MdBlock>()
+    val parents = ArrayDeque<ListItem>()
+    val tasks = mutableListOf<ListItem>()
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
@@ -42,7 +80,34 @@ fun parseMarkdown(text: String): List<MdBlock>
             continue
         }
 
+        val item = LIST_LINE.matchEntire(line)
         val fence = matchFenceOpen(line)
+        val heading = HEADING_LINE.matchEntire(line)
+        val quote = QUOTE_LINE.matchEntire(line)
+        if (item != null || fence != null || heading != null || quote != null || (i > 0 && lines[i - 1].isBlank())) {
+            val indent = line.indexOfFirst { !it.isWhitespace() }
+            while (parents.isNotEmpty() && parents.last().indent >= indent) {
+                parents.removeLast()
+            }
+        }
+        if (item != null) {
+            val (spaces, number, raw) = item.destructured
+            val task = TASK.matchEntire(raw)
+            val entry = ListItem(spaces.length, blocks.size, parents.lastOrNull(), task?.groupValues?.get(2) ?: raw)
+            parents.addLast(entry)
+            val depth = spaces.length / 2
+            if (task != null) {
+                tasks.add(entry)
+                blocks.add(MdBlock.Task(depth, emptyList(), task.groupValues[1] != " ", ""))
+            } else if (number.isEmpty()) {
+                blocks.add(MdBlock.Bullet(depth, parseInline(raw)))
+            } else {
+                blocks.add(MdBlock.Numbered(number.toIntOrNull() ?: 1, parseInline(raw)))
+            }
+            i++
+            continue
+        }
+
         if (fence != null) {
             val (fenceChar, fenceLen, lang) = fence
             i++
@@ -58,7 +123,6 @@ fun parseMarkdown(text: String): List<MdBlock>
             continue
         }
 
-        val heading = HEADING_LINE.matchEntire(line)
         if (heading != null) {
             val level = heading.groupValues[1].length
             val raw = heading.groupValues[2].replace(TRAILING_HASHES, "").trim()
@@ -67,7 +131,6 @@ fun parseMarkdown(text: String): List<MdBlock>
             continue
         }
 
-        val quote = QUOTE_LINE.matchEntire(line)
         if (quote != null) {
             val quoteLines = mutableListOf(quote.groupValues[1])
             i++
@@ -77,22 +140,6 @@ fun parseMarkdown(text: String): List<MdBlock>
                 i++
             }
             blocks.add(MdBlock.Quote(spans = parseInline(quoteLines.joinToString("\n"))))
-            continue
-        }
-
-        val bullet = BULLET_LINE.matchEntire(line)
-        if (bullet != null) {
-            val depth = bullet.groupValues[1].length / 2
-            blocks.add(MdBlock.Bullet(depth = depth, spans = parseInline(bullet.groupValues[2])))
-            i++
-            continue
-        }
-
-        val numbered = NUMBERED_LINE.matchEntire(line)
-        if (numbered != null) {
-            val n = numbered.groupValues[1].toIntOrNull() ?: 1
-            blocks.add(MdBlock.Numbered(n = n, spans = parseInline(numbered.groupValues[2])))
-            i++
             continue
         }
 
@@ -106,7 +153,20 @@ fun parseMarkdown(text: String): List<MdBlock>
             paraLines.add(next)
             i++
         }
+        val parent = parents.lastOrNull()
+        if (parent != null) {
+            for (part in paraLines) {
+                parent.source.append(' ').append(part.trim())
+            }
+            if (blocks[parent.index] is MdBlock.Task) {
+                continue
+            }
+        }
         blocks.add(MdBlock.Paragraph(spans = parseInline(paraLines.joinToString("\n"))))
+    }
+    for (item in tasks) {
+        val task = blocks[item.index] as MdBlock.Task
+        blocks[item.index] = task.copy(spans = item.spans, pick = pickText(item.label, item.parent?.label.orEmpty()))
     }
     return blocks
 }
@@ -153,8 +213,7 @@ private fun isBlockStart(line: String): Boolean
     return matchFenceOpen(line) != null ||
         HEADING_LINE.matches(line) ||
         QUOTE_LINE.matches(line) ||
-        BULLET_LINE.matches(line) ||
-        NUMBERED_LINE.matches(line)
+        LIST_LINE.matches(line)
 }
 
 fun parseInline(text: String): List<MdSpan>

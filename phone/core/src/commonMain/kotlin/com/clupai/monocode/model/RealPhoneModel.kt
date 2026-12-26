@@ -935,12 +935,15 @@ class RealPhoneModel(
         }
     }
 
-    override fun draft(sessionId: String): String =
-        (if (sessionId == NEW_CHAT) newChatDraft.value else drafts).draft(sessionId)
+    private fun composerDrafts(sessionId: String): Drafts = if (sessionId == NEW_CHAT) newChatDraft.value else drafts
+
+    override fun draft(sessionId: String): String = composerDrafts(sessionId).draft(sessionId)
+
+    override fun picks(sessionId: String): DraftPicks = composerDrafts(sessionId).picks(sessionId)
 
     override fun saveDraft(sessionId: String, text: String)
     {
-        (if (sessionId == NEW_CHAT) newChatDraft.value else drafts).save(sessionId, text)
+        composerDrafts(sessionId).save(sessionId, text)
     }
 
     override fun takeUnsent(sessionId: String): String?

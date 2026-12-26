@@ -18,11 +18,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +49,36 @@ import com.clupai.monocode.ui.Type.medium
 /** A message that came back goes ahead of what is typed now, so neither is lost. */
 internal fun restored(refused: String, draft: String): String = if (draft.isBlank()) refused else "$refused\n\n$draft"
 
+/** Only the composer reads [text] during composition. Transcript taps read it when they happen. */
+internal class ChatDraft(private val model: PhoneModel, private val chat: Screen.Chat, field: MutableState<String>)
+{
+    val picks = model.picks(chat.sessionId)
+    var text by field
+        private set
+    val current: Boolean get() = model.shows(chat) && model.picks(chat.sessionId) === picks
+
+    fun change(value: String)
+    {
+        if (current) {
+            picks.update(value)
+            save(value)
+        }
+    }
+
+    fun pick(key: String, choice: String, ticked: Boolean)
+    {
+        if (current) {
+            save(picks.pick(key, choice, ticked, text))
+        }
+    }
+
+    private fun save(value: String)
+    {
+        text = value
+        model.saveDraft(chat.sessionId, value)
+    }
+}
+
 /** [closed] says why nothing can be sent now. It takes the field's place unless something typed waits there. */
 @Composable
 internal fun Composer(
@@ -56,13 +86,13 @@ internal fun Composer(
     chat: Screen.Chat,
     session: HostSession?,
     closed: String?,
-    current: () -> Boolean,
+    draft: ChatDraft,
     sent: () -> Unit,
 )
 {
     val unsent by model.unsent.collectAsState()
     val haptics = LocalHapticFeedback.current
-    var text by rememberSaveable(chat.sessionId) { mutableStateOf(model.draft(chat.sessionId)) }
+    val text = draft.text
     var focused by remember { mutableStateOf(false) }
     val working = session?.status == "running" || session?.meta?.busy == true
     val run = session?.runId
@@ -70,11 +100,10 @@ internal fun Composer(
 
     // Taking it and saving the merged draft happen together on the main thread, so nothing typed in between is lost.
     val refused = unsent[chat.sessionId]
-    LaunchedEffect(chat.sessionId, refused) {
-        if (refused != null && current()) {
+    LaunchedEffect(draft, refused) {
+        if (refused != null && draft.current) {
             val back = model.takeUnsent(chat.sessionId) ?: return@LaunchedEffect
-            text = restored(back, text)
-            model.saveDraft(chat.sessionId, text)
+            draft.change(restored(back, draft.text))
         }
     }
 
@@ -104,12 +133,7 @@ internal fun Composer(
         ) {
             BasicTextField(
                 value = text,
-                onValueChange = {
-                    text = it
-                    if (current()) {
-                        model.saveDraft(chat.sessionId, it)
-                    }
-                },
+                onValueChange = draft::change,
                 modifier = Modifier.weight(1f).testTag("composer").onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = "Message" },
                 textStyle = Type.Body.copy(color = Mono.Text),
@@ -139,16 +163,15 @@ internal fun Composer(
                 }
             }
             Action(working, "Stop", "stop", R.drawable.ic_stop) {
-                if (run != null && current()) {
+                if (run != null && draft.current) {
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     model.stop(run)
                 }
             }
             Action(ready || !working, "Send", "send", R.drawable.ic_send, main = true, enabled = ready) {
-                val message = text.trim()
-                if (message.isNotEmpty() && current()) {
-                    text = ""
-                    model.saveDraft(chat.sessionId, "")
+                val message = draft.text.trim()
+                if (message.isNotEmpty() && draft.current) {
+                    draft.change("")
                     model.send(message)
                     sent()
                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)

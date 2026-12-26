@@ -24,6 +24,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
         case paragraph
         case heading(Int)
         case list(marker: String, depth: Int)
+        case task(depth: Int, checked: Bool, pick: String, key: String)
         case quote
         case code(language: String?)
         case cursor
@@ -32,12 +33,13 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
     let kind: Kind
     var text: AttributedString
     let label: String
+    var taskStreaming = false
     var separateCursor = false
     var code: [String] = []
 
-    static func parse(_ source: String, fonts: RowFonts) -> [Self]
+    static func parse(_ source: String, fonts: RowFonts, blockID: String = "") -> [Self]
     {
-        MarkdownKt.parseMarkdown(text: source).map { block in
+        MarkdownKt.parseMarkdown(text: source).enumerated().map { index, block in
             switch onEnum(of: block) {
             case .paragraph(let p):
                 formatted(.paragraph, p.spans, fonts)
@@ -47,6 +49,10 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
                 formatted(.list(marker: "•", depth: Int(b.depth)), b.spans, fonts)
             case .numbered(let n):
                 formatted(.list(marker: "\(n.n).", depth: 0), n.spans, fonts)
+            case .task(let t):
+                formatted(.task(depth: Int(t.depth), checked: t.checked, pick: t.pick,
+                                key: DraftPicksKt.pickKey(blockId: blockID, index: Int32(index), pick: t.pick)),
+                          t.spans, fonts)
             case .quote(let q):
                 formatted(.quote, q.spans, fonts)
             case .code(let c):
@@ -122,6 +128,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
 
 struct MarkdownText: View {
     let piece: MarkdownPiece
+    let pick: (String, String, Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -136,6 +143,10 @@ struct MarkdownText: View {
                     content
                 }
                 .padding(.leading, CGFloat(depth) * 14)
+            case .task(let depth, let checked, let choice, let key):
+                TaskBox(piece: piece, depth: depth, checked: checked, key: key) { ticked in
+                    pick(key, choice, ticked)
+                }
             case .quote:
                 content
                     .foregroundStyle(Mono.textMuted)
@@ -178,5 +189,61 @@ struct MarkdownText: View {
         Text(piece.text)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text(verbatim: piece.label))
+    }
+}
+
+private struct TaskBox: View {
+    @EnvironmentObject private var status: PickStatus
+    @Environment(\.openURL) private var openURL
+    let piece: MarkdownPiece
+    let depth: Int
+    let checked: Bool
+    let key: String
+    let pick: (Bool) -> Void
+
+    private var ticked: Bool { status.ticked[key]?.boolValue ?? checked }
+
+    private func toggle()
+    {
+        if !piece.taskStreaming { pick(!ticked) }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ZStack {
+                let mark = RoundedRectangle.mono(5)
+                mark.fill(ticked ? Mono.accent : .clear)
+                mark.strokeBorder(ticked ? Mono.accent : Mono.textMuted, lineWidth: 1.5)
+                if ticked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Mono.onPrimary)
+                }
+            }
+            .frame(width: 20, height: 20)
+            Text(piece.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.isEnabled, true)
+        }
+        .padding(.leading, CGFloat(depth) * 14)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded { toggle() }, isEnabled: !piece.taskStreaming)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("task-box")
+        .accessibilityLabel(Text(verbatim: piece.label))
+        .accessibilityValue(ticked ? "Ticked" : "Not ticked")
+        .accessibilityAddTraits([.isButton, .isToggle])
+        .accessibilityAction { toggle() }
+        .disabled(piece.taskStreaming)
+        // The row is one VoiceOver element, so expose each inline link as an action.
+        .accessibilityActions {
+            ForEach(Array(piece.text.runs.enumerated()), id: \.offset) { _, run in
+                if let url = run.link {
+                    let label = String(piece.text[run.range].characters)
+                    Button("Open \(label)") { openURL(url) }
+                }
+            }
+        }
     }
 }

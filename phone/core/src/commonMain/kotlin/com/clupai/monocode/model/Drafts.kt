@@ -37,6 +37,7 @@ internal class Drafts(
     private var timer: Job? = null
     private var serial = 0L
     private val drafts = linkedMapOf<String, Message>()
+    private val picks = mutableMapOf<String, DraftPicks>()
     /** Sends without a receipt, by command, in the order they were sent. A refusal keeps its place. */
     private val sends = linkedMapOf<String, Message>()
     var unsent = emptyMap<String, Unsent>()
@@ -76,6 +77,7 @@ internal class Drafts(
     fun reset(next: Path?)
     {
         drafts.clear()
+        picks.clear()
         sends.clear()
         unsent = emptyMap()
         // Queue deletion behind the last write even when renewal reuses the directory.
@@ -84,6 +86,8 @@ internal class Drafts(
     }
 
     fun draft(id: String): String = drafts[id]?.text.orEmpty()
+
+    fun picks(id: String): DraftPicks = picks.getOrPut(id, ::DraftPicks)
 
     fun sending(commandId: String, id: String, text: String, ready: () -> Unit)
     {

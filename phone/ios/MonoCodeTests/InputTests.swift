@@ -69,6 +69,43 @@ nonisolated final class InputTests: XCTestCase {
         XCTAssertEqual(ComposerText.restoring("old", before: " new "), "old\n\n new ")
     }
 
+    @MainActor func testPickUsesTheLiveFieldAndDoesNotSendOrFocus() throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
+        model.openChat(chat: try XCTUnwrap(model.feed.value.earlier.first))
+        let chat = try XCTUnwrap(model.screen.value as? ScreenChat)
+        let state = ComposerState(model: model, chat: chat, feed: TranscriptFeed(tap: nil))
+        let field = UITextView()
+        state.field = field
+        field.text = "Typed"
+        state.textViewDidChange(field)
+        field.text = "Typed more"
+        field.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0))
+        let live = try XCTUnwrap(field.text)
+        let before = model.session.value?.blocks.count
+        state.pick(key: "one", text: "Ship? Today", ticked: true)
+        XCTAssertEqual(state.text, live + "\nShip? Today")
+        XCTAssertEqual(field.text, state.text)
+        XCTAssertEqual(model.draft(sessionId: chat.sessionId), state.text)
+        XCTAssertEqual(model.session.value?.blocks.count, before)
+        XCTAssertFalse(field.isFirstResponder)
+        state.pick(key: "one", text: "Ship? Today", ticked: false)
+        XCTAssertEqual(field.text, live)
+
+        state.pick(key: "one", text: "Ship? Today", ticked: true)
+        state.send()
+        XCTAssertEqual(state.text, "")
+        XCTAssertEqual(state.picks.ticked.value["one"]?.boolValue, true)
+        field.text = "Ship? Today"
+        state.textViewDidChange(field)
+        state.pick(key: "one", text: "Ship? Today", ticked: false)
+        XCTAssertEqual(state.text, "Ship? Today")
+        _ = model.back()
+        state.pick(key: "two", text: "Wait", ticked: true)
+        XCTAssertNil(state.picks.ticked.value["two"])
+        XCTAssertEqual(state.text, "Ship? Today")
+    }
+
     @MainActor func testPicksAndCustomAnswers()
     {
         var answers = QuestionAnswers()

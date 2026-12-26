@@ -3,6 +3,7 @@ import SwiftUI
 
 struct Transcript: UIViewRepresentable {
     let feed: TranscriptFeed
+    let pick: (String, String, Bool) -> Void
     let approve: (ApprovalRow, Decision) -> Void
 
     func makeCoordinator() -> TranscriptFeed
@@ -12,7 +13,8 @@ struct Transcript: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TranscriptView
     {
-        let collection = TranscriptView(replies: feed.replies)
+        let collection = TranscriptView(replies: feed.replies, picks: feed.picks)
+        collection.pick = pick
         collection.decide = { approval, allow in approve(approval, allow ? .allow : .deny) }
         feed.attach(collection)
         return collection
@@ -85,13 +87,16 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     private var dragOffset: CGFloat = 0
     var categoryChanged: (() -> Void)?
     var decide: ((ApprovalRow, Bool) -> Void)?
+    var pick: ((String, String, Bool) -> Void)?
     private let replies: ReplyStatus
+    private let picks: PickStatus
     private let answers = AnswerGuard()
     private var asked: [String] = []
 
-    init(replies: ReplyStatus)
+    init(replies: ReplyStatus, picks: PickStatus = PickStatus())
     {
         self.replies = replies
+        self.picks = picks
         super.init(frame: .zero, collectionViewLayout: transcriptLayout)
         // display() restores its own reading anchor. layoutSubviews() owns
         // following and fold offsets, including intermediate animation frames.
@@ -123,15 +128,18 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     {
         guard let row = rows[id] else { return }
         let open = expanded.contains(id)
-        cell.contentConfiguration = UIHostingConfiguration { [replies] in
+        cell.contentConfiguration = UIHostingConfiguration { [replies, picks] in
             TranscriptRow(row: row, expanded: open) { [weak self] value in
                 self?.beginFold(id: id, expanding: value) ?? {}
             } decide: { [weak self] approval, allow in
                 guard let self, answers.settled else { return }
                 decide?(approval, allow)
+            } pick: { [weak self] key, text, ticked in
+                self?.pick?(key, text, ticked)
             }
             .id(id)
             .environmentObject(replies)
+            .environmentObject(picks)
         }
         .margins(.all, 0)
     }

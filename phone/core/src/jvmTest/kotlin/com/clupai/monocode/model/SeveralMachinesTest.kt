@@ -237,6 +237,19 @@ class SeveralMachinesTest
         assertTrue(File(folder.root, "$second/drafts.json").readText().contains("typed here"))
     }
 
+    @Test fun picksStayWithTheirMachineUntilPairingIsRenewed() = withTwo { phone, _, second ->
+        val (firstId, secondId) = phone.machines.value.map { it.id }
+        val picks = phone.picks("s")
+        picks.pick("a", "Ship", true, "")
+        phone.openMachine(firstId)
+        assertTrue(phone.picks("s").ticked.value.isEmpty())
+        phone.openMachine(secondId)
+        assertSame(picks, phone.picks("s"))
+        phone.pair(second.url, "b".repeat(43), "Phone")
+        awaitIo { !phone.pairingBusy.value }
+        assertTrue(phone.picks("s").ticked.value.isEmpty())
+    }
+
     @Test fun aHalfReadableListOfMachinesDoesNotLoseTheOneOnScreen() = withTwo { phone, _, _ ->
         pauseAndWait(phone)
         store.saved["others"] = "[{"

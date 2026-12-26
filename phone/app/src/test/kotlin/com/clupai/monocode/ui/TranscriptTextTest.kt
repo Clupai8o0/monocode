@@ -1,6 +1,10 @@
 package com.clupai.monocode.ui
 
+import androidx.compose.runtime.mutableStateOf
 import com.clupai.monocode.core.Block
+import com.clupai.monocode.core.Link
+import com.clupai.monocode.model.FakePhoneModel
+import com.clupai.monocode.model.Screen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,6 +61,40 @@ class TranscriptTextTest
         assertTrue(Block("b", "assistant").visible)
         assertTrue(Block("b", "other", "text").visible)
         assertFalse(Block("b", "other", "  ").visible)
+    }
+
+    @Test
+    fun aPickUsesTheLatestTextAndWaitsInTheDraftWhileAway()
+    {
+        val chat = Screen.Chat("p", "s", "Chat")
+        val model = FakePhoneModel(chat, Link.Offline("Away"))
+        val draft = ChatDraft(model, chat, mutableStateOf(""))
+        draft.change("Just typed")
+        draft.pick("a", "Ship?", true)
+        assertEquals("Just typed\nShip?", draft.text)
+        assertEquals(draft.text, model.draft("s"))
+        draft.change(restored("Refused", draft.text))
+        draft.pick("a", "Ship?", false)
+        assertEquals("Refused\n\nJust typed", model.draft("s"))
+        draft.pick("a", "Ship?", true)
+        draft.change("")
+        assertEquals(true, draft.picks.ticked.value["a"])
+        draft.change("Ship?")
+        draft.pick("a", "Ship?", false)
+        assertEquals("Ship?", draft.text)
+    }
+
+    @Test
+    fun aChatSlidingAwayCannotPick()
+    {
+        val chat = Screen.Chat("p", "s", "Chat")
+        val model = FakePhoneModel(chat)
+        val draft = ChatDraft(model, chat, mutableStateOf(""))
+        model.openTab(Screen.Chats)
+        draft.pick("a", "Ship?", true)
+        assertTrue(draft.picks.ticked.value.isEmpty())
+        assertEquals("", draft.text)
+        assertEquals("", model.draft("s"))
     }
 
     @Test

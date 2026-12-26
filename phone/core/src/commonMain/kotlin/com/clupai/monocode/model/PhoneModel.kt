@@ -89,6 +89,7 @@ interface PhoneModel
      * [takeUnsent]. Both are cleared when the pairing changes.
      */
     fun draft(sessionId: String): String
+    fun picks(sessionId: String): DraftPicks
     fun saveDraft(sessionId: String, text: String)
     val unsent: StateFlow<Map<String, Unsent>>
     fun takeUnsent(sessionId: String): String?

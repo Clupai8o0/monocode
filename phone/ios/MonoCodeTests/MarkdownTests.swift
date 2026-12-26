@@ -32,6 +32,18 @@ nonisolated final class MarkdownTests: XCTestCase {
         XCTAssertEqual(rows.map(\.label), ["val x = 1 * 2\nprintln(x)", "Here is code:", "echo hello\n"])
     }
 
+    @MainActor func testTaskUsesTheBlockAndPieceIndexAndKeepsLinks() throws
+    {
+        let source = "- **Ship?**\n  1. [X] Now (recommended): see [review](https://example.com)\n  - [ ] Wait"
+        let rows = MarkdownPiece.parse(source, fonts: RowFonts(category: .large), blockID: "reply")
+        let choice = try XCTUnwrap(rows.dropFirst().first)
+        XCTAssertEqual(choice.kind, .task(depth: 1, checked: true, pick: "Ship? Now: see review",
+                                          key: "reply#1 Ship? Now: see review"))
+        XCTAssertEqual(choice.label, "Now (recommended): see review")
+        XCTAssertEqual(choice.text.runs.compactMap(\.link).map(\.absoluteString), ["https://example.com"])
+        XCTAssertEqual(rows.last?.kind, .task(depth: 1, checked: false, pick: "Ship? Wait", key: "reply#2 Ship? Wait"))
+    }
+
     @MainActor func testLongCodeKeepsEveryLineAndOnlyItsTailChanges()
     {
         let lines = (1...95).map { $0 % 7 == 0 ? "" : "line \($0)" }

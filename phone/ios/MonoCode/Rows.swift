@@ -5,6 +5,7 @@ struct TranscriptRow: View {
     let expanded: Bool
     let beginFold: (Bool) -> () -> Void
     let decide: (ApprovalRow, Bool) -> Void
+    let pick: (String, String, Bool) -> Void
 
     var body: some View {
         content
@@ -33,7 +34,7 @@ struct TranscriptRow: View {
                 }
             }
         case .markdown(let piece):
-            MarkdownText(piece: piece)
+            MarkdownText(piece: piece, pick: pick)
         case .reasoning(let text):
             FoldRow(open: expanded, beginFold: beginFold) {
                 HStack(spacing: 8) {

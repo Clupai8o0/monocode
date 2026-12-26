@@ -64,7 +64,7 @@ import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.ui.Type.semibold
 
 /** Whether [chat] is on screen, and not only sliding away. */
-private fun PhoneModel.shows(chat: Screen.Chat): Boolean
+internal fun PhoneModel.shows(chat: Screen.Chat): Boolean
 {
     val now = screen.value as? Screen.Chat
     return now?.sessionId == chat.sessionId && now.projectId == chat.projectId
@@ -97,8 +97,13 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val feed by model.feed.collectAsState()
     val pending by model.pendingReplies.collectAsState()
     val haptics = LocalHapticFeedback.current
+    val machine = machines.firstOrNull { it.current }
+    val field = key(machine?.id, chat.sessionId) {
+        rememberSaveable { mutableStateOf(model.draft(chat.sessionId)) }
+    }
+    val draft = remember(model, chat, field) { ChatDraft(model, chat, field) }
 
-    val hostName = machines.firstOrNull { it.current }?.name.nonBlank() ?: "This machine"
+    val hostName = machine?.name.nonBlank() ?: "This machine"
     val project = projects?.firstOrNull { it.id == chat.projectId }
     val away = when {
         link is Link.Offline -> hostName
@@ -133,7 +138,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             running = working && away == null,
         ) {
             val folder = session?.let { open -> project?.let(open.meta::folder) }
-            val place = workPlace(feed.projects, machines.firstOrNull { it.current }?.id, chat.projectId, folder)
+            val place = workPlace(feed.projects, machine?.id, chat.projectId, folder)
             if (place != null) {
                 FolderMenu(place.rights, terminal = {
                     if (model.shows(chat)) {
@@ -153,7 +158,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                         Box(Modifier.align(Alignment.Center)) { Spinner(24.dp) }
                     } else {
                         Transcript(blocks, follow, { follow = it }) { block ->
-                            TranscriptRow(block, { canReply(it, question = false) }) { request, decision ->
+                            TranscriptRow(block, draft, { canReply(it, question = false) }) { request, decision ->
                                 if (run != null && model.shows(chat) && guard.settled) {
                                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                                     model.approve(run, request, decision)
@@ -197,7 +202,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             chat = chat,
             session = session,
             closed = away?.let { "$it can't be reached. You can read this chat, but not write in it." },
-            current = { model.shows(chat) },
+            draft = draft,
             sent = { follow = true },
         )
     }

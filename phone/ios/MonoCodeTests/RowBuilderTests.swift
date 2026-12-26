@@ -132,6 +132,24 @@ nonisolated final class RowBuilderTests: XCTestCase {
         XCTAssertEqual(done.changed, ["a#2"])
     }
 
+    @MainActor func testAllBoxesBecomeTappableWhenTheStreamEnds() async
+    {
+        let text = "- Ship?\n  - [ ] Today\n  - [x] Tomorrow\n\nLast paragraph"
+        let pending = input([block("a", "assistant", text, streaming: true)])
+        let first = await builder.build(pending, fonts: fonts, tailOnly: false)
+        let done = await builder.build(input([block("a", "assistant", text)]), fonts: fonts, tailOnly: false)
+        XCTAssertTrue(done.sameIDs)
+        XCTAssertEqual(done.ids, first.ids)
+        XCTAssertEqual(done.changed, ["a#1", "a#2", "a#3"])
+        for id in ["a#1", "a#2"] {
+            guard case .markdown(let before) = first.rows[id]?.content,
+                  case .markdown(let after) = done.rows[id]?.content else { return XCTFail("Missing box") }
+            XCTAssertEqual(before.kind, after.kind)
+            XCTAssertTrue(before.taskStreaming)
+            XCTAssertFalse(after.taskStreaming)
+        }
+    }
+
     @MainActor func testTailFirstThenPrepend() async
     {
         let session = input((0..<50).map { block("b\($0)", "system", "line") })

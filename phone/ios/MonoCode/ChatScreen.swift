@@ -14,7 +14,7 @@ struct ChatScreen: View {
             ChatLinkLine()
             GeometryReader { space in
                 VStack(spacing: 0) {
-                    Transcript(feed: state.feed) { approval, decision in
+                    Transcript(feed: state.feed, pick: state.composer.pick) { approval, decision in
                         guard let run = approval.runID, state.isCurrent else { return }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         state.model.approve(runId: run, requestId: approval.requestID, decision: decision)
@@ -40,6 +40,11 @@ struct ChatScreen: View {
         .background(Mono.background)
         .modifier(ChatBar(header: state.header, projectID: state.chat.projectId))
         .task { await state.collect() }
+        .task {
+            for await ticked in state.composer.picks.ticked {
+                state.feed.picks.ticked = ticked
+            }
+        }
         .task {
             for await pending in state.model.pendingReplies {
                 state.feed.replies.pending = pending
