@@ -186,6 +186,26 @@ describe.runIf(TERMINALS_WORK)("terminals", () => {
     expect(first.data).toMatch(/^line-\d+-a+\r?\n/);
   }, 20_000);
 
+  it("takes a large paste but refuses a full input queue, including during startup", async () => {
+    const part = "x".repeat(32 * 1024);
+    const paste = (id: string, count: number) => {
+      for (let i = 0; i < count; i++) terminals.write("phone", id, part);
+    };
+    const early = terminals.open("phone", place, 80, 24);
+    paste(early.id, 8);
+    expect(() => paste(early.id, 64)).toThrow(/input.*full/i);
+    const retry = () => terminals.write("phone", early.id, part, "writer", 1);
+    expect(retry).toThrow(/input.*full/i);
+    expect(retry).toThrow(/input.*full/i);
+    terminals.close("phone", early.id);
+
+    const { id } = terminals.open("phone", place, 80, 24);
+    terminals.write("phone", id, "stty -echo; echo rea''dy; sleep 30\r");
+    await until(id, /ready\r?\n/);
+    paste(id, 8);
+    expect(() => paste(id, 64)).toThrow(/input.*full/i);
+  });
+
   it("refuses sizes and input that make no sense", () => {
     expect(() => terminals.open("phone", place, 0, 30)).toThrow("size");
     expect(() => terminals.open("phone", place, "80; reboot", 30)).toThrow("size");

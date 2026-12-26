@@ -165,6 +165,10 @@ Taking `full` away, or removing the phone, ends its terminals and running copies
 A phone loses answers often. `git.action`, `projects.clone`, `projects.create` and a new `terminal.open` take a `commandId`:
 asked again with the same one within a day, the machine doesn't do it again but gives the same answer.
 
+`terminal.write {id, data}` may add both `writer` (a random string of 1–64 characters per open terminal) and `seq` (a safe
+integer starting at 1 and increasing by one per new write), and a retry with the same writer and an equal or lower `seq`
+gets `{}` without typing again.
+
 `git.index` answers a `stamp`, and `git.action` with `commitAll` takes it as `stamp`. If the branch or a file changed in
 between, nothing is committed.
 

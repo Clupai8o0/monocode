@@ -248,6 +248,28 @@ it("never hands the window what a removed phone asked for", async () => {
   await second;
 });
 
+it.each(["chat", "clients", "folder", "link"])("checks %s access again before handing a command to the window", async (change) => {
+  const { window, phone, folder, store } = setup();
+  const [{ id }] = store.devices();
+  const cwd = folder(change === "clients" ? "Documents/projects/upwork/acme" : "shop");
+  if (change === "clients") await window("phones.allow", { id, clients: true });
+  if (change === "link") store.setHiddenFolders([folder("private")]);
+  await window("node.publish", shared(cwd));
+  const answer = phone("commands.dispatch", {
+    type: "send", commandId: "waiting", sessionId: "node:here:chat", text: "hi",
+  }).catch((error: Error) => error.message);
+  if (change === "link") {
+    rmSync(cwd, { recursive: true });
+    symlinkSync(folder("private"), cwd);
+  } else if (change === "folder") {
+    store.setHiddenFolders([cwd]);
+  } else {
+    store.setPhoneRights(id, change === "chat" ? [] : ["chat"]);
+  }
+  expect((await window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toEqual([]);
+  expect(await answer).toContain("no longer allowed");
+});
+
 it("never makes a project of a client's folder", async () => {
   const { window, folder, store, directory, engine } = setup();
   const client = folder("Documents/projects/upwork/acme");
@@ -312,6 +334,111 @@ it("shows the window's client chats only to a phone that may see them, until it 
   await expect(as(first.id)("files.list", { projectId: list.projects[0].id, path: "" })).rejects.toThrow("Project is not registered");
   expect(await next.window("node.publish", shared(client))).toEqual({ need: [] });
   expect(next.engine.mirror.windowChats()).toEqual([]);
+});
+
+it("records a step before starting it and warns if the engine stopped before recording the answer", async () => {
+  const { window, folder, engine, restart } = setup();
+  const { id: projectId } = await window("projects.open", { cwd: folder("shop") });
+  const step = { projectId, action: "discardAll", commandId: "tap" };
+  let finish!: () => void;
+  vi.spyOn(engine, "withIdleProject").mockImplementation(() => new Promise<void>((done) => { finish = done; }));
+  const running = window("git.action", step);
+  await setImmediate();
+  const next = await restart();
+  const run = vi.spyOn(next.engine, "withIdleProject").mockResolvedValue(undefined);
+  const retry = next.window("git.action", step);
+  finish();
+  await expect(retry).rejects.toThrow(/may already have been done.*look.*before trying again/i);
+  await running;
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("checks a saved answer against what the phone can see after a restart", async () => {
+  const { window, phone, store, folder, restart } = setup();
+  const [{ id }] = store.devices();
+  await window("phones.allow", { id, allow: ["full"] });
+  const step = { folder: folder("work"), name: "app", commandId: "tap" };
+  const made = await phone("projects.create", step);
+  const next = await restart();
+  const again = next.as(() => store.phone({ id }));
+  store.setHiddenFolders([made.cwd]);
+  await expect(again("projects.create", step)).rejects.toThrow("Folder not found on this machine");
+  store.setHiddenFolders([]);
+  expect(await again("projects.create", step)).toEqual(made);
+});
+
+it("replays a long Git error after a restart without exposing the tail of a hidden one", async () => {
+  const { window, engine, folder, restart, store, phone } = setup();
+  const [{ id }] = store.devices();
+  store.setPhoneRights(id, ["edit"]);
+  const { id: projectId } = await window("projects.open", { cwd: folder("shop") });
+  const step = { projectId, action: "stageAll" };
+  const hidden = folder("hidden");
+  const message = "x".repeat(20_000) + "File is locked";
+  vi.spyOn(engine, "withIdleProject").mockRejectedValueOnce(new Error(`${hidden}/${message.repeat(2)}`))
+    .mockRejectedValueOnce(new Error(message));
+  store.setHiddenFolders([hidden]);
+  const ask = (call: typeof phone, commandId: string) => call("git.action", { ...step, commandId })
+    .catch((error: Error) => error.message);
+  const refused = "This didn't work. The computer can show why";
+  expect(await ask(phone, "private")).toEqual(refused);
+  expect(await ask(phone, "long")).toEqual(message);
+  const next = await restart();
+  const again = next.as(() => store.phone({ id }));
+  expect(await ask(again, "private")).toEqual(refused);
+  expect(await ask(again, "long")).toEqual(message);
+});
+
+it("sweeps successful and failed steps together after a day and leaves chat receipts alone", async () => {
+  const { window, store, engine } = setup();
+  const chat = { commandId: "tap", sessionId: "chat", revision: 1 };
+  store.recordReceipt("signature", chat);
+  const create = vi.spyOn(engine.sources, "create").mockResolvedValue({ id: "made" })
+    .mockRejectedValueOnce(new Error("Taken"));
+  vi.useFakeTimers();
+  const before = vi.getTimerCount();
+  const ask = (commandId: string) => window("projects.create", { commandId });
+  await expect(ask("tap")).rejects.toThrow("Taken");
+  for (let i = 0; i < 4; i++) await ask(String(i));
+  expect(vi.getTimerCount() - before).toBeLessThanOrEqual(1);
+  vi.setSystemTime(Date.now() + 24 * 3600_000 - 1);
+  await expect(ask("tap")).rejects.toThrow("Taken");
+  vi.setSystemTime(Date.now() + 1);
+  expect(await ask("tap")).toEqual({ id: "made" });
+  expect(create).toHaveBeenCalledTimes(6);
+  expect(store.receipt("tap", "signature")).toEqual(chat);
+  expect(store.db.prepare("SELECT count(*) AS n FROM receipts").get()!.n).toBe(2);
+});
+
+it("types each terminal write once per writer and still takes unnumbered input", async () => {
+  vi.stubEnv("SHELL", "/bin/sh");
+  const { window, phone, folder, store } = setup();
+  vi.unstubAllEnvs();
+  await window("phones.allow", { id: store.devices()[0].id, allow: ["full"] });
+  const project = await window("projects.open", { cwd: folder("shop") });
+  const open = { projectId: project.id, cols: 80, rows: 24, commandId: "open" };
+  const { id } = await phone("terminal.open", open);
+  expect((await phone("terminal.open", open)).id).toBe(id);
+  expect(store.db.prepare("SELECT count(*) AS n FROM receipts").get()!.n).toBe(0);
+  const write = (data: string, writer?: unknown, seq?: unknown) => phone("terminal.write", { id, data, writer, seq });
+  await write("echo typed-$((0", "first", 1);
+  await write("+1", "first", 2);
+  expect(await write("+1", "first", 2)).toEqual({});
+  await write("+2", "first", 1);
+  await write("+4", "next", 1);
+  await write("))\r");
+  let text = "";
+  for (let from = 0; !/typed-\d+/.test(text);) {
+    const news = await phone("terminal.read", { id, from, timeoutMs: 5_000 });
+    text += news.data;
+    from = news.next;
+    if (news.ended || !news.data) break;
+  }
+  expect(text).toContain("typed-5");
+  for (const [writer, seq] of [["a"], [undefined, 1], ["", 1], ["a".repeat(65), 1], [42, 1],
+    ["a", null], ["a", 0], ["a", 1.5], ["a", Number.MAX_SAFE_INTEGER + 1]]) {
+    await expect(write("x", writer, seq)).rejects.toThrow("Invalid request");
+  }
 });
 
 it("manages phones for the window", async () => {

@@ -14,6 +14,7 @@ const KEEP = 256 * 1024;
 /** Most output in one answer, so a flood stays readable on mobile data. */
 const MAX_READ = 64 * 1024;
 const MAX_WRITE = 64 * 1024;
+const MAX_QUEUED_BYTES = 1024 * 1024;
 const MAX_WAIT_MS = 25_000;
 const MAX_PER_DEVICE = 6;
 /** Output comes in bits. A short wait makes one answer of them. */
@@ -21,14 +22,15 @@ const GATHER_MS = 8;
 /** A terminal nobody typed into or read, and that printed nothing, for this long is not in use. */
 export const TERMINAL_QUIET_MS = 30 * 60_000;
 
+export class TerminalInputFull extends Error {}
+
 type Open = Omit<HostTerminal, "length"> & {
   device: string;
   child: ChildProcessWithoutNullStreams;
   /** Empty until the terminal says which one it is. */
   tty: string;
   size: string;
-  /** Typed before that. Its echo would come before the name. */
-  early: string;
+  lastWrite?: { writer: string; seq: number };
   /** What is kept, and where in all output it starts. */
   text: string;
   start: number;
@@ -111,9 +113,11 @@ export class Terminals {
     const child = spawn("/bin/sh", ["-c", `cat | { ${script}; kill 0; }`, "sh", inside], {
       cwd: place.cwd, env: shellEnv(this.shell), stdio: "pipe", detached: true,
     });
+    // Hold input until the terminal's name arrives, or its echo could come first.
+    child.stdin.cork();
     const terminal: Open = {
       id: randomUUID(), ...place, startedAt: Date.now(), ended: false,
-      device, child, tty: "", size: `${wide} ${high}`, early: "", text: "", start: 0, wake: new Set(),
+      device, child, tty: "", size: `${wide} ${high}`, text: "", start: 0, wake: new Set(),
       usedAt: this.now(),
     };
     this.all.set(terminal.id, terminal);
@@ -128,7 +132,7 @@ export class Terminals {
         if (end < 0 && first.length < 1024) return;
         terminal.tty = first.slice(0, end).match(/\/dev\/[\w/]+/)?.[0] ?? "unknown";
         text = first.slice(end + 1);
-        if (terminal.early) child.stdin.write(terminal.early);
+        child.stdin.uncork();
         if (terminal.size !== `${wide} ${high}`) void this.fit(terminal);
       }
       this.add(terminal, text);
@@ -156,16 +160,27 @@ export class Terminals {
     return this.show(this.own(device, id));
   }
 
-  write(device: string, id: unknown, data: unknown): void {
+  write(device: string, id: unknown, data: unknown, writer?: unknown, seq?: unknown): void {
     const terminal = this.own(device, id);
-    if (typeof data !== "string" || !data || data.length > MAX_WRITE) throw new Error("Invalid terminal input");
-    if (terminal.ended) throw new Error("This terminal has ended");
-    terminal.usedAt = this.now();
-    if (terminal.tty) {
-      terminal.child.stdin.write(data);
-    } else if (terminal.early.length + data.length <= MAX_WRITE) {
-      terminal.early += data;
+    let next: Open["lastWrite"];
+    if (writer !== undefined || seq !== undefined) {
+      if (typeof writer !== "string" || !writer || writer.length > 64 ||
+        typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
+        throw new Error("Invalid request");
+      }
+      if (terminal.lastWrite?.writer === writer && seq <= terminal.lastWrite.seq) return;
+      next = { writer, seq };
     }
+    if (typeof data !== "string" || !data || data.length > MAX_WRITE) throw new Error("Invalid terminal input");
+    const { stdin } = terminal.child;
+    if (terminal.ended || !stdin.writable) throw new Error("This terminal has ended");
+    const bytes = Buffer.from(data);
+    if (stdin.writableLength + bytes.length > MAX_QUEUED_BYTES) {
+      throw new TerminalInputFull("Terminal input is full. Wait for the program to read it, then try again");
+    }
+    stdin.write(bytes);
+    if (next) terminal.lastWrite = next;
+    terminal.usedAt = this.now();
   }
 
   async resize(device: string, id: unknown, cols: unknown, rows: unknown): Promise<void> {

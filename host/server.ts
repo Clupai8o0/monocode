@@ -4,6 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { hostname, homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -34,7 +35,7 @@ import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWo
 import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
 import type { SourceLimits } from "./project-sources";
-import { TERMINALS_WORK } from "./terminals";
+import { TerminalInputFull, TERMINALS_WORK } from "./terminals";
 import {
   createHostBranch,
   hostBranches,
@@ -47,6 +48,7 @@ import {
 } from "./git-worktrees";
 import {
   createHostPath,
+  GitActionError,
   hostFileDiff,
   hostGitAction,
   hostGitIndex,
@@ -106,6 +108,10 @@ const MAX_BODY = 16 * 1024 * 1024;
 /** For how long a phone can ask again for an answer that got lost. It can be in a pocket for most of a day. */
 const KEEP_ANSWER_MS = 24 * 3600_000;
 const KEEP_ANSWERS = 200;
+// Chat command IDs cannot contain a NUL. These receipts use signature for their expiry.
+const STEP_PREFIX = "\0step:";
+const UNSURE = JSON.stringify({ error: "This may already have been done. Look at the project before trying again" });
+const MAX_ANSWER_BYTES = 32 * 1024;
 const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel[]>> = {
   codex: discoverCodexModels,
   claude: discoverClaudeModels,
@@ -329,22 +335,73 @@ export function createHostRpc(
   };
   /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice.
    * `about` is part of it, so an id can't bring back the answer of another request. */
-  const steps = new Map<string, { device: string; over?: true; answer: Promise<unknown> }>();
-  const once = (device: string, about: unknown[], id: unknown, run: () => Promise<unknown>): Promise<unknown> => {
-    if (id === undefined) return run();
+  const steps = new Map<string, { device: string; expires: number; answer: Promise<unknown> }>();
+  let nextSweep = 0;
+  const once = (
+    { id: device, rights }: HostDevice, about: unknown[], id: unknown, run: () => Promise<unknown>,
+  ): Promise<unknown> => {
+    const durable = about[0] !== "terminal.open";
+    const start = () => run().catch((error) => {
+      if (!durable || !(error instanceof Error)) throw error;
+      // A partial error could lose the path that tells trimError to hide it.
+      const message = rights && error instanceof GitActionError ? error.output : error.message;
+      if (Buffer.byteLength(JSON.stringify({ error: message })) > MAX_ANSWER_BYTES) {
+        throw new Error("This didn't work. The computer can show why");
+      }
+      // A sliced or trimmed string can keep all of Git's output alive in the cache.
+      if (error instanceof GitActionError) throw new Error(Buffer.from(message, "utf16le").toString("utf16le"));
+      throw error;
+    });
+    if (id === undefined) return rights ? start() : run();
     if (typeof id !== "string" || !id || id.length > 64) throw new Error("Invalid request");
-    const key = JSON.stringify([device, ...about, id]);
+    const key = STEP_PREFIX + createHash("sha256").update(JSON.stringify([device, ...about, id])).digest("hex");
+    const now = Date.now();
     const known = steps.get(key);
-    if (known) return known.answer;
-    const step: { device: string; over?: true; answer: Promise<unknown> } = { device, answer: run() };
+    if (known && known.expires > now) return known.answer;
+    const { db } = engine.store;
+    const until = now + KEEP_ANSWER_MS;
+    if (durable) {
+      // Sweep on demand so no timer holds on to a stopped engine.
+      if (now >= nextSweep) {
+        db.prepare("DELETE FROM receipts WHERE id >= ? AND id < ? AND CAST(signature AS INTEGER) <= ?")
+          .run(STEP_PREFIX, STEP_PREFIX + "\uffff", now);
+        nextSweep = now + 3600_000;
+      }
+      // Claim the step before it can change anything. Only an expired claim can be replaced.
+      const claimed = db.prepare(`INSERT INTO receipts VALUES (?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, receipt=excluded.receipt
+        WHERE CAST(signature AS INTEGER) <= ?`).run(key, until, UNSURE, now);
+      if (!claimed.changes) {
+        const row = db.prepare("SELECT receipt FROM receipts WHERE id=?").get(key)!;
+        const saved = JSON.parse(String(row.receipt));
+        if (saved.error !== undefined) throw new Error(saved.error);
+        return Promise.resolve(saved.result);
+      }
+    }
+    const step = { device, expires: Infinity, answer: start() };
     steps.set(key, step);
-    const over = () => {
-      step.over = true;
-      setTimeout(() => steps.delete(key), KEEP_ANSWER_MS).unref();
-      const old = [...steps].filter(([, one]) => one.over && one.device === device);
-      for (const [one] of old.slice(0, -KEEP_ANSWERS)) steps.delete(one);
+    const over = (answer: { result: unknown } | { error: string }) => {
+      const finished = Date.now();
+      step.expires = finished + KEEP_ANSWER_MS;
+      if (durable) {
+        try {
+          const text = JSON.stringify(answer);
+          db.prepare("UPDATE receipts SET signature=?, receipt=? WHERE id=? AND signature=?")
+            .run(step.expires, Buffer.byteLength(text) <= MAX_ANSWER_BYTES ? text : UNSURE, key, until);
+        } catch {
+          // The first receipt still prevents a retry from repeating the action.
+        }
+      }
+      const old: string[] = [];
+      for (const [key, one] of steps) {
+        if (one.expires <= finished) steps.delete(key);
+        else if (one.device === device && one.expires !== Infinity) old.push(key);
+      }
+      for (const key of old.slice(0, -KEEP_ANSWERS)) steps.delete(key);
     };
-    step.answer.then(over, over);
+    step.answer.then((result) => over({ result }), (error) => over({
+      error: error instanceof Error ? error.message : "Host request failed",
+    }));
     return step.answer;
   };
 
@@ -559,7 +616,7 @@ export function createHostRpc(
           [...engine.store.projects(), ...engine.store.windowProjects()].map(({ cwd }) => cwd), () => current() ?? NO_LIMITS);
         break;
       case "projects.clone":
-        result = await once(device.id, [method, params.projectId], params.commandId, () => engine.sources.clone(
+        result = await once(device, [method, params.projectId], params.commandId, () => engine.sources.clone(
           device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS));
         break;
       case "projects.clones":
@@ -570,12 +627,12 @@ export function createHostRpc(
         result = engine.sources.clones(device.id);
         break;
       case "projects.create":
-        result = await once(device.id, [method, params.projectId], params.commandId, () => engine.sources.create(
+        result = await once(device, [method, params.projectId], params.commandId, () => engine.sources.create(
           { folder: params.folder, name: params.name }, access ?? NO_LIMITS));
         break;
       case "terminal.open": {
         const project = engine.store.project(String(params.projectId ?? ""));
-        result = await once(device.id, [method, params.projectId], params.commandId, async () => {
+        result = await once(device, [method, params.projectId], params.commandId, async () => {
           const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
           return engine.terminals.open(
             device.id, { projectId: project.id, cwd }, params.cols, params.rows, params.reuse === true);
@@ -600,9 +657,13 @@ export function createHostRpc(
           result = current()?.hides(cwd) ? { data: "", next: Number(params.from), ended: true } : news;
           break;
         }
-        if (method === "terminal.write") engine.terminals.write(device.id, params.id, params.data);
-        else if (method === "terminal.resize") await engine.terminals.resize(device.id, params.id, params.cols, params.rows);
-        else engine.terminals.close(device.id, params.id);
+        if (method === "terminal.write") {
+          engine.terminals.write(device.id, params.id, params.data, params.writer, params.seq);
+        } else if (method === "terminal.resize") {
+          await engine.terminals.resize(device.id, params.id, params.cols, params.rows);
+        } else {
+          engine.terminals.close(device.id, params.id);
+        }
         result = {};
         break;
       }
@@ -748,7 +809,19 @@ export function createHostRpc(
       case "commands.dispatch":
         if ((typeof params.sessionId === "string" && params.sessionId.startsWith("node:")) ||
           (params.type === "create" && typeof params.projectId === "string" && params.projectId.startsWith("node:"))) {
-          result = await engine.mirror.dispatch(params, () => !!caller.device());
+          result = await engine.mirror.dispatch(params, () => {
+            try {
+              const now = caller.device();
+              if (!now) return false;
+              if (now.rights) {
+                // A link may lead somewhere else even when the list of hidden folders hasn't changed.
+                new PhoneAccess(engine.store, engine.mirror, now.rights).check("commands.dispatch", params);
+              }
+              return true;
+            } catch {
+              return false;
+            }
+          });
           break;
         }
         // A new chat may only use a harness this host found at startup;
@@ -968,7 +1041,7 @@ export function createHostRpc(
           params.action === "commitAll" ? params.stamp : params.content);
         // These two leave the folder as it is, so nobody has to wait for them.
         const shares = params.action === "push" || params.action === "createPr";
-        result = await once(device.id, [method, params.projectId], params.commandId, async () => {
+        result = await once(device, [method, params.projectId], params.commandId, async () => {
           const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
           return (await (shares
             ? engine.whileBusy(() => act(cwd))
@@ -1037,7 +1110,7 @@ export function createHostRpc(
     } catch (error) {
       const message = error instanceof Error ? error.message : "Host request failed";
       return {
-        status: error instanceof NotAllowed ? 403 : 400,
+        status: error instanceof NotAllowed ? 403 : error instanceof TerminalInputFull ? 503 : 400,
         body: JSON.stringify({ error: current()?.trimError(message) ?? message }),
       };
     }

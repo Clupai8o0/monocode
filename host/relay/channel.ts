@@ -247,10 +247,21 @@ export class PhoneChannel {
       request = { parts: [], size: 0 };
       this.incoming.set(stream, request);
     }
+    const offset = request.size % PART_BYTES;
     request.size += payload.length;
     this.half += payload.length;
     if (request.size > MAX_REQUEST || this.half > MAX_HALF) throw new Ended(Close.tooLarge);
-    if (payload.length) request.parts.push(payload);
+    // Even one-byte parts should take only one buffer per 32 KiB.
+    if (!offset && (last || payload.length === PART_BYTES)) {
+      request.parts.push(payload);
+    } else if (payload.length) {
+      const copied = offset ? payload.copy(request.parts.at(-1)!, offset) : 0;
+      if (copied < payload.length) {
+        const part = Buffer.alloc(PART_BYTES);
+        payload.copy(part, 0, copied);
+        request.parts.push(part);
+      }
+    }
     this.received += payload.length;
     if (this.received >= ACK_BYTES) {
       const bytes = Buffer.alloc(4);
@@ -261,7 +272,7 @@ export class PhoneChannel {
     if (!last) return;
     this.incoming.delete(stream);
     this.half -= request.size;
-    void this.answer(stream, Buffer.concat(request.parts));
+    void this.answer(stream, Buffer.concat(request.parts, request.size));
   }
 
   private async answer(stream: number, body: Buffer): Promise<void> {

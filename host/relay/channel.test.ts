@@ -166,6 +166,22 @@ it("carries long requests and answers whole, in parts that wait for the phone", 
   expect(channel.phone).toBeDefined();
 });
 
+it("packs tiny request parts together without losing bytes at a part boundary", async () => {
+  const rpc = vi.fn(async () => ({ status: 200, body: "{}" }));
+  const { phone, channel, closed } = machine(rpc).known();
+  phone.start();
+  phone.record(Kind.request, 1, Buffer.from("{\"method\":\""));
+  const byte = Buffer.from("x");
+  for (let i = 0; i < 1024; i++) phone.record(Kind.request, 1, byte);
+  phone.record(Kind.request, 1, Buffer.alloc(PART_BYTES, "y"));
+  expect(channel["incoming"].get(1)!.parts).toHaveLength(2);
+  phone.record(Kind.requestEnd, 1, Buffer.from("\"}"));
+  await tick();
+  expect(closed).toEqual([]);
+  expect(rpc).toHaveBeenCalledWith({ method: "x".repeat(1024) + "y".repeat(PART_BYTES) },
+    expect.anything(), expect.anything());
+});
+
 it("lets a short answer pass a long one", async () => {
   const { known } = machine(async (input) => ({ status: 200, body: JSON.stringify({ result: "x".repeat(input.method === "long" ? 2_000_000 : 3) }) }));
   const { phone } = known();

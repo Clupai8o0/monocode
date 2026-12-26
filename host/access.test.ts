@@ -200,6 +200,65 @@ it("knows a hidden repository however its address is written", async () => {
   expect(clone).toHaveBeenCalledTimes(written.length);
 });
 
+it("never repeats a discard after the phone fills the answer cache or the host reopens its database", async () => {
+  const { directory, engine, repo, phone } = setup();
+  const { path } = repo("work");
+  const { id: projectId } = await engine.openProject(path);
+  const { call, device } = phone();
+  const params = { projectId, action: "discardAll", commandId: "discard" };
+  const note = join(path, "note.txt");
+  writeFileSync(note, "discard me");
+  expect(await call("git.action", params)).toEqual({ status: 200, result: null });
+  expect(readFileSync(note, "utf8")).toBe("hello");
+  writeFileSync(note, "keep me");
+  for (let i = 0; i < 200; i++) {
+    expect((await call("projects.create", { commandId: String(i) })).status).toBe(400);
+  }
+  expect(await call("git.action", params)).toEqual({ status: 200, result: null });
+  expect(readFileSync(note, "utf8")).toBe("keep me");
+
+  const store = new HostStore(join(directory, "host.db"));
+  const next = new HostEngine(store, {});
+  try {
+    const answer = await createHostRpc(next, [])(
+      { version: 1, environmentId: store.environmentId, method: "git.action", params },
+      { device: () => store.phone({ id: device.id }) }, new AbortController().signal,
+    );
+    expect(JSON.parse(answer.body)).toEqual({ result: null });
+    expect(readFileSync(note, "utf8")).toBe("keep me");
+  } finally {
+    await next.close();
+    store.close();
+  }
+});
+
+it.skipIf(process.platform === "win32")("checks the whole Git hook error before replaying it to a phone", async () => {
+  const { engine, repo, phone, folder, store } = setup();
+  const { path, git } = repo("work");
+  const { id: projectId } = await engine.openProject(path);
+  const hidden = folder("hidden");
+  const hooks = folder("hooks");
+  git("config", "core.hooksPath", hooks);
+  git("config", "user.name", "test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(hooks, "pre-commit"), `#!/bin/sh\necho '${hidden}'\necho '${"x".repeat(5000)}private details'\nexit 1\n`,
+    { mode: 0o755 });
+  writeFileSync(join(path, "note.txt"), "changed");
+  git("add", "note.txt");
+  const { call } = phone();
+  const step = { projectId, action: "commit", message: "check", commandId: "commit" };
+  expect((await call("git.action", step)).error).toContain("private details");
+  store.setHiddenFolders([hidden]);
+  expect((await call("git.action", step)).error).toBe("This didn't work. The computer can show why");
+  expect((await call("git.action", { ...step, commandId: undefined })).error)
+    .toBe("This didn't work. The computer can show why");
+  const desktop = await createHostRpc(engine, [])(
+    { version: 1, environmentId: store.environmentId, method: "git.action", params: step },
+    { device: () => ({ id: "window", name: "Window" }) }, new AbortController().signal,
+  );
+  expect(JSON.parse(desktop.body).error).toHaveLength(4_000);
+});
+
 it("starts one copy for one tap, also when it is asked again", async () => {
   const { engine, folder, phone } = setup();
   const work = folder("work");
@@ -251,6 +310,16 @@ it("knows a hidden folder by every path that leads to it", async () => {
     expect(engine.store.project(id).cwd).toBe(around.path);
     expect((await call("files.list", { projectId: id })).status).toBe(403);
   }
+});
+
+it("tells the phone to retry when the terminal input queue is full", async () => {
+  const { engine, folder, phone } = setup();
+  const { device, call } = phone();
+  const { id } = engine.terminals.open(device.id, { projectId: "p", cwd: folder("app") }, 80, 24);
+  const part = "x".repeat(32 * 1024);
+  for (let i = 0; i < 32; i++) engine.terminals.write(device.id, id, part);
+  expect(await call("terminal.write", { id, data: "x", writer: "phone", seq: 1 }))
+    .toEqual({ status: 503, error: expect.stringMatching(/input.*full/i) });
 });
 
 it("keeps a terminal to its phone, for as long as that one may have it", async () => {

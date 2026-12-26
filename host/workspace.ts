@@ -82,6 +82,13 @@ async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024, ti
   ).stdout;
 }
 
+/** Keep the complete diagnostic for the phone's hidden-folder check. */
+export class GitActionError extends Error {
+  constructor(readonly output: string) {
+    super(output.slice(-4_000));
+  }
+}
+
 /** A step whose failure a person reads. Node's own message holds the whole
  * command, and with it what was written about the commit. */
 async function said<T>(step: Promise<T>): Promise<T> {
@@ -96,7 +103,7 @@ async function said<T>(step: Promise<T>): Promise<T> {
     }
     // "nothing to commit" is an answer to git, not an error.
     const words = stderr?.trim() || stdout?.trim() || (error instanceof Error ? error.message : String(error));
-    throw new Error(words.slice(-4_000));
+    throw new GitActionError(words);
   }
 }
 
