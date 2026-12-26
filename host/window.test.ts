@@ -302,7 +302,9 @@ it("shows the window's client chats only to a phone that may see them, until it 
   await as(first.id)("terminal.write", { id: terminal, data: "echo secret\n" });
   while (next.engine.terminals.find(first.id, terminal).length === from) await setImmediate();
   // Something was said already, and the read only waits for the rest of it.
+  const restarted = vi.spyOn(next.link, "restart");
   await next.window("phones.allow", { id: first.id, clients: false });
+  expect(restarted.mock.calls).toEqual([[first.id]]);
   expect(await output).toEqual({ data: "", next: from, ended: true });
   expect(next.engine.terminals.devices()).toEqual([]);
   expect((await as(first.id)("chats.list"))).toMatchObject({ projects: [], ids: [] });

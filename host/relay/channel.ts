@@ -143,6 +143,11 @@ export class PhoneChannel {
     this.bye("revoked");
   }
 
+  /** Drops what is still on its way to this phone. It connects again by itself. */
+  restart(): void {
+    this.finish(Close.silent);
+  }
+
   private finish(code: number): void {
     if (this.ended) return;
     this.end();

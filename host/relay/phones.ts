@@ -105,6 +105,7 @@ export function answerPhones(
       const rights = allow === undefined ? known : parseRights((allow as unknown[]).join(","));
       const sees = clients ?? known.includes("clients");
       store.setPhoneRights(id, [...rights.filter((right) => right !== "clients"), ...(sees ? ["clients" as const] : [])]);
+      if (!sees && known.includes("clients")) link.restart(id);
       break;
     }
     case "phones.offer":

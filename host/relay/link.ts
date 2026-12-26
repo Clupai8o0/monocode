@@ -106,6 +106,11 @@ export class RelayLink {
     };
   }
 
+  /** For a phone that may see less from now on: an answer that still waits for it is not sent any more. */
+  restart(phone: string): void {
+    for (const channel of [...this.channels.values()]) if (channel.phone?.id === phone) channel.restart();
+  }
+
   /** A new code for one phone, as the link its QR holds. */
   code(rights: readonly PhoneRight[]): { link: string; secret: string; expiresAt: number; lasts: number } {
     this.reload();

@@ -49,7 +49,7 @@ and closes the room's phones with 4410. When a machine disconnects, its phones a
 | 4401 | phone | The machine doesn't know this phone (it says so under the seal first, section 5) |
 | 4403 | phone | The code was used or has expired |
 | 4404 | phone | No machine in this room now. The reason text is when it was last there (ms since 1970, decimal), or empty. An unknown room gets the same answer, with an empty reason |
-| 4408 | phone | The machine closed it for being silent or too slow to start |
+| 4408 | phone | The machine closed it for being silent or too slow to start, or because the phone may see less now. Connect again |
 | 4409 | machine | Replaced by a newer connection with the same room secret |
 | 4410 | phone | The machine disconnected. Try again |
 | 4413 | either | Message too large |
@@ -157,7 +157,7 @@ Every phone can read chats. The rest are rights, set when the code is made and c
 | `clients` | see this machine's client projects. `full` doesn't include it |
 
 Client projects are those under `~/Documents/projects/upwork`. Without `clients` they are not there for the phone, whatever it asks.
-`phones.allow {id, clients}` switches it, and `phones.allow {id, allow}` leaves it as it is. A folder hidden by hand stays hidden with it too. Each machine has its own switch: a code passed on (section 8) never has it, and a
+`phones.allow {id, clients}` switches it, and `phones.allow {id, allow}` leaves it as it is. Switching it off also closes the phone's connection (4408), so an answer still on its way stops; the phone connects again. A folder hidden by hand stays hidden with it too. Each machine has its own switch: a code passed on (section 8) never has it, and a
 MonoCode window shares client chats only with the engine on its own computer.
 
 Taking `full` away, or removing the phone, ends its terminals and running copies.

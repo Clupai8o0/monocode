@@ -322,3 +322,19 @@ it("ends a phone that never starts, or goes silent", () => {
   vi.advanceTimersByTime(10_000);
   expect(closed).toEqual([Close.silent]);
 });
+
+it("drops what still waits for a phone when it has to connect again", async () => {
+  const { known } = machine(async () => ({ status: 200, body: JSON.stringify({ result: "x".repeat(2 * WINDOW_BYTES) }) }));
+  const { phone, channel, sent, closed } = known();
+  phone.start();
+  phone.silent = true;
+  void phone.send({ method: "long" });
+  await tick();
+  const before = sent.length;
+  channel.restart();
+  phone.silent = false;
+  phone.acknowledge();
+  await tick();
+  expect(sent).toHaveLength(before);
+  expect(closed).toEqual([Close.silent]);
+});
