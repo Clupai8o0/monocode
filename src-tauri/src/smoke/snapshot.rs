@@ -42,6 +42,10 @@ pub(super) fn ignore_occlusion(platform_webview: &tauri::webview::PlatformWebvie
         let webview = &*platform_webview.inner().cast::<WKWebView>();
         if webview.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
             let _: () = msg_send![webview, _setWindowOcclusionDetectionEnabled: false];
+            // WebKit may have called the page hidden already, and only looks again
+            // when the view changes. Hiding and showing it makes it look.
+            let _: () = msg_send![webview, setHidden: true];
+            let _: () = msg_send![webview, setHidden: false];
         } else {
             eprintln!("[monocode] this WebKit stops drawing covered smoke windows");
         }
