@@ -135,11 +135,11 @@ fn price(model: &str) -> Option<(f64, f64, f64)> {
         "claude-fable-5-2" => (8., 40., 0.20),
         "claude-fable-5-1" => (10., 50., 0.25),
         "claude-fable-5" => (10., 50., 1.),
-        "claude-opus-5-5" => (4., 20., 0.20),
+        "claude-opus-5-6" | "claude-opus-5-5" => (4., 20., 0.20),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => {
             (5., 25., 0.5)
         }
-        "claude-sonnet-5-5" => (2., 10., 0.10),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => (2., 10., 0.10),
         "claude-sonnet-5" => (2., 10., 0.2),
         "claude-sonnet-4-6" => (3., 15., 0.3),
         "claude-haiku-5-5" => (0.1, 0.5, 0.01),
@@ -1585,6 +1585,28 @@ mod tests {
         );
         assert_eq!(row.usd, Some(37.2));
         assert_eq!(row.saved_usd, 3.8);
+    }
+
+    #[test]
+    fn prices_the_5_6_models() {
+        let h = home();
+        let usage = json!({
+            "input_tokens":1000000,"output_tokens":1000000,"cache_read_input_tokens":1000000,
+            "cache_creation":{"ephemeral_5m_input_tokens":1000000,"ephemeral_1h_input_tokens":1000000}
+        });
+        let lines =
+            line("a", "claude-opus-5-6", usage.clone()) + &line("b", "claude-sonnet-5-6", usage);
+        put(&h, MAIN, &lines);
+        let r = scan(&h, &mut CostCache::default());
+        assert!(r.unpriced.is_empty());
+        let usd = |model: &str| r.rows.iter().find(|r| r.model == model).unwrap().usd;
+        // Input, output, cache read, 5 minute write and 1 hour write, in that order.
+        for (model, want) in [
+            ("claude-opus-5-6", 4. + 20. + 0.2 + 5. + 8.),
+            ("claude-sonnet-5-6", 2. + 10. + 0.1 + 2.5 + 4.),
+        ] {
+            assert!((usd(model).unwrap() - want).abs() < 1e-9, "{model}");
+        }
     }
 
     #[test]
