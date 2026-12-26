@@ -9,6 +9,8 @@ import { codeShown, inTurn } from "./codeTurns";
 type Ask = <T>(machineId: string, method: string, params: object) => Promise<T>;
 type Phone = HostPhones["phones"][number];
 type Seen = { room: string; at: number };
+type Snapshot = HostPhones & { sent: number };
+type Removal = { from: string; clue: HostPhoneRemoval };
 
 /** A computer that can't take phones now is left alone this long. */
 const REST = 2 * 60_000;
@@ -27,6 +29,8 @@ const TRIES = 10;
  */
 export class PhoneMachines {
   private readonly rooms = new Map<string, Seen>();
+  /** Missing rooms need a fresh look. An empty list means there is nothing to do. */
+  private readonly queues = new Map<string, { rooms?: string[] }>();
   private readonly resting = new Map<string, number>();
   private readonly tried = new Map<string, { until: number; times: number }>();
   private woken = 0;
@@ -38,9 +42,42 @@ export class PhoneMachines {
     const others = machines.filter(machine => machine.id !== LOCAL_ENGINE_MACHINE_ID && !onOldEngine(machine));
     if (!others.length) return false;
     const { woken } = this;
-    const here = await this.here();
+    let here = await this.here();
+    const reachable = (from: string, room: string) =>
+      (from !== LOCAL_ENGINE_MACHINE_ID && here.room === room) ||
+      others.some(({ id }) => id !== from && (this.room(id) ?? room) === room);
+    const seen = new Map<string, Snapshot>();
+    const removals: Removal[] = [];
+    // A server may have no window of its own. Read it once, then only while it has work or after a removal.
+    await Promise.all(others.map(async ({ id, name }) => {
+      if (Date.now() < (this.resting.get(id) ?? 0)) return;
+      const queue = this.queues.get(id)?.rooms;
+      if (queue && !queue.some(room => reachable(id, room))) return;
+      const there = await this.inspect(id).catch(reason => {
+        console.warn("[phones] Could not check removals on", name, reason);
+      });
+      if (!there) {
+        if (this.woken === woken) this.resting.set(id, Date.now() + REST);
+        return;
+      }
+      seen.set(id, there);
+      for (const clue of there.removals ?? []) removals.push({ from: id, clue });
+    }));
+    // A target may have answered before the server queued its removal.
+    if (here.room && removals.some(({ clue }) => clue.room === here.room)) {
+      try {
+        here = await this.here();
+        if (here.room) here = await this.follow(LOCAL_ENGINE_MACHINE_ID, here.room, here, [], false, removals);
+      } catch (reason) {
+        console.warn("[phones] Could not remove a phone here", reason);
+        // Continue removals elsewhere without offering this phone another code.
+        here = { ...here, phones: [] };
+      }
+    }
+    if (removals.length) seen.clear();
+    for (const clue of here.removals ?? []) removals.push({ from: LOCAL_ENGINE_MACHINE_ID, clue });
     await Promise.all(others.map(async machine => {
-      const able = await this.visit(machine.id, here, share).catch(reason => {
+      const able = await this.visit(machine.id, here, share, removals, seen.get(machine.id)).catch(reason => {
         console.warn("[phones] Could not connect phones to", machine.name, reason);
         return false;
       });
@@ -48,18 +85,43 @@ export class PhoneMachines {
       if (!able && this.woken === woken) this.resting.set(machine.id, Date.now() + REST);
     }));
     // A phone that has to leave a computer that isn't in the list any more is no reason to look all the time.
-    return here.phones.length > 0 || !!here.removals?.some(({ room }) =>
-      others.some(({ id }) => (this.room(id) ?? room) === room));
+    return here.phones.length > 0 || removals.some(({ from, clue }) => reachable(from, clue.room));
   }
 
-  /** The person changed something, so look at every computer again now. */
-  wake() {
+  /** A change can make a computer available or give it new removals. */
+  wake(removedFrom?: string) {
     this.woken++;
     this.resting.clear();
+    if (removedFrom) this.queues.set(removedFrom, {});
   }
 
   private here() {
-    return this.ask<HostPhones>(LOCAL_ENGINE_MACHINE_ID, "phones.get", {});
+    return this.snapshot(LOCAL_ENGINE_MACHINE_ID);
+  }
+
+  private async snapshot(id: string, method = "phones.get", params = {}): Promise<Snapshot> {
+    const before = this.queues.get(id);
+    // The reply's age cannot include the time it took to reach us.
+    const sent = Date.now();
+    const list = await this.ask<HostPhones>(id, method, params);
+    if (id !== LOCAL_ENGINE_MACHINE_ID) {
+      // Each reply gets a new object, even when overlapping changes mean we have to ask again.
+      const rooms = this.queues.get(id) === before ? list.removals?.map(clue => clue.room) ?? [] : undefined;
+      this.queues.set(id, { rooms });
+    }
+    return { ...list, sent };
+  }
+
+  private async inspect(id: string) {
+    const before = this.queues.get(id);
+    const { capabilities } = await this.ask<HostDescriptor>(id, "environment.describe", {});
+    if (!capabilities?.includes("phones")) {
+      if (this.queues.get(id) === before) this.queues.set(id, { rooms: [] });
+      return;
+    }
+    const there = await this.snapshot(id);
+    if (there.room) this.rooms.set(id, { room: there.room, at: Date.now() });
+    return there;
   }
 
   private room(id: string) {
@@ -68,33 +130,33 @@ export class PhoneMachines {
   }
 
   /** False when the computer can't take phones now. */
-  private async visit(id: string, here: HostPhones, share: () => boolean): Promise<boolean> {
+  private async visit(
+    id: string, here: HostPhones, share: () => boolean, removals: Removal[], seen?: Snapshot,
+  ): Promise<boolean> {
     if (Date.now() < (this.resting.get(id) ?? 0)) return true;
     const sharing = () => share() && here.state !== "off" && !!here.relay;
     const room = this.room(id);
     const at = (clue: HostPhoneClue) => !room || clue.room === room;
     const waits = sharing() && here.phones.some(phone => this.lacks(id, phone, room)) &&
       !(room && here.phones.some(phone => waiting(phone, room)));
-    const follows = here.removals?.some(at) ||
+    const follows = removals.some(({ from, clue }) => from !== id && at(clue)) ||
       here.phones.some(phone => phone.unsure?.some(clue => at(clue) && due(phone, clue, sharing())));
     if (!waits && !follows) return true;
 
-    const { capabilities } = await this.ask<HostDescriptor>(id, "environment.describe", {});
-    if (!capabilities?.includes("phones")) return false;
-    let there = await this.ask<HostPhones>(id, "phones.get", {});
+    let there = seen ?? await this.inspect(id);
+    if (!there) return false;
     if (there.room) {
-      this.rooms.set(id, { room: there.room, at: Date.now() });
-      there = await this.follow(id, there.room, there, here, sharing());
+      there = await this.follow(id, there.room, there, here.phones, sharing(), removals);
     }
     if (!waits) return !!there.room;
 
     // Only one that was never set up: switched off is the person's choice, and a join key is never sent around.
     if (there.state === "off" && !there.relay && !here.join && sharing()) {
-      there = await this.ask<HostPhones>(id, "phones.setup", { relay: here.relay, off: false });
+      there = await this.snapshot(id, "phones.setup", { relay: here.relay, off: false });
     }
     for (let i = 0; there.state === "connecting" && i < TRIES; i++) {
       await new Promise(resolve => setTimeout(resolve, this.pause));
-      there = await this.ask<HostPhones>(id, "phones.get", {});
+      there = await this.snapshot(id);
     }
     // One without a room is too old to be told apart from the others.
     if (there.state !== "connected" || !there.room) return false;
@@ -103,17 +165,19 @@ export class PhoneMachines {
     return true;
   }
 
-  /** Finds out which phones there belong to the ones here, and removes those that were removed here. */
-  private async follow(id: string, room: string, there: HostPhones, here: HostPhones, sharing: boolean) {
+  /** Checks local clues and handles removals addressed to this room. */
+  private async follow(
+    id: string, room: string, there: Snapshot, phones: Phone[], sharing: boolean, removals: Removal[],
+  ) {
     const isThere = (device: string) => there.phones.some(phone => phone.id === device);
     // Also stops the code, if it still waits.
     const usedBy = async (secret: string) => {
       const device = (await this.ask<HostPhoneUse>(id, "phones.cancel", { secret }))?.id;
       // Asked again: it may have joined with its code just now.
-      if (device && !isThere(device)) there = await this.ask<HostPhones>(id, "phones.get", {});
+      if (device && !isThere(device)) there = await this.snapshot(id);
       return device;
     };
-    for (const phone of here.phones) {
+    for (const phone of phones) {
       const clues = phone.unsure?.filter(clue => clue.room === room) ?? [];
       const checked = (clue: HostPhoneClue, device?: string, guess?: true) =>
         this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue, device, guess });
@@ -133,13 +197,22 @@ export class PhoneMachines {
         }
       }
     }
-    for (const clue of here.removals ?? []) {
-      if (clue.room !== room) continue;
+    for (const { from, clue } of removals) {
+      if (from === id || clue.room !== room) continue;
       const device = "code" in clue ? await usedBy(clue.code) : clue.device;
       if (device && isThere(device) && !cameBack(there, clue)) {
-        there = await this.ask<HostPhones>(id, "phones.remove", { id: device });
+        try {
+          there = await this.snapshot(id, "phones.remove", { id: device });
+        } catch (reason) {
+          // Another window may have removed it first.
+          this.queues.set(id, {});
+          there = await this.snapshot(id);
+          if (isThere(device)) throw reason;
+        }
       }
-      await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.removed", { clue });
+      await this.snapshot(from, "phones.removed", { clue }).catch(reason => {
+        console.warn("[phones] Could not confirm removal on", from, reason);
+      });
     }
     return there;
   }
@@ -228,10 +301,10 @@ export async function allowOnOthers(
 
 /** Joined there by hand after it was removed here, so the person wants it there. A code passed on from here doesn't
  * count: that one has to go. */
-function cameBack(there: HostPhones, clue: HostPhoneRemoval) {
+function cameBack(there: Snapshot, clue: HostPhoneRemoval) {
   if ("code" in clue || clue.at === undefined) return false;
   const age = there.phones.find(phone => phone.id === clue.device)?.age;
-  return age !== undefined && age >= 0 && age < Date.now() - clue.at;
+  return age !== undefined && age >= 0 && age < there.sent - clue.at;
 }
 
 /** Client projects are shown per computer, so that is never passed on. An older engine doesn't know the word either. */

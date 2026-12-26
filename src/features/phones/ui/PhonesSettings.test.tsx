@@ -5,6 +5,7 @@ import QRCode from "qrcode";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import type { HostPhoneCode, HostPhoneRight, HostPhones, RemoteMachine } from "../../connections/model/protocol";
+import { usePhoneMachines } from "../model/usePhoneMachines";
 import { PhonesSettings } from "./PhonesSettings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -118,6 +119,7 @@ beforeEach(() => {
   vi.mocked(QRCode.toDataURL).mockClear();
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "remote_machines") return list;
     if (command !== "remote_request") throw new Error(String(command));
     const { machineId, method, params } = args as {
       machineId: string; method: string; params: Record<string, unknown>;
@@ -434,6 +436,27 @@ it("removes a phone after confirm", async () => {
   await settle();
   expect(sent("phones.remove", mac.id)[0]?.params).toEqual({ id: "pixel" });
   expect(container.textContent).not.toContain("Pixel");
+});
+
+it("checks the selected computer's queue after removing a phone, leaving idle computers alone", async () => {
+  list = [mac, vivo, pi];
+  able = new Set(list.map(item => item.id));
+  store[vivo.id] = {
+    ...blank(), state: "connected", room: "vivo-room",
+    phones: [{ id: "pixel", name: "Pixel", rights: ["chat"], online: true }],
+  };
+  function Settings() {
+    usePhoneMachines(true);
+    return <PhonesSettings machines={list} loaded />;
+  }
+  await render(<Settings />);
+  await pick("Vivobook");
+  await act(async () => button("Remove Pixel")!.click());
+  calls = [];
+  await act(async () => button("Remove phone")!.click());
+  await settle();
+  expect(sent("phones.get", vivo.id)).toHaveLength(1);
+  expect(sent("phones.get", pi.id)).toEqual([]);
 });
 
 it("gives a phone full control, and takes it away on every computer it is on", async () => {

@@ -343,6 +343,124 @@ it("takes a removed phone off the other computers, also when sharing is off", as
   expect(calls).toEqual(["local-engine phones.get"]);
 });
 
+it("finishes a server's removals here and elsewhere on startup, then leaves it alone", async () => {
+  sharing = false;
+  engines.cloud = engine("cloud-room", [phone("there"), phone("other")]);
+  codes.cloud = [{ secret: "used", used: "there" }, { secret: "waiting", used: null }];
+  engines.pi.removals = [
+    { room: "mac-room", device: "iphone" },
+    { room: "cloud-room", code: "used", until: 0 },
+    { room: "cloud-room", code: "waiting", until: 0 },
+  ];
+  await round([mac, pi, cloud]);
+  expect(ids(mac.id)).toEqual([]);
+  expect(ids(cloud.id)).toEqual(["other"]);
+  expect(codes.cloud).toEqual([{ secret: "used", used: "there" }]);
+  expect(engines.pi.removals).toEqual([]);
+  expect(asked("phones.removed")).toEqual(Array(3).fill("pi phones.removed"));
+  expect(await round([mac, pi, cloud])).toBe(false);
+  expect(calls).toEqual(["local-engine phones.get"]);
+});
+
+it("looks again where Settings removed a phone and retries when the target returns", async () => {
+  here().phones = [];
+  engines.cloud = engine("cloud-room", [phone("there")]);
+  const machines = [mac, pi, cloud];
+  await round(machines);
+  engines.pi.removals = [{ room: "cloud-room", device: "there" }];
+  down.add(cloud.id);
+  looks.wake(pi.id);
+  expect(await round(machines)).toBe(true);
+  expect(engines.pi.removals).toHaveLength(1);
+  expect(asked("phones.removed")).toEqual([]);
+  down.clear();
+  await vi.advanceTimersByTimeAsync(120_000);
+  await round(machines);
+  expect(ids(cloud.id)).toEqual([]);
+  expect(engines.pi.removals).toEqual([]);
+});
+
+it("lets two windows finish the same removal without treating the other as a failure", async () => {
+  engines.pi.removals = [{ room: "mac-room", device: "iphone" }];
+  const other = new PhoneMachines(ask);
+  await Promise.all([looks, other].map(window => window.round([mac, pi], () => true)));
+  expect(ids(mac.id)).toEqual([]);
+  expect(engines.pi.removals).toEqual([]);
+  expect(offers).toEqual([]);
+  expect(console.warn).not.toHaveBeenCalled();
+});
+
+it("checks a local pairing made after the first look but before the server queued its removal", async () => {
+  here().phones = [];
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (id === pi.id && method === "phones.get") {
+      here().phones = [phone("just-joined")];
+      engines.pi.removals = [{ room: "mac-room", device: "just-joined" }];
+    }
+    return ask(id, method, params);
+  });
+  await round();
+  expect(ids(mac.id)).toEqual([]);
+  expect(engines.pi.removals).toEqual([]);
+});
+
+it("keeps a further removal queued while the window wakes up", async () => {
+  here().phones = [];
+  engines.pi.phones = [phone("there")];
+  engines.cloud = engine("cloud-room", [phone("also-there")]);
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (id === pi.id && method === "phones.remove") {
+      engines.pi.removals = [{ room: "cloud-room", device: "also-there" }];
+      looks.wake(cloud.id);
+    }
+    return ask(id, method, params);
+  });
+  await round([mac, pi, cloud]);
+  here().removals = [{ room: "pi-room", device: "there" }];
+  await round([mac, pi, cloud]);
+  await round([mac, pi, cloud]);
+  expect(ids(cloud.id)).toEqual([]);
+  expect(engines.pi.removals).toEqual([]);
+});
+
+it.each([false, true])("doesn't let a late acknowledgement hide a new removal (woken: %s)", async woken => {
+  here().phones = [];
+  here().removals = [{ room: "pi-room", device: "there" }];
+  engines.pi.phones = [phone("there")];
+  engines.pi.removals = [{ room: "cloud-room", device: "gone" }];
+  engines.cloud = engine("cloud-room", [phone("next")]);
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (id === pi.id && method === "phones.remove") {
+      if (woken) looks.wake(pi.id);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      engines.pi.removals.push({ room: "cloud-room", device: "next" });
+    }
+    const answer = await ask(id, method, params);
+    if (id === pi.id && method === "phones.removed") {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return answer as never;
+  });
+  await round([mac, pi, cloud]);
+  await round([mac, pi, cloud]);
+  expect(ids(cloud.id)).toEqual([]);
+  expect(engines.pi.removals).toEqual([]);
+});
+
+it.each([[mac.id, "phones.remove"], [pi.id, "phones.removed"]])("continues elsewhere when %s fails %s", async (host, failed) => {
+  engines.pi.removals = [{ room: "mac-room", device: "iphone" }];
+  engines.cloud = engine("cloud-room", [phone("there")]);
+  here().removals = [{ room: "cloud-room", device: "there" }];
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (id === host && method === failed) throw new Error("Lost connection");
+    return ask(id, method, params);
+  });
+  await looks.round([mac, pi, cloud], () => true);
+  expect(engines.pi.removals).toHaveLength(1);
+  expect(ids(cloud.id)).toEqual([]);
+  expect(offers).toEqual([]);
+});
+
 it("removes a phone everywhere that never said it used its code", async () => {
   engines.pi.phones = [phone("other")];
   await round();
@@ -489,6 +607,22 @@ it("leaves a phone that was added there by hand after it was removed here", asyn
   ];
   await round();
   expect(ids("pi")).toEqual(["after"]);
+  expect(here().removals).toEqual([]);
+});
+
+it("doesn't count time waiting for a reply as time since the phone was removed", async () => {
+  here().phones = [];
+  here().removals.push({ room: "pi-room", device: "there", at: Date.now() - 1_000 });
+  engines.pi.phones = [{ ...phone("there"), age: 1_500 }];
+  looks = new PhoneMachines(async (id, method, params) => {
+    const answer = await ask(id, method, params);
+    if (id === pi.id && method === "phones.get") {
+      await new Promise(resolve => setTimeout(resolve, 2_000));
+    }
+    return answer as never;
+  });
+  await round();
+  expect(ids(pi.id)).toEqual([]);
   expect(here().removals).toEqual([]);
 });
 

@@ -285,7 +285,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     setActionError("");
     try {
       await change(chosen, "phones.remove", { id });
-      phonesChanged();
+      phonesChanged(chosen);
       if (current(chosen)) setConfirming(null);
     } catch (reason) {
       failed(chosen, reason);

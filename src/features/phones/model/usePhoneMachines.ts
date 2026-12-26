@@ -38,10 +38,10 @@ export function setConnectsAll(on: boolean) {
 }
 
 /** A phone was connected or removed, so the other computers hear of it now and not at the next look. */
-export function phonesChanged() {
-  window.dispatchEvent(new Event(CHANGE));
+export function phonesChanged(removedFrom = "") {
+  window.dispatchEvent(new CustomEvent(CHANGE, { detail: removedFrom }));
   try {
-    localStorage.setItem(CHANGED, String(Date.now()));
+    localStorage.setItem(CHANGED, `${Date.now()}:${removedFrom}`);
   } catch (error) {
     console.warn("[phones] Could not tell the other windows", error);
   }
@@ -68,20 +68,21 @@ function keepLooking(phones: PhoneMachines, machines: RemoteMachine[]) {
       if (!over) timer = setTimeout(look, again ? 0 : some ? 15_000 : 60_000);
     });
   };
-  const changed = () => {
-    phones.wake();
+  const changed = (removedFrom?: string) => {
+    phones.wake(removedFrom);
     look();
   };
-  const elsewhere = ({ key }: StorageEvent) => {
-    if (key === CHANGED) changed();
+  const here = (event: Event) => changed((event as CustomEvent<string>).detail);
+  const elsewhere = ({ key, newValue }: StorageEvent) => {
+    if (key === CHANGED) changed(newValue?.replace(/^\d+:?/, ""));
   };
   changed();
-  window.addEventListener(CHANGE, changed);
+  window.addEventListener(CHANGE, here);
   window.addEventListener("storage", elsewhere);
   return async () => {
     over = true;
     clearTimeout(timer);
-    window.removeEventListener(CHANGE, changed);
+    window.removeEventListener(CHANGE, here);
     window.removeEventListener("storage", elsewhere);
     await running;
   };
