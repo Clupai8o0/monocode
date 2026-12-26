@@ -327,12 +327,13 @@ export function createHostRpc(
       ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
     ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
   };
-  /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice. */
+  /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice.
+   * `about` is part of it, so an id can't bring back the answer of another request. */
   const steps = new Map<string, { device: string; over?: true; answer: Promise<unknown> }>();
-  const once = (device: string, id: unknown, run: () => Promise<unknown>): Promise<unknown> => {
+  const once = (device: string, about: unknown[], id: unknown, run: () => Promise<unknown>): Promise<unknown> => {
     if (id === undefined) return run();
     if (typeof id !== "string" || !id || id.length > 64) throw new Error("Invalid request");
-    const key = `${device} ${id}`;
+    const key = JSON.stringify([device, ...about, id]);
     const known = steps.get(key);
     if (known) return known.answer;
     const step: { device: string; over?: true; answer: Promise<unknown> } = { device, answer: run() };
@@ -558,7 +559,7 @@ export function createHostRpc(
           [...engine.store.projects(), ...engine.store.windowProjects()].map(({ cwd }) => cwd), () => current() ?? NO_LIMITS);
         break;
       case "projects.clone":
-        result = await once(device.id, params.commandId, () => engine.sources.clone(
+        result = await once(device.id, [method, params.projectId], params.commandId, () => engine.sources.clone(
           device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS));
         break;
       case "projects.clones":
@@ -569,12 +570,12 @@ export function createHostRpc(
         result = engine.sources.clones(device.id);
         break;
       case "projects.create":
-        result = await once(device.id, params.commandId, () => engine.sources.create(
+        result = await once(device.id, [method, params.projectId], params.commandId, () => engine.sources.create(
           { folder: params.folder, name: params.name }, access ?? NO_LIMITS));
         break;
       case "terminal.open": {
         const project = engine.store.project(String(params.projectId ?? ""));
-        result = await once(device.id, params.commandId, async () => {
+        result = await once(device.id, [method, params.projectId], params.commandId, async () => {
           const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
           return engine.terminals.open(
             device.id, { projectId: project.id, cwd }, params.cols, params.rows, params.reuse === true);
@@ -967,7 +968,7 @@ export function createHostRpc(
           params.action === "commitAll" ? params.stamp : params.content);
         // These two leave the folder as it is, so nobody has to wait for them.
         const shares = params.action === "push" || params.action === "createPr";
-        result = await once(device.id, params.commandId, async () => {
+        result = await once(device.id, [method, params.projectId], params.commandId, async () => {
           const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
           return (await (shares
             ? engine.whileBusy(() => act(cwd))

@@ -439,6 +439,7 @@ export class PhoneAccess {
       case "projects.open":
       case "projects.clone":
       case "projects.create":
+      case "terminal.open":
         // Hidden while it was being made or opened.
         if (this.hides((result as { cwd: string }).cwd)) throw new Error(NO_FOLDER);
         return result;

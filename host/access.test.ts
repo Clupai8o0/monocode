@@ -417,6 +417,10 @@ it("answers with what the phone may see at the end of its request", async () => 
     expect(result, method).toBeUndefined();
     expect(error, method).not.toContain("upwork");
   }
+  // The answer is kept for who asks again, but not for another request with its id.
+  const open = await engine.openProject(repo("open").path);
+  const { result } = await call("terminal.open", { projectId: open.id, commandId: "make-1", cols: 80, rows: 24 });
+  expect(result.cwd).toBe(open.cwd);
 });
 
 it("doesn't let full control stand for seeing client projects", () => {
