@@ -50,6 +50,12 @@ class ChatFeed(
     /** The machine's MonoCode is too old to have this list. */
     val outdated: StateFlow<Boolean> = old.asStateFlow()
 
+    internal fun restore(saved: MachineChats)
+    {
+        val seen = open
+        current.compareAndSet(null, if (seen == null) saved else saved.copy(finished = saved.finished - seen))
+    }
+
     fun start()
     {
         if (job?.isActive == true) {

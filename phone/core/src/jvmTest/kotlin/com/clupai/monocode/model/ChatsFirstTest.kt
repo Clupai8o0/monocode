@@ -91,6 +91,8 @@ class ChatsFirstTest
         @Volatile var forgot = false
         /** Commands are taken but their answer never arrives. */
         @Volatile var lose = false
+        @Volatile var busy = false
+        @Volatile var catalog = MODEL_CATALOG
         /** Commands are answered once this opens. */
         @Volatile var hold: CountDownLatch? = null
         /** Codes of other machines this one passes on, by their room. */
@@ -136,9 +138,11 @@ class ChatsFirstTest
                             }
                             result("""{"bootId":"boot-1","listRevision":$revision,"timedOut":true}""")
                         }
-                        "models.list" -> result(MODEL_CATALOG.replace("Fake Codex", "Codex on $name"))
+                        "models.list" -> result(catalog.replace("Fake Codex", "Codex on $name"))
                         "commands.dispatch" -> if (lose) {
                             return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        } else if (busy) {
+                            return MockResponse().setResponseCode(503).setBody("""{"error":"Too many answers waiting"}""")
                         } else if (hold?.await(5, TimeUnit.SECONDS) == false || refuse) {
                             """{"error":"not waiting"}"""
                         } else {
@@ -384,14 +388,27 @@ class ChatsFirstTest
         assertFalse(File(folder.root, before).exists())
     }
 
-    @Test fun theSavedChatsAreThereAfterARestart() = withTwo { phone, _, _ ->
+    @Test fun theSavedChatsAreThereAfterARestart() = withTwo { phone, first, _ ->
         main.scheduler.advanceTimeBy(1_100)
         awaitIo {
             folder.root.listFiles().orEmpty().count { File(it, "chats.json").exists() } == 2
         }
         pauseAndWait(phone)
         val restored = model()
+        assertEquals(2, restored.feed.value.machines.size)
+        assertTrue(restored.feed.value.machines.all { !it.loaded && it.link == Link.Connecting })
+        restored.openNewChat(null)
+        assertNull(restored.newSession.value)
+        assertEquals("Projects are still loading.", restored.notice.value)
+        awaitIo { restored.feed.value.machines.all { it.loaded } }
         assertEquals(setOf("a1", "a2", "a3", "b1", "b2"), ids(all(restored.feed.value)).toSet())
+        first.asked.clear()
+        first.rows = listOf(first.row("fresh", 100))
+        restored.resume()
+        awaitIo { chat(restored, "fresh") != null }
+        val request = first.asked.first { it.first == "chats.list" }.second
+        assertEquals(setOf("a1", "a2", "a3"), request.getValue("known").jsonObject.keys)
+        assertNull(chat(restored, "a1"))
         pauseAndWait(restored)
     }
 
@@ -550,6 +567,23 @@ class ChatsFirstTest
         phone.startNewSession("")
         awaitIo { phone.screen.value is Screen.Chat }
         assertNotEquals(commandIds(first).first(), commandIds(second).single())
+    }
+
+    @Test fun aBusyAnswerKeepsTheStartEvenIfTheModelDisappears() = withTwo { phone, first, _ ->
+        openSheet(phone, project(phone, "anvil"))
+        val pick = phone.newSession.value!!.pick!!
+        first.busy = true
+        phone.startNewSession("")
+        awaitIo { phone.newSession.value?.error != null }
+        first.catalog = MODEL_CATALOG.replace(pick.model, "replacement")
+        phone.openNewSession()
+        awaitIo { phone.newSession.value?.loading == false }
+        assertEquals(pick, phone.newSession.value!!.pick)
+        first.busy = false
+        phone.startNewSession("")
+        awaitIo { phone.screen.value is Screen.Chat }
+        assertEquals(2, creates(first).size)
+        assertEquals(1, commandIds(first).toSet().size)
     }
 
     @Test fun aStartingSheetStaysOpenAndAFailureKeepsTheText() = withTwo { phone, first, _ ->

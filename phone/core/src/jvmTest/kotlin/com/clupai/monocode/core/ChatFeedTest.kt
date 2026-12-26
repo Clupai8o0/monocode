@@ -111,6 +111,16 @@ class ChatFeedTest
         feed.stop()
     }
 
+    @Test fun aLateCacheCannotReplaceALiveListEvenWhenItIsEmpty() = runBlocking {
+        list(1)
+        val feed = feed()
+        feed.start()
+        until { feed.link.value == Link.Online }
+        feed.restore(MachineChats(chats = listOf(row("old"))))
+        assertEquals(emptyList<String>(), ids(feed))
+        feed.stop()
+    }
+
     @Test fun aWorkingChatPausesOnceThenTheMovingOnesAreWatched() = runBlocking {
         list(1, row("work", "running", 2), row("wait", revision = 3, needsInput = true), row("idle", revision = 4))
         watched(1)

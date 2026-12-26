@@ -142,7 +142,7 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
                     }
                 }
             })
-            answer.jsonObject.getValue("links").jsonArray.map { it.jsonPrimitive.content }
+            answer.jsonObject.required("links").jsonArray.map { it.jsonPrimitive.content }
         }
     }
 

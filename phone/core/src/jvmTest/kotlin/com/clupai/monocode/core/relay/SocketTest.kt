@@ -120,6 +120,31 @@ class SocketTest
         assertNull(request.getHeader("Origin"))
     }
 
+    @Test fun anOversizedRecordClosesBeforeDelivery() = connected { socket, peer ->
+        peer.send(ByteArray(32_801).toByteString())
+        assertEquals(4413, closedBy(socket).code)
+        assertEquals("closing:4413", event())
+    }
+
+    @Test fun aFullWindowFitsAgainAfterReadingIt() = connected { socket, peer ->
+        val record = ByteArray(PART_BYTES + 5 + 16).toByteString()
+        repeat(3) {
+            repeat(WINDOW_BYTES / PART_BYTES) { peer.send(record) }
+            repeat(WINDOW_BYTES / PART_BYTES) { assertEquals(record.size, socket.receive().size) }
+        }
+    }
+
+    @Test fun aRelayThatKeepsSendingWithoutAReaderIsClosed() = connected { _, peer ->
+        val record = ByteArray(32_800).toByteString()
+        repeat(17) { peer.send(record) }
+        assertEquals("closing:4429", event())
+    }
+
+    @Test fun emptyRecordsCannotFillTheQueue() = connected { socket, peer ->
+        peer.send(ByteString.EMPTY)
+        assertEquals(4400, closedBy(socket).code)
+    }
+
     @Test fun serverCloseCodeAndReasonComeThrough() = connected { socket, peer ->
         peer.send("last".encodeToByteArray().toByteString())
         peer.close(4404, "1700000000000")

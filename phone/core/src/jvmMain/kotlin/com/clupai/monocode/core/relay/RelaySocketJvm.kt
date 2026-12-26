@@ -4,7 +4,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.IOException
@@ -63,7 +62,7 @@ private suspend fun connectJvmSocket(url: String): RelaySocket
 
 private class JvmRelaySocket : WebSocketListener(), RelaySocket
 {
-    private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+    private val incoming = RelayInbox(::close)
     private val once = AtomicBoolean(false)
     private var ready: ((Result<RelaySocket>) -> Unit)? = null
 
@@ -149,7 +148,9 @@ private class JvmRelaySocket : WebSocketListener(), RelaySocket
 
     override fun onMessage(webSocket: WebSocket, bytes: ByteString)
     {
-        incoming.trySend(bytes.toByteArray())
+        if (!gone) {
+            incoming.offer(bytes.size) { bytes.toByteArray() }
+        }
     }
 
     override fun onMessage(webSocket: WebSocket, text: String)

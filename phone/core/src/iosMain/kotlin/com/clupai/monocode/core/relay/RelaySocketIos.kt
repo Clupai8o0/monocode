@@ -9,7 +9,6 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.convert
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.IOException
@@ -65,7 +64,7 @@ internal actual suspend fun openRelaySocket(url: String): RelaySocket
 private class IosRelaySocket(endpoint: NSURL) : RelaySocket
 {
     private val gate = SynchronizedObject()
-    private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+    private val incoming = RelayInbox(::close)
     private val session: NSURLSession
     private val task: NSURLSessionWebSocketTask
     /** Told once: null when the socket is open, else why it isn't. */
@@ -85,7 +84,7 @@ private class IosRelaySocket(endpoint: NSURL) : RelaySocket
         session = NSURLSession.sessionWithConfiguration(configuration, Listener(), queue)
         val request = NSMutableURLRequest(endpoint, NSURLRequestReloadIgnoringLocalCacheData, DAY)
         task = session.webSocketTaskWithRequest(request)
-        task.maximumMessageSize = 65_536.convert()
+        task.maximumMessageSize = MAX_RECORD_BYTES.convert()
     }
 
     fun start(callback: (SocketClosed?) -> Unit)
@@ -122,7 +121,7 @@ private class IosRelaySocket(endpoint: NSURL) : RelaySocket
                 message == null -> brokeWith(error)
                 message.type != NSURLSessionWebSocketMessageTypeData -> close(4400)
                 else -> {
-                    message.data?.let { incoming.trySend(it.toByteArray()) }
+                    message.data?.let { data -> incoming.offer(data.length.toInt()) { data.toByteArray() } }
                     if (synchronized(gate) { lost } == null) {
                         readNext()
                     }

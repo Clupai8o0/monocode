@@ -60,6 +60,13 @@ class TerminalModel internal constructor(
 {
     private data class Size(val cols: Int, val rows: Int)
     private class Typed(val id: String, val text: String)
+    private class Retry(val text: String, val piece: Int)
+    private class Writer
+    {
+        val id = HostClient.newCommandId()
+        var seq = 0L
+        var retry: Retry? = null
+    }
 
     private val job = Job(parent.coroutineContext[Job])
     private val scope = parent + job
@@ -301,32 +308,43 @@ class TerminalModel internal constructor(
     /** In order, one call at a time. What was typed meanwhile goes along with the next. */
     private suspend fun sendTyped()
     {
+        val writers = mutableMapOf<String, Writer>()
         var next: Typed? = null
         while (true) {
             val first = next ?: typed.receiveCatching().getOrNull() ?: return
             next = null
+            val writer = writers.getOrPut(first.id) { Writer() }
             val text = StringBuilder(first.text)
-            while (text.length < MAX_WRITE) {
+            // Keep pastes separate from adjacent keystrokes so they can be retried on their own.
+            while (first.text.length == 1 && text.length < MAX_WRITE && writer.retry?.text?.contentEquals(text) != true) {
                 val more = typed.tryReceive().getOrNull() ?: break
-                if (more.id != first.id) {
+                if (more.id != first.id || more.text.length != 1) {
                     next = more
                     break
                 }
                 text.append(more.text)
             }
-            try {
-                for (piece in pieces(text.toString())) {
-                    host.writeTerminal(first.id, piece)
+            val input = text.toString()
+            val parts = pieces(input)
+            // A repeated paste resumes at the first piece whose answer was lost.
+            val retry = writer.retry?.takeIf { it.text == input }
+            writer.retry = null
+            for (index in (retry?.piece ?: 0) until parts.size) {
+                if (index != retry?.piece) {
+                    writer.seq++
                 }
-            } catch (error: HostError) {
-                if (error.unsure) {
-                    // It may have arrived, so it is never sent twice: that could run a command twice. What came after
-                    // it makes no sense without it.
-                    next = null
-                    forgetTyped()
-                    failed("What you typed may not have arrived.")
+                try {
+                    host.writeTerminal(first.id, parts[index], writer.id, writer.seq)
+                } catch (error: HostError) {
+                    if (error.unsure) {
+                        writer.retry = Retry(input, index)
+                        next = null
+                        forgetTyped()
+                        failed("What you typed may not have arrived.")
+                    }
+                    // Otherwise the terminal is gone. Reading says so.
+                    break
                 }
-                // Otherwise the terminal is gone. Reading says so.
             }
         }
     }

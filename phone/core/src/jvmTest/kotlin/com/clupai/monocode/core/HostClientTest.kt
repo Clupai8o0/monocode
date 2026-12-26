@@ -96,6 +96,13 @@ class HostClientTest
         Unit
     }
 
+    @Test fun missingMachineLinksAreAnInvalidHostResponse() = runBlocking {
+        enqueue(DESCRIPTOR)
+        enqueue("{}")
+        val error = assertThrowsSuspend<HostError.Network> { client.machineCodes() }
+        assertEquals("Invalid response from the host", error.message)
+    }
+
     @Test fun snapshotSeparatesNestedBlocksAndMetadata() = runBlocking {
         enqueue(DESCRIPTOR)
         enqueue(snapshot())

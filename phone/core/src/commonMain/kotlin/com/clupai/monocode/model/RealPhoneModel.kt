@@ -113,7 +113,7 @@ class RealPhoneModel(
     private val board = if (chatsFirst) {
         ChatBoard(
             scope,
-            read = { DiskCache(cachePath(it)).chats() },
+            read = { id -> withContext(cacheThread) { DiskCache(cachePath(id)).chats() } },
             save = { id, chats ->
                 withContext(cacheThread) {
                     if (id in kept) {
@@ -243,17 +243,27 @@ class RealPhoneModel(
             host.value = prefs.get("host")?.let {
                 runCatching { HostJson.decodeFromString(HostDescriptor.serializer(), it) }.getOrNull()
             }
-            // Drawn from disk before the first frame; the network refreshes it on resume.
-            projects.value = cache.projects().takeIf { board == null }
+            if (board == null) {
+                projects.value = cache.projects()
+            }
             screen.value = home
         }
         showMachines()
         if (board != null) {
-            scope.launch { board.state.collect { projects.value = board.projects(cacheId) } }
+            scope.launch {
+                board.state.collect {
+                    val first = projects.value == null
+                    projects.value = board.projects(cacheId)
+                    if (first && projects.value != null) {
+                        warmCatalogMemory()
+                    }
+                }
+            }
             scope.launch { screen.collect { board.looking(cacheId, (it as? Screen.Chat)?.sessionId) } }
+        } else {
+            warmCatalogMemory()
         }
         pruneCaches()
-        warmCatalogMemory()
     }
 
     private fun draftsFor(id: String): Drafts
@@ -1041,6 +1051,10 @@ class RealPhoneModel(
         if (board == null || newSession.value?.starting == true) {
             return
         }
+        if (project == null && feed.value.machines.any { !it.loaded && it.link == Link.Connecting }) {
+            notice.value = "Projects are still loading."
+            return
+        }
         val all = feed.value.projects
         val wanted = project ?: all.firstOrNull { !it.offline } ?: all.firstOrNull()
         if (wanted == null) {
@@ -1223,7 +1237,8 @@ class RealPhoneModel(
                 if (error is HostError.Unauthorized && client === target.client) {
                     link.value = Link.Unauthorized
                 }
-                if (error is HostError.Remote) {
+                val refused = error is HostError.Remote && !error.unsure
+                if (refused) {
                     // A refusal is final: nothing was created, so the next try is a new command.
                     unanswered.remove(key)
                 }
@@ -1234,7 +1249,7 @@ class RealPhoneModel(
                         // Only a refusal re-fits the pick to the fresh list (null when nothing is offered any more).
                         // After a lost answer the pick stays, so a retry sends the same command id.
                         pick = it.catalog.let { catalog ->
-                            if (error !is HostError.Remote || catalog == null) {
+                            if (!refused || catalog == null) {
                                 it.pick
                             } else {
                                 NewSessionPicker.initial(target.providers, catalog, it.pick)

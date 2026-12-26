@@ -89,6 +89,7 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
 
     /** What the keyboard may still change. It is sent already. */
     private var composing = ""
+    private val deadKeys = DeadKeys()
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
     private var wantsKeyboard = true
     private val access = context.getSystemService(AccessibilityManager::class.java)
@@ -173,6 +174,9 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
 
     override fun clear()
     {
+        settle()
+        control = false
+        deadKeys.clear()
         vt.reset()
         back = 0f
         scroller.forceFinished(true)
@@ -512,6 +516,7 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
     fun press(key: ShellKey)
     {
         settle()
+        deadKeys.clear()
         if (key == ShellKey.Control) {
             control = !control
         } else {
@@ -533,9 +538,9 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
     /** The keyboard now has [after] where it had [composing]. */
     private fun typed(after: String)
     {
-        val text = retype(composing, after)
+        val text = retype(composing, after, vt.bracketedPaste)
         composing = after
-        if (control && text.isNotEmpty()) {
+        if (control && text.isNotEmpty() && !isPaste(after)) {
             control = false
             send(withControl(text))
             settle()
@@ -557,13 +562,7 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
         return object : BaseInputConnection(this, false) {
             override fun commitText(text: CharSequence, cursor: Int): Boolean
             {
-                val said = text.toString()
-                if (composing.isEmpty() && isPaste(said)) {
-                    // From the keyboard's own clipboard: one paste, not a line run after each line break.
-                    send(pasted(said, vt.bracketedPaste))
-                } else {
-                    typed(said)
-                }
+                typed(text.toString())
                 composing = ""
                 return true
             }
@@ -608,10 +607,12 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
         val key = boardKey(code, event.isShiftPressed, held, vt.applicationCursor)
         val sign = event.getUnicodeChar(event.metaState and KeyEvent.META_CTRL_MASK.inv())
         val text = when {
-            key != null -> key
-            // An accent that waits for its letter comes with a mark of its own.
-            sign <= 0 -> return super.onKeyDown(code, event)
-            else -> String(Character.toChars(sign)).let { if (held) withControl(it) else it }
+            key != null -> {
+                deadKeys.clear()
+                key
+            }
+            sign == 0 -> return super.onKeyDown(code, event)
+            else -> deadKeys.type(sign).let { if (held) withControl(it) else it }
         }
         settle()
         control = false
@@ -661,6 +662,9 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
     override fun onFocusChanged(gained: Boolean, direction: Int, previous: Rect?)
     {
         super.onFocusChanged(gained, direction, previous)
+        if (!gained) {
+            deadKeys.clear()
+        }
         invalidate()
     }
 

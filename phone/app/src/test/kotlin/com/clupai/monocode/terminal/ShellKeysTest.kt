@@ -1,5 +1,6 @@
 package com.clupai.monocode.terminal
 
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -48,6 +49,35 @@ class ShellKeysTest
         // One sign of two places goes with one key, and never by half.
         assertEquals("\u007f", retype("a😀", "a"))
         assertEquals("\u007f😁", retype("😀", "😁"))
+    }
+
+    @Test
+    fun `a paste replaces composition with the erases outside the brackets`()
+    {
+        assertEquals("\u007f\u001b[200~ls\rpwd\u001b[201~", retype("😀", "ls\npwd", bracketed = true))
+        assertEquals("\u001b[200~\r\u001b[201~", retype("ls", "ls\n", bracketed = true))
+        assertEquals("a\rb", retype("", "a\r\nb", bracketed = false))
+        assertEquals("\u007f".repeat(3), retype("a\r\nb\u0003", "", bracketed = true))
+        assertEquals("", retype("a\r\nb", "a\nb", bracketed = true))
+        assertEquals("\r", retype("", "\n", bracketed = true))
+        assertEquals("", retype("\n", "\n", bracketed = true))
+    }
+
+    @Test
+    fun `a dead accent waits for one hardware key`()
+    {
+        val keys = DeadKeys { accent, letter ->
+            if (accent == '´'.code && letter == 'e'.code) 'é'.code else 0
+        }
+        val acute = KeyCharacterMap.COMBINING_ACCENT or '´'.code
+        assertEquals("", keys.type(acute))
+        assertEquals("é", keys.type('e'.code))
+        assertEquals("e", keys.type('e'.code))
+        assertEquals("", keys.type(acute))
+        assertEquals("´x", keys.type('x'.code))
+        keys.type(acute)
+        keys.clear()
+        assertEquals("e", keys.type('e'.code))
     }
 
     @Test

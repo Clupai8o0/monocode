@@ -91,7 +91,7 @@ internal data class BoardMachine(val id: String, val name: String, val client: H
 @OptIn(FlowPreview::class)
 internal class ChatBoard(
     private val scope: CoroutineScope,
-    private val read: (String) -> MachineChats?,
+    private val read: suspend (String) -> MachineChats?,
     private val save: suspend (String, MachineChats) -> Unit,
     private val failed: (String) -> Unit,
     /** This machine has codes of other machines. */
@@ -108,6 +108,8 @@ internal class ChatBoard(
     val state: StateFlow<Feed> = current.asStateFlow()
 
     private var entries = emptyList<Entry>()
+    /** Start each watch with its saved revisions, even if the app resumed during the read. */
+    private val ready = mutableSetOf<ChatFeed>()
     private var running = false
     /** Answers from cards, true once the machine has them. They count until the chat stops asking. */
     private val answers = mutableMapOf<Answer, Boolean>()
@@ -120,11 +122,12 @@ internal class ChatBoard(
             if (before != null && before.machine.client === machine.client) {
                 Entry(machine, before.feed, before.jobs)
             } else {
-                open(machine, before?.feed?.state?.value ?: read(machine.id))
+                open(machine, before?.feed?.state?.value)
             }
         }.also { next ->
             for (left in entries) {
                 if (next.none { it.feed === left.feed }) {
+                    ready.remove(left.feed)
                     left.jobs.cancel()
                     left.feed.stop()
                 }
@@ -137,6 +140,13 @@ internal class ChatBoard(
     {
         val feed = ChatFeed(machine.client, scope, saved) { offered(machine.id) }
         val jobs = scope.launch {
+            if (saved == null) {
+                read(machine.id)?.let(feed::restore)
+            }
+            ready += feed
+            if (running) {
+                feed.start()
+            }
             launch { feed.state.collect { join() } }
             launch {
                 feed.link.collect {
@@ -149,16 +159,13 @@ internal class ChatBoard(
             launch { feed.outdated.collect { join() } }
             launch { feed.state.filterNotNull().debounce(1_000).collect { save(machine.id, it) } }
         }
-        if (running) {
-            feed.start()
-        }
         return Entry(machine, feed, jobs)
     }
 
     fun start()
     {
         running = true
-        entries.forEach { it.feed.start() }
+        ready.forEach { it.start() }
     }
 
     fun stop()

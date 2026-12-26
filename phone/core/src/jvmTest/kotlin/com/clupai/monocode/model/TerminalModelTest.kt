@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.io.IOException
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,7 +26,7 @@ class TerminalModelTest
         @Volatile var skip = false
         @Volatile var failReads = 0
         @Volatile var busyReads = 0
-        @Volatile var failWrites = 0
+        @Volatile var loseWrite = 0
         @Volatile var beforeList: () -> Unit = {}
         @Volatile var hold: CompletableDeferred<Unit>? = null
         @Volatile var refuseOpen = false
@@ -57,12 +58,11 @@ class TerminalModelTest
                 "terminal.read" -> read(params.text("from").toInt(), params.text("timeoutMs").toLong())
                 "terminal.write" -> {
                     hold?.await()
+                    if (loseWrite > 0 && --loseWrite == 0) {
+                        throw IOException("lost")
+                    }
                     if (busyWrites) {
                         throw Busy()
-                    }
-                    if (failWrites > 0) {
-                        failWrites--
-                        throw IOException("lost")
                     }
                     "null"
                 }
@@ -195,7 +195,7 @@ class TerminalModelTest
         val model = opened(machine, scope)
         val gate = CompletableDeferred<Unit>()
         machine.hold = gate
-        machine.failWrites = 1
+        machine.loseWrite = 1
         model.type("a")
         until { machine.written().size == 1 }
         model.type("b")
@@ -206,6 +206,69 @@ class TerminalModelTest
         until { machine.written().size == 2 }
         delay(50)
         assertEquals(listOf("a", "c"), machine.written())
+        assertEquals(listOf("1", "2"), machine.hub.calls("terminal.write").map { it.text("seq") })
+    }
+
+    @Test fun onlyAnUnsureRepeatReusesTheWriteNumber() = modelTest { scope ->
+        val machine = Machine()
+        val model = opened(machine, scope)
+        machine.busyWrites = true
+        model.type("ls\r")
+        until { failures.size == 1 }
+        machine.busyWrites = false
+        // The second command is already queued when the retry goes out.
+        model.type("ls\r")
+        model.type("ls\r")
+        until { machine.written().size == 3 }
+        model.another()
+        until { model.state.value.id == "t2" }
+        model.type("ls\r")
+        until { machine.written().size == 4 }
+        model.pick("t1")
+        until { model.state.value.id == "t1" }
+        model.type("pwd\r")
+        until { machine.written().size == 5 }
+        val writes = machine.hub.calls("terminal.write")
+        val writer = writes.first().text("writer")
+        assertTrue(writer.length in 1..64)
+        assertEquals(JsonPrimitive(1), writes.first()["seq"])
+        assertEquals(writes.first(), writes[1])
+        assertNotEquals(writer, writes[3].text("writer"))
+        assertTrue(writes.filter { it.text("id") == "t1" }.all { it.text("writer") == writer })
+        assertEquals(listOf("1", "1", "2", "1", "3"), writes.map { it.text("seq") })
+    }
+
+    @Test fun aPasteKeepsItsNumberEvenWithOtherTypingQueued() = modelTest { scope ->
+        val machine = Machine()
+        val model = opened(machine, scope)
+        val gate = CompletableDeferred<Unit>()
+        machine.hold = gate
+        machine.loseWrite = 2
+        model.type("x")
+        until { machine.written().size == 1 }
+        model.type("ls\r")
+        model.type("y")
+        gate.complete(Unit)
+        until { failures.isNotEmpty() }
+        model.type("ls\r")
+        until { machine.written().size == 3 }
+        assertEquals(listOf("x", "ls\r", "ls\r"), machine.written())
+        val writes = machine.hub.calls("terminal.write")
+        assertEquals(writes[1], writes[2])
+    }
+
+    @Test fun repeatingALargePasteResumesAtTheUnansweredPiece() = modelTest { scope ->
+        val machine = Machine()
+        val model = opened(machine, scope)
+        val paste = "a".repeat(TerminalModel.MAX_WRITE * 2) + "\r"
+        machine.loseWrite = 2
+        model.type(paste)
+        until { failures.isNotEmpty() }
+        model.type(paste)
+        until { machine.written().last() == "\r" }
+        val writes = machine.hub.calls("terminal.write")
+        assertEquals(listOf("1", "2", "2", "3"), writes.map { it.text("seq") })
+        assertEquals(writes[1], writes[2])
     }
 
     @Test fun aLostReadIsOfflineAndGoesOnWithoutRepeating() = modelTest { scope ->

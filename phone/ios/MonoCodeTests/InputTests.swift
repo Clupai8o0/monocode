@@ -5,6 +5,15 @@ import UIKit
 @testable import MonoCode
 
 nonisolated final class InputTests: XCTestCase {
+    @MainActor func testTerminalRepliesUseSevenBitControlsAndKeepUTF8()
+    {
+        XCTAssertEqual(shellInput([0x9B, 0x36, 0x6E]), "\u{1B}[6n")
+        let word = "ě😀"
+        let bytes = [0, 0x9D] + Array(word.utf8) + [0x9C]
+        XCTAssertEqual(shellInput(bytes.dropFirst()), "\u{1B}]\(word)\u{1B}\\")
+        XCTAssertEqual(shellInput(Array(word.utf8)[...]), word)
+    }
+
     @MainActor func testOtherFieldKeepsLiteralAnswerAcrossRecreation()
     {
         var answer = ""

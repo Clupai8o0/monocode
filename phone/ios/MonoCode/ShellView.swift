@@ -3,6 +3,35 @@ import MonoCore
 import SwiftTerm
 import UIKit
 
+func shellInput(_ data: ArraySlice<UInt8>) -> String
+{
+    if let text = String(validating: data, as: UTF8.self) { return text }
+
+    // Only standalone C1 bytes are controls. The same bytes occur inside UTF-8 letters.
+    var parser = UTF8.ForwardParser()
+    var bytes = data.makeIterator()
+    var at = data.startIndex
+    var text = ""
+    while at < data.endIndex {
+        switch parser.parseScalar(from: &bytes) {
+        case .valid(let scalar):
+            text.unicodeScalars.append(UTF8.decode(scalar))
+            at += scalar.count
+        case .error(let length):
+            let byte = data[at]
+            if (0x80...0x9F).contains(byte) {
+                text.append("\u{1B}")
+                text.unicodeScalars.append(Unicode.Scalar(byte - 0x40))
+            } else {
+                text.append("\u{FFFD}")
+            }
+            at += length
+        case .emptyInput: return text
+        }
+    }
+    return text
+}
+
 /// Draws one terminal and sends what is typed in it.
 final class ShellView: TerminalView, TerminalScreen, @preconcurrency TerminalViewDelegate {
     private let model: TerminalModel
@@ -108,7 +137,7 @@ final class ShellView: TerminalView, TerminalScreen, @preconcurrency TerminalVie
 
     func send(source: TerminalView, data: ArraySlice<UInt8>)
     {
-        model.type(text: String(decoding: data, as: UTF8.self))
+        model.type(text: shellInput(data))
     }
 
     private func press(_ key: ShellKeys.Key)

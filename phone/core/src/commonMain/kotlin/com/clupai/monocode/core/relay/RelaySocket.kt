@@ -1,6 +1,43 @@
 package com.clupai.monocode.core.relay
 
+import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.channels.Channel
 import kotlinx.io.IOException
+
+internal const val MAX_RECORD_BYTES = 32_800
+// Leave room for headers, seals and control messages alongside a full payload window.
+private const val MAX_WAITING_BYTES = 2 * WINDOW_BYTES
+
+internal class RelayInbox(private val closeSocket: (Int) -> Unit)
+{
+    private val waiting = atomic(0)
+    // A relay burst can include 4,000 tiny records.
+    private val records = Channel<ByteArray>(4_000, onUndeliveredElement = ::taken)
+
+    fun offer(size: Int, copy: () -> ByteArray)
+    {
+        if (size !in 1..MAX_RECORD_BYTES) {
+            closeSocket(if (size == 0) 4400 else 4413)
+            return
+        }
+        if (waiting.addAndGet(size) > MAX_WAITING_BYTES || records.trySend(copy()).isFailure) {
+            waiting.addAndGet(-size)
+            closeSocket(4429)
+        }
+    }
+
+    suspend fun receive(): ByteArray = records.receive().also(::taken)
+
+    private fun taken(record: ByteArray)
+    {
+        waiting.addAndGet(-record.size)
+    }
+
+    fun close(error: SocketClosed)
+    {
+        records.close(error)
+    }
+}
 
 internal class SocketClosed(val code: Int, val reason: String, cause: Throwable? = null) :
     IOException("The connection closed ($code)", cause)

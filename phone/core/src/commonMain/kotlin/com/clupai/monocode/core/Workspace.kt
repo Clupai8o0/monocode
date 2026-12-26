@@ -287,11 +287,13 @@ internal suspend fun HostClient.readTerminal(id: String, from: Long, timeoutMs: 
         put("timeoutMs", timeoutMs)
     }
 
-internal suspend fun HostClient.writeTerminal(id: String, data: String)
+internal suspend fun HostClient.writeTerminal(id: String, data: String, writer: String, seq: Long)
 {
     ask("terminal.write", JsonElement.serializer()) {
         put("id", id)
         put("data", data)
+        put("writer", writer)
+        put("seq", seq)
     }
 }
 
