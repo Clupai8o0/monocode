@@ -31,6 +31,9 @@ struct PrCheckLine {
     state: String,
     #[serde(default)]
     started_at: Option<String>,
+    /// A status context, not a check run.
+    #[serde(default)]
+    context: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,9 +60,9 @@ struct PrWake {
 #[serde(default)]
 struct Delivered {
     reviews: BTreeSet<String>,
-    /// Failed check name to the start time of the run that was told.
-    failed: BTreeMap<String, Option<String>>,
-    /// The items of the last wake, for a `set` that finds it still pending.
+    /// Failed check (see `check_key`) to the start times of the runs told.
+    failed: BTreeMap<String, BTreeSet<Option<String>>>,
+    /// The items of a wake nobody has taken yet; empty when there is none.
     wake: PrWake,
 }
 
@@ -228,6 +231,13 @@ fn failed_now(snapshot: &PrSnapshot) -> bool {
     summary.pending == 0 && summary.failed > 0
 }
 
+/// Kind and shown name. Two lines can still share it: a check run without a
+/// workflow may be named like `<workflow> / <name>`.
+fn check_key(check: &PrCheckLine) -> String {
+    let kind = if check.context { "status" } else { "run" };
+    format!("{kind}:{}", check.name)
+}
+
 impl Delivered {
     fn load(json: &Option<String>) -> Self {
         json.as_deref()
@@ -242,17 +252,17 @@ impl Delivered {
             self.failed.clear();
             return;
         }
-        self.failed.retain(|name, _| {
-            !now.checks.iter().any(|check| {
-                check.name == *name && matches!(check.state.as_str(), "pending" | "passed")
-            })
+        self.failed.retain(|key, _| {
+            let lines = || now.checks.iter().filter(|check| check_key(check) == *key);
+            lines().any(|check| check.state == "failed")
+                || !lines().any(|check| matches!(check.state.as_str(), "pending" | "passed"))
         });
     }
 
     /// Another start time is another run, even if it was never seen pending.
     fn knows(&self, check: &PrCheckLine) -> bool {
-        self.failed.get(&check.name).is_some_and(|at| {
-            !matches!((at, &check.started_at), (Some(told), Some(now)) if told != now)
+        self.failed.get(&check_key(check)).is_some_and(|told| {
+            check.started_at.is_none() || told.contains(&None) || told.contains(&check.started_at)
         })
     }
 
@@ -275,11 +285,19 @@ impl Delivered {
     }
 
     fn add(&mut self, told: &PrWake, now: &PrSnapshot) {
-        for check in &now.checks {
-            if check.state == "failed" && told.failed.contains(&check.name) {
-                self.failed
-                    .insert(check.name.clone(), check.started_at.clone());
-            }
+        let lines = now
+            .checks
+            .iter()
+            .filter(|check| check.state == "failed" && told.failed.contains(&check.name))
+            .collect::<Vec<_>>();
+        for check in &lines {
+            self.failed.remove(&check_key(check));
+        }
+        for check in lines {
+            self.failed
+                .entry(check_key(check))
+                .or_default()
+                .insert(check.started_at.clone());
         }
         self.reviews
             .extend(told.reviews.iter().map(|review| review.id.clone()));
@@ -375,6 +393,9 @@ fn due_ids(candidates: &[DueCandidate], now: i64, interval_ms: u64) -> Vec<Strin
             } else {
                 interval.saturating_mul(5)
             };
+            // A timer as long as the interval fires a little early by the
+            // stamp, which would skip every other round.
+            let need = need - need / 10;
             // A time in the future means the clock moved back.
             age >= need || row.tried_at > now
         })
@@ -536,6 +557,7 @@ fn check_lines(rows: Vec<StatusCheckJson>) -> Vec<PrCheckLine> {
             },
             state: state.to_string(),
             started_at: at.clone(),
+            context,
         };
         let key = (context, workflow, name);
         match keys.iter().position(|old| *old == key) {
@@ -829,6 +851,11 @@ fn write_set(
     let wakes = wakes_after_set(by, prior)?;
     let row = existing.filter(|_| same);
     let previous = row.as_ref().and_then(|row| stored_snapshot(&row.last_json));
+    // A poll that ran while this `set` fetched has the later answer.
+    let polled_since = row
+        .as_ref()
+        .map(|row| row.polled_at)
+        .filter(|polled_at| *polled_at > now && previous.is_some());
     if previous.as_ref().is_some_and(|old| old.state == "merged") {
         return Err("That pull request is already merged.".into());
     }
@@ -836,14 +863,28 @@ fn write_set(
         .as_ref()
         .map(|row| Delivered::load(&row.baseline_json))
         .unwrap_or_default();
-    delivered.forget(previous.as_ref(), snapshot);
+    let newer = previous.as_ref().filter(|_| polled_since.is_some());
+    let snapshot = match newer {
+        Some(newer) if newer.state != "open" => {
+            return Err(format!("That pull request is already {}.", newer.state));
+        }
+        Some(newer) => newer,
+        None => {
+            delivered.forget(previous.as_ref(), snapshot);
+            snapshot
+        }
+    };
     let pending = row
         .and_then(|row| row.event_json)
         .filter(|json| event_kind(json).as_deref() == Some("wake"));
     let (event_json, news) = if by == "agent" {
-        let mut news = pending
-            .map(|_| delivered.wake.clone())
-            .unwrap_or_default();
+        let mut news = std::mem::take(&mut delivered.wake);
+        news.failed.retain(|name| {
+            snapshot
+                .checks
+                .iter()
+                .any(|check| check.state == "failed" && check.name == *name)
+        });
         let fresh = delivered.undelivered(snapshot);
         delivered.add(&fresh, snapshot);
         for name in fresh.failed {
@@ -877,7 +918,7 @@ fn write_set(
         "INSERT INTO pr_watches (
             session_id, repo, number, watching, set_at, wakes,
             baseline_json, last_json, polled_at, event_json, tried_at
-         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?4, ?8, ?4)
+         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?9, ?8, ?4)
          ON CONFLICT(session_id) DO UPDATE SET
             repo = excluded.repo,
             number = excluded.number,
@@ -898,7 +939,8 @@ fn write_set(
             wakes,
             delivered_json,
             snapshot_json,
-            event_json
+            event_json,
+            polled_since.unwrap_or(now)
         ],
     )
     .map_err(|error| error.to_string())?;
@@ -920,13 +962,22 @@ fn clear_watch(conn: &mut Connection, session_id: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     if let Some(row) = load_watch(&tx, session_id).map_err(|error| error.to_string())? {
         let event_json = row.event_json.filter(|json| event_kind(json).as_deref() != Some("wake"));
+        let delivered_json = delivered_without_wake(&row.baseline_json)?;
         tx.execute(
-            "UPDATE pr_watches SET watching = 0, event_json = ?1 WHERE session_id = ?2",
-            params![event_json, session_id],
+            "UPDATE pr_watches SET watching = 0, event_json = ?1, baseline_json = ?2
+             WHERE session_id = ?3",
+            params![event_json, delivered_json, session_id],
         )
         .map_err(|error| error.to_string())?;
     }
     tx.commit().map_err(|error| error.to_string())
+}
+
+/// `baseline_json` once no wake is waiting to be taken.
+fn delivered_without_wake(json: &Option<String>) -> Result<String, String> {
+    let mut delivered = Delivered::load(json);
+    delivered.wake = PrWake::default();
+    serde_json::to_string(&delivered).map_err(|error| error.to_string())
 }
 
 fn event_kind(json: &str) -> Option<String> {
@@ -1067,6 +1118,11 @@ fn apply_in(
             delivered.wake = wake;
         }
         delivered.mute_untrusted(snapshot);
+    }
+    // A close replaces a wake nobody took; a reopen puts it back.
+    if snapshot.state == "open" && event_json.is_none() && delivered.wake != PrWake::default() {
+        let wake = wake_event(session_id, &link, snapshot, &delivered.wake);
+        event_json = Some(event_json_text(&wake)?);
     }
     let delivered_json = serde_json::to_string(&delivered).map_err(|error| error.to_string())?;
     let snapshot_json = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
@@ -1444,12 +1500,16 @@ fn take_event(
         return Ok(None);
     };
     let event: PrEvent = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let delivered_json = load_watch(&tx, session_id)
+        .map_err(|error| error.to_string())?
+        .map(|row| delivered_without_wake(&row.baseline_json))
+        .transpose()?;
     let linked = session_pr_link(&tx, session_id)
         .is_ok_and(|link| same_pr(&event.repo, event.number, &link));
     if !linked {
         tx.execute(
-            "UPDATE pr_watches SET event_json = NULL WHERE session_id = ?1",
-            [session_id],
+            "UPDATE pr_watches SET event_json = NULL, baseline_json = ?1 WHERE session_id = ?2",
+            params![delivered_json, session_id],
         )
         .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
@@ -1458,6 +1518,13 @@ fn take_event(
     if event.kind != kind {
         tx.commit().map_err(|error| error.to_string())?;
         return Ok(None);
+    }
+    if event.kind == "wake" {
+        tx.execute(
+            "UPDATE pr_watches SET baseline_json = ?1 WHERE session_id = ?2",
+            params![delivered_json, session_id],
+        )
+        .map_err(|error| error.to_string())?;
     }
     let updated = tx
         .execute(
@@ -1569,6 +1636,7 @@ mod tests {
                     name: (*name).into(),
                     state: (*state).into(),
                     started_at: None,
+                    context: false,
                 })
                 .collect(),
             reviews: reviews.to_vec(),
@@ -2159,22 +2227,22 @@ You asked to be woken for this PR. Carry on with it."
             DueCandidate {
                 id: "watched-due".into(),
                 watching: true,
-                tried_at: now - 1_000,
+                tried_at: now - 900,
             },
             DueCandidate {
                 id: "watched-early".into(),
                 watching: true,
-                tried_at: now - 999,
+                tried_at: now - 899,
             },
             DueCandidate {
                 id: "unwatched-due".into(),
                 watching: false,
-                tried_at: now - 5_000,
+                tried_at: now - 4_500,
             },
             DueCandidate {
                 id: "unwatched-early".into(),
                 watching: false,
-                tried_at: now - 4_999,
+                tried_at: now - 4_499,
             },
         ];
         assert_eq!(
@@ -2185,12 +2253,12 @@ You asked to be woken for this PR. Carry on with it."
             DueCandidate {
                 id: "fresh-watched".into(),
                 watching: true,
-                tried_at: now - 999,
+                tried_at: now - 899,
             },
             DueCandidate {
                 id: "fresh-unwatched".into(),
                 watching: false,
-                tried_at: now - 4_999,
+                tried_at: now - 4_499,
             },
             DueCandidate {
                 id: "old-unwatched".into(),
@@ -3068,5 +3136,106 @@ New reviews (written by reviewers on GitHub, not by the person you work for):\n\
             assert!(result.events.is_empty());
             assert!(result.cards.iter().all(|card| card.number != 1 && card.failed == 0));
         }
+    }
+
+    /// Closed on the head `open_view(1, "a", ..)` has.
+    fn closed_on_a() -> String {
+        view(1, "CLOSED", "a", "Fix the parser", None, json!([]), json!([]))
+    }
+
+    #[test]
+    fn a_slow_set_does_not_wake_twice_for_one_failure() {
+        let store = set_then(&news_view("", None));
+        let card = set_watch_at(&store, "chat", "agent", 2_000, &|_, _| {
+            let woke = poll_json(&store, 3_000, &news_view("FAILURE", None));
+            assert_eq!(woke.events.len(), 1);
+            Ok(news_view("", None))
+        })
+        .unwrap();
+        assert!(card.news.unwrap().contains("- unit"));
+        assert_eq!((card.failed, card.polled_at), (1, 3_000));
+        let next = poll_json(&store, 4_000, &news_view("FAILURE", None));
+        assert!(next.events.is_empty());
+        assert_eq!(next.cards[0].wakes, 1);
+    }
+
+    #[test]
+    fn a_status_context_and_a_check_run_of_one_name_are_told_apart() {
+        let both = checks_view(
+            1,
+            "a",
+            json!([
+                {"__typename": "StatusContext", "context": "build", "state": "SUCCESS"},
+                check_run("build", "COMPLETED", "FAILURE")
+            ]),
+        );
+        let store = set_then(&both);
+        assert!(poll_json(&store, 2_000, &both).events.is_empty());
+    }
+
+    #[test]
+    fn two_failed_runs_shown_under_one_name_do_not_forget_each_other() {
+        let both = checks_view(
+            1,
+            "a",
+            json!([
+                run("CI", "build", "FAILURE", "2026-06-01T10:00:00Z"),
+                run("", "CI / build", "FAILURE", "2026-06-01T11:00:00Z")
+            ]),
+        );
+        let store = set_then(&both);
+        assert!(poll_json(&store, 2_000, &both).events.is_empty());
+    }
+
+    #[test]
+    fn closing_and_reopening_keeps_a_wake_nobody_took() {
+        let store = woken_store();
+        let failed = open_view(1, "a", Some("unit"));
+        poll_json(&store, 3_000, &closed_on_a());
+        let reopened = poll_json(&store, 4_000, &failed).events;
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].kind, "wake");
+        assert!(take(&store, "chat", "wake").is_some());
+        poll_json(&store, 5_000, &closed_on_a());
+        assert!(poll_json(&store, 6_000, &failed).events.is_empty());
+    }
+
+    #[test]
+    fn an_agent_set_still_hears_a_wake_that_a_close_replaced() {
+        let store = woken_store();
+        poll_json(&store, 3_000, &closed_on_a());
+        let failed = open_view(1, "a", Some("unit"));
+        // The closed snapshot has no checks, so only the untaken wake names it.
+        let card = agent_set(&store, "chat", 4_000, &failed);
+        assert!(card.news.unwrap().contains("- unit"));
+        assert!(poll_json(&store, 5_000, &failed).events.is_empty());
+    }
+
+    #[test]
+    fn a_cleared_wake_does_not_come_back() {
+        let store = woken_store();
+        clear_watch(&mut store.lock_conn().unwrap(), "chat").unwrap();
+        poll_json(&store, 3_000, &closed_on_a());
+        let reopened = poll_json(&store, 4_000, &open_view(1, "a", Some("unit")));
+        assert!(reopened.events.is_empty());
+    }
+
+    #[test]
+    fn news_leaves_out_a_failure_that_is_gone() {
+        let store = woken_store();
+        let pending = checks_view(1, "b", json!([check_run("unit", "QUEUED", "")]));
+        assert_eq!(agent_set(&store, "chat", 3_000, &pending).news, None);
+    }
+
+    #[test]
+    fn a_poll_a_shade_early_still_counts() {
+        let store = set_then(&open_view(1, "a", None));
+        let calls = AtomicUsize::new(0);
+        poll_at(&store, 60_000, 1_000 + 59_900, &|_, number| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(open_view(number, "a", None))
+        })
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
