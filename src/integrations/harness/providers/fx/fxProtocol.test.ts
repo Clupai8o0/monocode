@@ -341,6 +341,7 @@ describe("fx protocol", () => {
       type: "tool.updated",
       status: "completed",
     });
+    expect(completed).not.toHaveProperty("command");
   });
 
   it("labels a shell call with the command from fx's command_result", () => {
@@ -419,5 +420,42 @@ describe("fx protocol", () => {
       title: "Edit app.ts",
       preview: { kind: "write", path: "app.ts", fileName: "app.ts" },
     });
+  });
+
+  it.each([
+    { title: "Edit", rawInput: { command: "create", path: "a.ts" } },
+    { title: "redis: eval", rawInput: { command: "return 1" } },
+  ])("puts no command on $title when fx names no shell", (call) => {
+    const [event] = eventsFromAcpUpdate({
+      update: { sessionUpdate: "tool_call", toolCallId: "not-shell-fx", ...call },
+    });
+    expect(event).not.toHaveProperty("command");
+  });
+
+  it.each([
+    ["find", "Shell"],
+    ["bash: x", "x"],
+  ])("titles a reported %s as before", (command, title) => {
+    const [event] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "title-fx",
+        kind: "execute",
+        command_result: { command },
+      },
+    });
+    expect(event).toMatchObject({ title, command });
+  });
+
+  it("puts no command on a read", () => {
+    const [event] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "read-fx",
+        kind: "read",
+        rawInput: { path: "a.ts" },
+      },
+    });
+    expect(event).not.toHaveProperty("command");
   });
 });

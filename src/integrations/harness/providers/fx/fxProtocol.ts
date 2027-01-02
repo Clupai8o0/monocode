@@ -9,6 +9,7 @@ import {
   extractShellCommand,
   extractSkillName,
   extractToolPreview,
+  extractShellScript,
 } from "../../core/preview";
 import { fxToolInfo, fxToolVerb } from "./fxTool";
 import { acpAgentInfo } from "../../core/acpSubagents";
@@ -208,22 +209,21 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
       ? fx.preview
       : (fx.preview ?? extractToolPreview(update, tool));
     const rawTitle = fx.title ?? toolLabel(update) ?? toolLabel(tool);
-    const rawCommand =
-      reportedCommand(update, tool) ??
-      extractShellCommand(
-        update.rawInput,
-        tool.rawInput,
-        update.raw_input,
-        tool.raw_input,
-        update.input,
-        tool.input,
-        update,
-      );
+    const inputs = [
+      update.rawInput,
+      tool.rawInput,
+      update.raw_input,
+      tool.raw_input,
+      update.input,
+      tool.input,
+      update,
+    ];
+    const reported = reportedCommand(update, tool);
     const title =
       composeToolTitle({
         kind: toolKind,
         title: rawTitle,
-        command: rawCommand,
+        command: extractShellCommand(...inputs),
         skill: extractSkillName(
           update.rawInput,
           tool.rawInput,
@@ -250,7 +250,7 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
     // fx names a shell call by `command_result` and often omits `kind`.
     const shellKind = agent
       ? agent.kind
-      : rawCommand && (!toolKind || toolKind === "other")
+      : reported && (!toolKind || toolKind === "other")
         ? "execute"
         : toolKind;
     return [
@@ -263,7 +263,11 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         detail: cap(fx.detail ?? "") || toolDetail(update, tool),
         preview,
         ...agent,
-        ...shellFields(callId, shellKind, rawTitle, rawCommand, status),
+        ...shellEventFields(
+          shellKind,
+          rawTitle,
+          reported ? shellCommandOf(reported) : extractShellScript(...inputs),
+        ),
       },
     ];
   }
@@ -629,16 +633,6 @@ function reportedCommand(
     asRecord(tool.command_result) ??
     asRecord(tool.commandResult);
   return rec ? stringField(rec, "command") : undefined;
-}
-
-function shellFields(
-  callId: string,
-  kind: string | undefined,
-  title: string | undefined,
-  raw: string | undefined,
-  status?: string,
-) {
-  return shellEventFields(callId, kind, title, shellCommandOf(raw), status);
 }
 
 function toolLabel(rec: Record<string, unknown>): string | undefined {

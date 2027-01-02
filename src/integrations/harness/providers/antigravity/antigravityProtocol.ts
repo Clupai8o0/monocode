@@ -9,10 +9,10 @@ import {
   extractShellCommand,
   extractSkillName,
   extractToolPreview,
+  extractShellScript,
 } from "../../core/preview";
 import { acpAgentInfo } from "../../core/acpSubagents";
 import { shellEventFields } from "../../core/shellCommand";
-import { shellCommandOf } from "../../core/shellIntent";
 
 export type AntigravityModeId = "default" | "auto_edit" | "yolo";
 
@@ -235,12 +235,18 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         detail: toolDetail(update, tool),
         preview,
         ...agent,
-        ...shellFields(
-          callId,
+        ...shellEventFields(
           agent?.kind ?? toolKind,
           rawTitle,
-          rawCommand,
-          status,
+          extractShellScript(
+            update.rawInput,
+            tool.rawInput,
+            update.raw_input,
+            tool.raw_input,
+            update.input,
+            tool.input,
+            update,
+          ),
         ),
       },
     ];
@@ -484,16 +490,6 @@ function planEvent(update: Record<string, unknown>): HarnessEvent | null {
     return { type: "plan", text: update.text };
   }
   return null;
-}
-
-function shellFields(
-  callId: string,
-  kind: string | undefined,
-  title: string | undefined,
-  raw: string | undefined,
-  status?: string,
-) {
-  return shellEventFields(callId, kind, title, shellCommandOf(raw), status);
 }
 
 function toolLabel(rec: Record<string, unknown>): string | undefined {

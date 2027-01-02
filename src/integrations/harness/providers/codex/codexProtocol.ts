@@ -461,13 +461,6 @@ export function mapCodexNotification(
           kind: "execute",
           detail: delta,
           status: "in_progress",
-          ...shellEventFields(
-            itemId,
-            "execute",
-            undefined,
-            shellCommandOf(undefined),
-            "in_progress",
-          ),
         },
       ],
     };
@@ -802,13 +795,18 @@ function mapToolItem(
 
   if (itemType === "commandExecution") {
     const command = codexCommandText(item) ?? "Shell";
-    const script = shellCommandOf(codexCommandText(item));
+    const argv = item.command;
+    const script = shellCommandOf(
+      Array.isArray(argv) && argv.every((part) => typeof part === "string")
+        ? argv
+        : codexCommandText(item),
+    );
     const status = mapItemStatus(stringField(item, "status"), completed);
     const output =
       stringField(item, "aggregatedOutput") ?? stringField(item, "output");
     const presentation = codexCommandPresentation(item, command);
     const eventType = completed ? "tool.updated" : "tool.started";
-    const fields = shellEventFields(callId, "execute", command, script, status);
+    const fields = shellEventFields("execute", command, script);
     if (eventType === "tool.started") {
       return {
         type: "tool.started",

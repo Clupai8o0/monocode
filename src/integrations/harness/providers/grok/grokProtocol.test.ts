@@ -226,6 +226,7 @@ describe("grok protocol", () => {
       type: "tool.updated",
       status: "completed",
     });
+    expect(completed[0]).not.toHaveProperty("command");
   });
 
   it("maps turn_completed usage onto the context meter", () => {
@@ -381,5 +382,27 @@ describe("grok protocol", () => {
 
   it("extracts plan text from exit_plan_mode", () => {
     expect(planFromExitPlan({ planContent: "Ship it" })).toBe("Ship it");
+  });
+
+  it("quotes an argv command so its words keep their meaning", () => {
+    const [event] = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "argv-grok",
+      kind: "execute",
+      title: "Bash",
+      rawInput: { command: ["git", "commit", "-m", "then; gh pr create"] },
+    });
+    expect(event).toMatchObject({ command: "git commit -m 'then; gh pr create'" });
+  });
+
+  it("puts no command on a tool that is not a shell", () => {
+    const [event] = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "edit-grok",
+      kind: "edit",
+      title: "Edit",
+      rawInput: { command: "create", path: "a.ts" },
+    });
+    expect(event).not.toHaveProperty("command");
   });
 });

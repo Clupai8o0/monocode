@@ -1149,4 +1149,18 @@ describe("mapCodexSubagentSteps", () => {
     const steps = subagentBash("completed", "12 passed");
     expect(steps[0]).not.toHaveProperty("detail");
   });
+
+  it("quotes an argv command that has no launcher", () => {
+    const mapped = mapCodexNotification("item/started", {
+      item: {
+        id: "argv-codex",
+        type: "commandExecution",
+        command: ["git", "commit", "-m", "then; gh pr create"],
+        status: "inProgress",
+      },
+    });
+    expect(mapped.events[0]).toMatchObject({
+      command: "git commit -m 'then; gh pr create'",
+    });
+  });
 });

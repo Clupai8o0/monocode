@@ -538,6 +538,21 @@ describe("devin updates", () => {
       type: "tool.updated",
       status: "completed",
     });
+    expect(completed[0]).not.toHaveProperty("command");
+  });
+
+  it("puts no command on an edit", () => {
+    const [event] = devinEventsFromUpdate(
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-devin",
+        kind: "edit",
+        title: "Edit",
+        rawInput: { command: "create", path: "a.ts" },
+      }),
+    );
+    expect(event).toBeDefined();
+    expect(event).not.toHaveProperty("command");
   });
 
   it("strips terminal colour codes from tool output", () => {

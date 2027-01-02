@@ -987,6 +987,31 @@ describe("cursor shell script", () => {
         status: "completed",
       }),
     );
+    const completed = events.findLast(
+      (event) => event.type === "tool.updated" && event.callId === "shell-script-cursor",
+    );
+    expect(completed).not.toHaveProperty("command");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+  });
+
+  it("puts no command on an edit", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-edit");
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-cursor",
+        title: "Edit",
+        kind: "edit",
+        rawInput: { command: "create", path: "a.ts" },
+      },
+    });
+    const edit = events.find(
+      (event) => event.type === "tool.updated" && event.callId === "edit-cursor",
+    );
+    expect(edit).toBeDefined();
+    expect(edit).not.toHaveProperty("command");
     reply(promptId, { stopReason: "end_turn" });
     await turn;
   });

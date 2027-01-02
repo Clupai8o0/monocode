@@ -524,4 +524,45 @@ describe("grok live turn sequence", () => {
     await next;
     await stopGrokSession("t8");
   });
+
+  it("puts the script of an approval request on its call", async () => {
+    const events: HarnessEvent[] = [];
+    const script = "git push\ngh pr view 5";
+    const turn = sendGrokTurn({
+      sessionId: "t-script",
+      cwd: "/repo",
+      model: "grok:grok-4.6",
+      runtimeMode: "supervised",
+      text: "run git",
+      attachments: [],
+      onEvent: (e) => events.push(e),
+    });
+    await handshake();
+    await waitFor(() => parse().some((m) => m.method === "session/prompt"), "prompt");
+    const promptId = parse().find((m) => m.method === "session/prompt")!.id;
+    onLine!(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/request_permission",
+      params: {
+        sessionId: "S1",
+        toolCall: {
+          toolCallId: "call_script",
+          title: "Execute",
+          kind: "execute",
+          rawInput: { command: script },
+        },
+        options: [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+        ],
+      },
+    }));
+    await waitFor(() => events.some((e) => e.type === "approval.requested"), "approval.requested");
+    expect(events.find((e) => e.type === "tool.updated")).toMatchObject({ command: script });
+    respondGrokApproval("t-script", 1, "allow");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+    await stopGrokSession("t-script");
+  });
 });

@@ -53,29 +53,102 @@ export function inferShellIntent(command: string): ShellIntent | undefined {
   );
 }
 
+/** A longer script gets no command: a cut one could mean something else. */
+const MAX_EVENT_COMMAND_CHARS = 20_000;
+
+const POSIX_LAUNCHERS = new Set(["sh", "bash", "zsh", "dash"]);
+
+/** A launcher's flags are short ones, and the last one takes the script. */
+const LAUNCHER_FLAG = /^-[a-z]+$/;
+
+/** One word with nothing a shell would act on: no quotes, operators or newline. */
+const BARE_WORD = `[^\\s'"\\\\;&|<>()\`$#][^\\s'"\\\\;&|<>()\`$]*`;
+const SINGLE_QUOTED = `'[^']*'`;
+const DOUBLE_QUOTED = `"(?:[^"\\\\]|\\\\[\\s\\S])*"`;
+const STRICT_LAUNCHER = new RegExp(
+  `^(${SINGLE_QUOTED}|${DOUBLE_QUOTED}|${BARE_WORD})((?:[ \\t]+-[a-z]+)+)[ \\t]+(${SINGLE_QUOTED}|${DOUBLE_QUOTED}|${BARE_WORD})$`,
+);
+
+function isLauncher(executable: string, flags: readonly string[]): boolean {
+  return (
+    POSIX_LAUNCHERS.has(binName(executable)) &&
+    flags.every((flag) => LAUNCHER_FLAG.test(flag)) &&
+    !!flags[flags.length - 1]?.includes("c")
+  );
+}
+
+function unquote(word: string): string {
+  if (word.startsWith("'")) {
+    return word.slice(1, -1);
+  }
+  if (word.startsWith('"')) {
+    // In double quotes a backslash only escapes these.
+    return word.slice(1, -1).replace(/\\([$`"\\\n])/g, (_, c) => (c === "\n" ? "" : c));
+  }
+  return word;
+}
+
+/**
+ * Unwraps a POSIX launcher only when the whole string is one: the shell, its
+ * flags and exactly one script. Anything else is returned unchanged, so a
+ * command is never replaced by a part of itself.
+ */
+export function strictUnwrapShell(command: string): string {
+  let current = command;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const match = STRICT_LAUNCHER.exec(current.trim());
+    if (!match) {
+      break;
+    }
+    const [, executable, flags, script] = match;
+    if (!isLauncher(unquote(executable), flags.trim().split(/[ \t]+/))) {
+      break;
+    }
+    current = unquote(script);
+  }
+  return current;
+}
+
+function quoteArg(arg: string): string {
+  return /^[A-Za-z0-9_\-./:=@%+,]+$/.test(arg)
+    ? arg
+    : `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function argvScript(argv: readonly string[]): string {
+  const script = argv[argv.length - 1];
+  if (argv.length >= 3 && isLauncher(argv[0], argv.slice(1, -1))) {
+    return strictUnwrapShell(script);
+  }
+  return argv.map(quoteArg).join(" ");
+}
+
+/**
+ * The shell script a live tool event should carry, from a command string or an
+ * argv. The whole script, or absent when it is empty or longer than 20,000
+ * characters.
+ */
+export function shellCommandOf(
+  raw: string | readonly string[] | undefined,
+): string | undefined {
+  if (raw == null || raw.length === 0) {
+    return undefined;
+  }
+  const script = (
+    typeof raw === "string" ? strictUnwrapShell(raw.trim()) : argvScript(raw)
+  ).trim();
+  if (!script || script.length > MAX_EVENT_COMMAND_CHARS) {
+    return undefined;
+  }
+  return script;
+}
+
 /**
  * Codex may expose a command through the argv used to launch the user's shell,
  * for example `/bin/zsh -lc "cat package.json"` or
  * `pwsh.exe -Command "Get-Content package.json"`. The launcher is transport
  * noise for this visual-only classifier; inspect the script it was given.
  */
-/** Live tool events keep the whole script. Longer than this, the tail is cut. */
-const MAX_EVENT_COMMAND_CHARS = 20_000;
-
-/**
- * The shell script a live tool event should carry. Launchers such as
- * `/bin/zsh -lc '…'` are unwrapped. Empty input is absent. The result is
- * never shortened to a label; only a tail past 20,000 characters is cut.
- */
-export function shellCommandOf(raw: string | undefined): string | undefined {
-  if (raw == null) return undefined;
-  const script = unwrapShellCommand(raw);
-  if (!script) return undefined;
-  return script.length > MAX_EVENT_COMMAND_CHARS
-    ? script.slice(0, MAX_EVENT_COMMAND_CHARS)
-    : script;
-}
-
 export function unwrapShellCommand(command: string): string {
   let current = command.trim();
   for (let depth = 0; depth < 2; depth += 1) {

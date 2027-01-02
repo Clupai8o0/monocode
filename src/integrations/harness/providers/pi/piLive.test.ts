@@ -236,4 +236,25 @@ describe("Pi live session", () => {
     );
     await stopPiSession("pi-shell-script");
   });
+
+  it("puts no command on a tool that merely sounds like a shell", async () => {
+    const events: HarnessEvent[] = [];
+    await compactPiContext({
+      sessionId: "pi-not-shell",
+      cwd: "/repo",
+      model: "pi:default",
+      runtimeMode: "supervised",
+      onEvent: (event) => events.push(event),
+    });
+    mocks.frames.at(-1)!({
+      type: "tool_execution_start",
+      toolCallId: "not-shell-pi",
+      toolName: "mcp__redis__run_command",
+      args: { command: "git push" },
+    });
+    const started = events.find((event) => event.type === "tool.started");
+    expect(started).toBeDefined();
+    expect(started).not.toHaveProperty("command");
+    await stopPiSession("pi-not-shell");
+  });
 });

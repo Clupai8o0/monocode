@@ -1,8 +1,7 @@
 import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
-import { extractShellCommand } from "../../core/preview";
-import { shellEventFields } from "../../core/shellCommand";
+import { permissionScript, shellEventFields } from "../../core/shellCommand";
 import { shellCommandOf } from "../../core/shellIntent";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
@@ -587,11 +586,10 @@ function fxPermissionScript(params: unknown): string | undefined {
 async function handlePermission(live: Live, id: number, params: unknown) {
   const request = permissionRequestFromAcp(params);
   if (request.callId) {
-    const script = shellCommandOf(
-      fxPermissionScript(params) ?? extractShellCommand(params),
-    );
+    const reported = shellCommandOf(fxPermissionScript(params));
+    const script = reported ?? permissionScript(params);
     const shellKind =
-      script && (!request.kind || request.kind === "other")
+      reported && (!request.kind || request.kind === "other")
         ? "execute"
         : request.kind;
     live.onEvent({
@@ -600,7 +598,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       title: request.title,
       kind: request.kind,
       preview: request.preview,
-      ...shellEventFields(request.callId, shellKind, request.title, script),
+      ...shellEventFields(shellKind, request.title, script),
     });
   }
   const optionId = live.planning

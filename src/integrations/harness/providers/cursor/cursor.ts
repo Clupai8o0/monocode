@@ -55,6 +55,7 @@ import {
   isAgentToolName,
   isWeakToolTitle,
   mergeToolPreview,
+  extractShellScript,
 } from "../../core/preview";
 import { shellEventFields } from "../../core/shellCommand";
 import { shellCommandOf } from "../../core/shellIntent";
@@ -818,11 +819,16 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       status: shownStatus,
       preview,
       ...shellEventFields(
-        callId,
         kind,
         command ?? title,
-        shellCommandOf(rawCommand),
-        shownStatus,
+        command
+          ? shellCommandOf(command)
+          : extractShellScript(
+              tool.rawInput,
+              tool.raw_input,
+              tool.input,
+              subject,
+            ),
       ),
     });
     if (preview?.path || preview?.query) {
@@ -1007,11 +1013,16 @@ function handleSessionUpdate(live: Live, params: unknown) {
         detail: toolOutput(update, tool),
         preview,
         ...shellEventFields(
-          callId,
           toolKind,
           rawTitle,
-          shellCommandOf(rawCommand),
-          status,
+          extractShellScript(
+            update.rawInput,
+            tool.rawInput,
+            update.raw_input,
+            tool.raw_input,
+            update.input,
+            tool.input,
+          ),
         ),
       });
       return;
@@ -1036,11 +1047,16 @@ function handleSessionUpdate(live: Live, params: unknown) {
       detail,
       preview,
       ...shellEventFields(
-        callId,
         toolKind,
         rawTitle,
-        shellCommandOf(rawCommand),
-        displayedStatus,
+        extractShellScript(
+          update.rawInput,
+          tool.rawInput,
+          update.raw_input,
+          tool.raw_input,
+          update.input,
+          tool.input,
+        ),
       ),
     });
     if (agent) {
@@ -1360,11 +1376,9 @@ function applyStoredCursorToolCall(
     status: shownStatus,
     preview,
     ...shellEventFields(
-      stored.toolCallId,
       mappedKind,
       stored.toolName,
-      shellCommandOf(rawCommand),
-      shownStatus,
+      extractShellScript(stored.args),
     ),
   });
   const cached = live.subagentRuns.get(stored.toolCallId);

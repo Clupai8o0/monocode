@@ -4,7 +4,6 @@ import type { Attachment, RuntimeMode, ToolPreview } from "../../../../features/
 import { normalizeTaskListStatus } from "../../../../features/sessions/model/taskList";
 import { acpAgentInfo } from "../../core/acpSubagents";
 import { shellEventFields } from "../../core/shellCommand";
-import { shellCommandOf } from "../../core/shellIntent";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
 import type { UserQuestion, UserQuestionReply } from "../../../../features/sessions/model/userQuestion";
 import { questionsFromUnknown, selectedAnswerLabels } from "../../../../features/sessions/model/userQuestion";
@@ -14,6 +13,7 @@ import {
   extractShellCommand,
   extractSkillName,
   extractToolPreview,
+  extractShellScript,
 } from "../../core/preview";
 
 export const AUTH_HELP =
@@ -339,7 +339,6 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         title: name ? humanizeToolName(name) : undefined,
         kind: deltaKind,
         status: "pending",
-        ...shellFields(callId, deltaKind, name, undefined, "pending"),
       },
     ];
   }
@@ -411,12 +410,18 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         detail: cap(toolDetail(update, tool) ?? "") || undefined,
         preview,
         ...agent,
-        ...shellFields(
-          callId,
+        ...shellEventFields(
           agent?.kind ?? toolKind,
           rawTitle,
-          rawCommand,
-          status,
+          extractShellScript(
+            update.rawInput,
+            tool.rawInput,
+            update.raw_input,
+            tool.raw_input,
+            update.input,
+            tool.input,
+            grok.input,
+          ),
         ),
       },
     ];
@@ -807,16 +812,6 @@ function toolDetail(
   if (outputText.trim()) return cap(outputText);
   const concise = stringField(asRecord(output) ?? {}, "content_concise");
   return concise ? cap(concise) : undefined;
-}
-
-function shellFields(
-  callId: string,
-  kind: string | undefined,
-  title: string | undefined,
-  raw: string | undefined,
-  status?: string,
-) {
-  return shellEventFields(callId, kind, title, shellCommandOf(raw), status);
 }
 
 function kindFromName(name?: string): string | undefined {

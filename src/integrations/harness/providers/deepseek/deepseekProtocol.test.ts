@@ -147,5 +147,18 @@ describe("DeepSeek Harness ACP protocol", () => {
       type: "tool.updated",
       status: "completed",
     });
+    expect(completed[0]).not.toHaveProperty("command");
+  });
+
+  it("puts no command on a read", () => {
+    const [event] = eventsFromAcpUpdate(withDeepSeekToolKind({ sessionId: "s", update: {
+      sessionUpdate: "tool_call",
+      toolCallId: "read-deepseek",
+      title: "read",
+      kind: "other",
+      rawInput: { path: "a.ts" },
+    } }));
+    expect(event).toBeDefined();
+    expect(event).not.toHaveProperty("command");
   });
 });

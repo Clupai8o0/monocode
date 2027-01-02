@@ -2456,4 +2456,31 @@ describe("files the agent sends", () => {
     expect(saveGeneratedImage).not.toHaveBeenCalled();
     expect(shown(events)).toEqual([]);
   });
+
+  it("puts a command only on Bash, not on tools that merely sound like a shell", async () => {
+    const { events, turn } = await startTurn("s1");
+    const names = ["SlashCommand", "mcp__redis__run_command", "Bash"];
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: {
+        content: names.map((name) => ({
+          type: "tool_use",
+          id: `toolu_${name}`,
+          name,
+          input: { command: "git push" },
+        })),
+      },
+    });
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    const started = (name: string) => events.find(
+      (event) => event.type === "tool.started" && event.callId === `toolu_${name}`,
+    );
+    expect(started("SlashCommand")).toBeDefined();
+    expect(started("SlashCommand")).not.toHaveProperty("command");
+    expect(started("mcp__redis__run_command")).toBeDefined();
+    expect(started("mcp__redis__run_command")).not.toHaveProperty("command");
+    expect(started("Bash")).toMatchObject({ command: "git push" });
+  });
 });

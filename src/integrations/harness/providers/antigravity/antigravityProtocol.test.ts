@@ -143,5 +143,18 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
       type: "tool.updated",
       status: "completed",
     });
+    expect(completed[0]).not.toHaveProperty("command");
+  });
+
+  it("puts no command on an edit", () => {
+    const [event] = protocol.eventsFromAcpUpdate({ update: {
+      sessionUpdate: "tool_call",
+      toolCallId: "edit-antigravity",
+      kind: "edit",
+      title: "Edit",
+      rawInput: { command: "create", path: "a.ts" },
+    } });
+    expect(event).toBeDefined();
+    expect(event).not.toHaveProperty("command");
   });
 });
