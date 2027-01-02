@@ -30,6 +30,7 @@ mod error_log;
 mod external_editor;
 mod file_preview;
 mod fs;
+mod github;
 mod gitlab;
 mod habit_precheck;
 mod harness;
@@ -551,22 +552,22 @@ pub fn run() {
             fs::git_pull,
             fs::git_sync,
             fs::git_range_context,
-            fs::git_pr_status,
-            fs::git_pr_create,
-            fs::git_github_status,
-            fs::github_monocode_star_status,
-            fs::github_star_monocode,
-            fs::git_github_repo,
-            fs::git_github_repositories,
-            fs::git_github_work_item,
-            fs::git_github_work_items,
-            fs::git_github_work_item_details,
-            fs::git_github_work_item_thread,
-            fs::git_github_work_item_comment,
-            fs::git_github_pr_action,
-            fs::git_github_pr_diff,
-            fs::git_github_pr_checks,
-            fs::git_github_check_details,
+            github::git_pr_status,
+            github::git_pr_create,
+            github::git_github_status,
+            github::github_monocode_star_status,
+            github::github_star_monocode,
+            github::git_github_repo,
+            github::git_github_repositories,
+            github::git_github_work_item,
+            github::git_github_work_items,
+            github::git_github_work_item_details,
+            github::git_github_work_item_thread,
+            github::git_github_work_item_comment,
+            github::git_github_pr_action,
+            github::git_github_pr_diff,
+            github::git_github_pr_checks,
+            github::git_github_check_details,
             inbox_media::fetch_inbox_media,
             gitlab::gitlab_status,
             gitlab::gitlab_set_config,
