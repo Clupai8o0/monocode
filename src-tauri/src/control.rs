@@ -184,7 +184,9 @@ fn request_grant(
             || host.workers.contains_key(&grant.session)
             // A background process can finish after the turn. Its report is
             // confined to this grant's session and close_window revokes it.
-            || (action != "runs.report"
+            // Watching a pull request likewise only changes the calling chat,
+            // so all three also work with Operator off.
+            || (!matches!(action, "runs.report" | "prs.watch" | "prs.unwatch")
                 && !host
                     .active
                     .get(&grant.session)
@@ -774,6 +776,26 @@ mod tests {
         assert!(request_grant(&inner, "app", &token, "sessions.list").is_err());
         inner.close_window("main");
         assert!(request_grant(&inner, "app", &token, "runs.report").is_err());
+    }
+    #[test]
+    fn a_chat_can_watch_its_pull_request_with_operator_off() {
+        let mut inner = Inner::default();
+        assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
+        let token = inner.app_grants["ordinary"].token.clone();
+        inner.active.insert(
+            "ordinary".into(),
+            ActiveTurn {
+                window: "main".into(),
+                cwd: "/repo".into(),
+                app_allowed: false,
+            },
+        );
+        for action in ["prs.watch", "prs.unwatch"] {
+            assert!(request_grant(&inner, "app", &token, action).is_ok(), "{action}");
+        }
+        assert!(request_grant(&inner, "app", &token, "sessions.archive").is_err());
+        inner.close_window("main");
+        assert!(request_grant(&inner, "app", &token, "prs.watch").is_err());
     }
     #[test]
     fn app_token_survives_normal_turns_but_only_works_when_opted_in() {

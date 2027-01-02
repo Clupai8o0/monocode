@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 
 use crate::fs::{expand_home, git_checked, path_to_js};
+use crate::pr_watch::{merged_proof, MergedProof};
 use crate::session_store::{resolve_prefix, SessionStore};
 use crate::worktree_lifecycle::reserve_removal;
 use crate::worktrees::{
@@ -51,14 +52,14 @@ fn same_full_commit(stored: &str, tip: &str) -> bool {
     full_commit_id(stored) && full_commit_id(tip) && stored == tip
 }
 
-/// Heads GitHub recorded as merged for chats whose folder is `path`.
+/// What GitHub recorded as merged for chats whose folder is `path`.
 /// `Attached` is the widest scope that still includes archived chats.
-fn proof_heads(store: &SessionStore, path: &Path) -> Result<Vec<String>, String> {
+fn merged_proofs(store: &SessionStore, path: &Path) -> Result<Vec<MergedProof>, String> {
     let conn = store.lock_conn().map_err(could_not_check)?;
     let ids = matching_session_ids(&conn, path, SessionScope::Attached).map_err(could_not_check)?;
     Ok(ids
         .into_iter()
-        .filter_map(|id| crate::pr_watch::merged_head(&conn, &id))
+        .filter_map(|id| merged_proof(&conn, &id))
         .collect())
 }
 
@@ -386,7 +387,7 @@ impl Removal<'_> {
 
     fn check_git_with(
         &self,
-        merged_heads: &dyn Fn() -> Result<Vec<String>, String>,
+        merged_proofs: &dyn Fn() -> Result<Vec<MergedProof>, String>,
     ) -> Result<(Worktree, String), String> {
         let trees = list(self.root).map_err(could_not_check)?;
         let tree = trees
@@ -422,13 +423,14 @@ impl Removal<'_> {
             .map_err(could_not_check)?;
         if ahead != 0 {
             // A squash or rebase merge on GitHub leaves this branch ahead.
-            // The stored merged head has to be this branch's own full tip.
+            // The stored merged head has to be this branch's own full tip, and
+            // merged into the target: a stacked branch's base is not enough.
             let tip = git(path, &["rev-parse", &format!("refs/heads/{branch}")])
                 .map_err(could_not_check)?;
-            let heads = merged_heads()?;
-            if !heads
+            let proofs = merged_proofs()?;
+            if !proofs
                 .iter()
-                .any(|head| same_full_commit(head, tip.trim()))
+                .any(|proof| proof.base == target && same_full_commit(&proof.head, tip.trim()))
             {
                 return Err(format!("branch not merged into {target}"));
             }
@@ -445,13 +447,19 @@ impl Removal<'_> {
         Ok(())
     }
 
+    /// The git part of `check` alone, for a chat that is still open.
+    fn check_merged(&self, store: &SessionStore) -> Result<(), String> {
+        self.check_git_with(&|| merged_proofs(store, self.path))
+            .map(drop)
+    }
+
     fn check(
         &self,
         store: &SessionStore,
         in_use: impl FnOnce(&Path) -> Result<bool, String>,
     ) -> Result<(), String> {
         let path = self.path;
-        self.check_git_with(&|| proof_heads(store, path))?;
+        self.check_git_with(&|| merged_proofs(store, path))?;
         if in_use(self.path).map_err(could_not_check)? {
             return Err("a terminal or agent is using it".into());
         }
@@ -475,7 +483,7 @@ impl Removal<'_> {
             ..*self
         };
         let proof_path = pinned.path;
-        let (tree, main) = pinned.check_git_with(&|| proof_heads(store, proof_path))?;
+        let (tree, main) = pinned.check_git_with(&|| merged_proofs(store, proof_path))?;
         let result = remove_tidy_with_sessions(
             store,
             &tree,
@@ -681,6 +689,31 @@ pub async fn worktree_removal_check(
             marker: None,
         };
         removal.check(&app.state::<SessionStore>(), |p| in_use(&app, p, true))
+    })
+    .await
+    .map_err(could_not_check)
+    .and_then(|check| check)
+    .into()
+}
+
+/// Whether the folder's work has landed, asked before its chat is archived. It
+/// does not look at terminals, agents or open chats.
+#[tauri::command]
+pub async fn worktree_merged_check(
+    cwd: String,
+    path: String,
+    merge_target: Option<String>,
+    app: tauri::AppHandle,
+) -> RemovalCheck {
+    crate::background_work::read(move || {
+        let removal = Removal {
+            root: &expand_home(&cwd),
+            path: &expand_home(&path),
+            merge_target: merge_target.as_deref(),
+            except_session_ids: &[],
+            marker: None,
+        };
+        removal.check_merged(&app.state::<SessionStore>())
     })
     .await
     .map_err(could_not_check)

@@ -18,6 +18,9 @@ const REVIEW_BODY_CHARS: usize = 600;
 struct PrSnapshot {
     state: String,
     head: String,
+    /// The branch it merges into; empty in a row stored before this was asked.
+    #[serde(default)]
+    base: String,
     title: String,
     url: String,
     checks: Vec<PrCheckLine>,
@@ -63,6 +66,14 @@ struct Delivered {
     /// Failed check (see `check_key`) to the start times of the runs told.
     failed: BTreeMap<String, BTreeSet<Option<String>>>,
     /// The items of a wake nobody has taken yet; empty when there is none.
+    wake: PrWake,
+    /// The last wake taken, so a refused send can put it back.
+    taken: Option<TakenWake>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TakenWake {
+    event: PrEvent,
     wake: PrWake,
 }
 
@@ -428,6 +439,8 @@ fn parse_pr_view(json: &str) -> Result<PrSnapshot, String> {
         #[serde(default)]
         head_ref_oid: String,
         #[serde(default)]
+        base_ref_name: String,
+        #[serde(default)]
         merged_at: Option<String>,
         #[serde(default)]
         status_check_rollup: Option<Vec<StatusCheckJson>>,
@@ -447,6 +460,7 @@ fn parse_pr_view(json: &str) -> Result<PrSnapshot, String> {
     Ok(PrSnapshot {
         state: normalize_state(&view.state, view.merged_at.as_deref())?,
         head,
+        base: view.base_ref_name.trim().to_string(),
         title: view.title.trim().to_string(),
         url: view.url.trim().to_string(),
         checks,
@@ -706,11 +720,16 @@ fn row_matches(row: &WatchRow, link: &PrLink) -> bool {
     u64::try_from(row.number).is_ok_and(|number| same_pr(&row.repo, number, link))
 }
 
-/// Head of the stored snapshot when that snapshot says the chat's linked pull
-/// request was merged. `conn` is the sessions database; there is no
-/// process-wide handle.
-#[allow(dead_code)] // For a later piece; only the tests call it so far.
-pub(crate) fn merged_head(conn: &Connection, session_id: &str) -> Option<String> {
+/// What GitHub merged: this head, into this branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MergedProof {
+    pub(crate) head: String,
+    pub(crate) base: String,
+}
+
+/// From the stored snapshot, when it says the chat's linked pull request was
+/// merged. `conn` is the sessions database; there is no process-wide handle.
+pub(crate) fn merged_proof(conn: &Connection, session_id: &str) -> Option<MergedProof> {
     let (repo, number, json, link): (String, i64, String, Option<String>) = conn
         .query_row(
             "SELECT w.repo, w.number, w.last_json, s.linked_work_item_json
@@ -725,7 +744,10 @@ pub(crate) fn merged_head(conn: &Connection, session_id: &str) -> Option<String>
         return None;
     }
     let snapshot: PrSnapshot = serde_json::from_str(&json).ok()?;
-    (snapshot.state == "merged").then_some(snapshot.head)
+    (snapshot.state == "merged").then_some(MergedProof {
+        head: snapshot.head,
+        base: snapshot.base,
+    })
 }
 
 fn gh_fetch(repo: &str, number: u64) -> Result<String, String> {
@@ -878,6 +900,7 @@ fn write_set(
         .and_then(|row| row.event_json)
         .filter(|json| event_kind(json).as_deref() == Some("wake"));
     let (event_json, news) = if by == "agent" {
+        delivered.taken = None;
         let mut news = std::mem::take(&mut delivered.wake);
         news.failed.retain(|name| {
             snapshot
@@ -977,6 +1000,7 @@ fn clear_watch(conn: &mut Connection, session_id: &str) -> Result<(), String> {
 fn delivered_without_wake(json: &Option<String>) -> Result<String, String> {
     let mut delivered = Delivered::load(json);
     delivered.wake = PrWake::default();
+    delivered.taken = None;
     serde_json::to_string(&delivered).map_err(|error| error.to_string())
 }
 
@@ -1189,7 +1213,7 @@ fn terminal_event(session_id: &str, link: &PrLink, snapshot: &PrSnapshot) -> PrE
 
 /// Archived and hidden chats, missing links, and anything that is not a GitHub
 /// pull request lose their row. A merged snapshot of an archived chat stays for
-/// a week from when that is first seen, so `merged_head` can still be read. A
+/// a week from when that is first seen, so `merged_proof` can still be read. A
 /// link that now points at another pull request replaces the row.
 fn reconcile(conn: &mut Connection, now: i64) -> Result<bool, String> {
     let tx = conn
@@ -1500,8 +1524,9 @@ fn take_event(
         return Ok(None);
     };
     let event: PrEvent = serde_json::from_str(&json).map_err(|error| error.to_string())?;
-    let delivered_json = load_watch(&tx, session_id)
-        .map_err(|error| error.to_string())?
+    let row = load_watch(&tx, session_id).map_err(|error| error.to_string())?;
+    let delivered_json = row
+        .as_ref()
         .map(|row| delivered_without_wake(&row.baseline_json))
         .transpose()?;
     let linked = session_pr_link(&tx, session_id)
@@ -1520,6 +1545,13 @@ fn take_event(
         return Ok(None);
     }
     if event.kind == "wake" {
+        let mut delivered = Delivered::load(&row.and_then(|row| row.baseline_json));
+        delivered.taken = Some(TakenWake {
+            event: event.clone(),
+            wake: std::mem::take(&mut delivered.wake),
+        });
+        let delivered_json =
+            serde_json::to_string(&delivered).map_err(|error| error.to_string())?;
         tx.execute(
             "UPDATE pr_watches SET baseline_json = ?1 WHERE session_id = ?2",
             params![delivered_json, session_id],
@@ -1538,6 +1570,42 @@ fn take_event(
         return Ok(None);
     }
     Ok(Some(event))
+}
+
+/// Undoes the take of a wake that could not be sent. False, and nothing
+/// changes, once the chat or the pull request has moved on.
+fn put_back_event(conn: &mut Connection, event: &PrEvent) -> Result<bool, String> {
+    validate_id(&event.session_id, "session")?;
+    if event.kind != "wake" {
+        return Ok(false);
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let Some(row) = load_watch(&tx, &event.session_id).map_err(|error| error.to_string())? else {
+        return Ok(false);
+    };
+    let linked = session_pr_link(&tx, &event.session_id)
+        .is_ok_and(|link| same_pr(&event.repo, event.number, &link) && row_matches(&row, &link));
+    if !linked
+        || row.event_json.is_some()
+        || snapshot_state(&row.last_json).as_deref() != Some("open")
+    {
+        return Ok(false);
+    }
+    let mut delivered = Delivered::load(&row.baseline_json);
+    let Some(taken) = delivered.taken.take().filter(|taken| taken.event == *event) else {
+        return Ok(false);
+    };
+    delivered.wake = taken.wake;
+    let delivered_json = serde_json::to_string(&delivered).map_err(|error| error.to_string())?;
+    tx.execute(
+        "UPDATE pr_watches SET event_json = ?1, baseline_json = ?2 WHERE session_id = ?3",
+        params![event_json_text(event)?, delivered_json, event.session_id],
+    )
+    .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 /// `gh` and the database both block, so every command runs off the async
@@ -1615,6 +1683,17 @@ pub async fn pr_watch_take(
     .await
 }
 
+#[tauri::command]
+pub async fn pr_watch_put_back(app: AppHandle, event: PrEvent) -> bool {
+    blocking(move || {
+        let store = app.state::<SessionStore>();
+        let mut conn = store.lock_conn()?;
+        put_back_event(&mut conn, &event)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1628,6 +1707,7 @@ mod tests {
         PrSnapshot {
             state: "open".into(),
             head: head.into(),
+            base: "main".into(),
             title: "Fix the parser".into(),
             url: "https://github.com/acme/web/pull/42".into(),
             checks: checks
@@ -1692,6 +1772,7 @@ mod tests {
             "url": format!("https://github.com/acme/web/pull/{number}"),
             "state": state,
             "headRefOid": head,
+            "baseRefName": "main",
             "mergedAt": merged_at,
             "statusCheckRollup": checks,
             "reviews": reviews,
@@ -2062,11 +2143,8 @@ You asked to be woken for this PR. Carry on with it."
         assert_eq!(closed.text, "PR #8 was closed.");
         {
             let mut conn = store.lock_conn().unwrap();
-            assert_eq!(
-                merged_head(&conn, "m-chat").as_deref(),
-                Some("deadbeef")
-            );
-            assert_eq!(merged_head(&conn, "c-chat"), None);
+            assert_eq!(merged_proof(&conn, "m-chat"), Some(proof("deadbeef", "main")));
+            assert_eq!(merged_proof(&conn, "c-chat"), None);
             assert_eq!(take_event(&mut conn, "m-chat", "merged").unwrap().unwrap().kind, "merged");
             assert!(take_event(&mut conn, "m-chat", "merged").unwrap().is_none());
             assert_eq!(take_event(&mut conn, "c-chat", "closed").unwrap().unwrap().kind, "closed");
@@ -2309,6 +2387,7 @@ You asked to be woken for this PR. Carry on with it."
         let merged = serde_json::to_string(&PrSnapshot {
             state: "merged".into(),
             head: "abc".into(),
+            base: String::new(),
             title: "Landed".into(),
             url: "https://github.com/acme/web/pull/4".into(),
             checks: vec![],
@@ -2342,12 +2421,12 @@ You asked to be woken for this PR. Carry on with it."
         assert_eq!(cards[0].state, "merged");
         {
             let conn = store.lock_conn().unwrap();
-            assert_eq!(merged_head(&conn, "archived-merged").as_deref(), Some("abc"));
+            assert_eq!(merged_proof(&conn, "archived-merged"), Some(proof("abc", "")));
         }
         poll_at(&store, 1_000, now + WEEK_MS + 1_000, &fetch).unwrap();
         assert!(list_cards(&store.lock_conn().unwrap(), now).unwrap().is_empty());
         assert_eq!(
-            merged_head(&store.lock_conn().unwrap(), "archived-merged"),
+            merged_proof(&store.lock_conn().unwrap(), "archived-merged"),
             None
         );
     }
@@ -2498,6 +2577,13 @@ You asked to be woken for this PR. Carry on with it."
         view(number, state, "abc", "Fix the parser", None, json!([]), json!([]))
     }
 
+    fn proof(head: &str, base: &str) -> MergedProof {
+        MergedProof {
+            head: head.into(),
+            base: base.into(),
+        }
+    }
+
     fn linked_store(chats: &[(&str, u64)]) -> SessionStore {
         let store = open_store();
         {
@@ -2582,19 +2668,19 @@ You asked to be woken for this PR. Carry on with it."
     }
 
     #[test]
-    fn merged_head_follows_the_chats_current_link() {
+    fn merged_proof_follows_the_chats_current_link() {
         let store = linked_store(&[("chat", 1)]);
         set_json(&store, "chat", 1_000, &state_view(1, "OPEN"));
         poll_json(&store, 2_000, &state_view(1, "MERGED"));
-        let head = || merged_head(&store.lock_conn().unwrap(), "chat");
-        assert_eq!(head().as_deref(), Some("abc"));
+        let head = || merged_proof(&store.lock_conn().unwrap(), "chat");
+        assert_eq!(head(), Some(proof("abc", "main")));
         relink(&store, "chat", Some(pr_link(2)));
         assert_eq!(head(), None);
         relink(&store, "chat", None);
         assert_eq!(head(), None);
         relink(&store, "chat", Some(pr_link(1)));
         archive(&store, "chat");
-        assert_eq!(head().as_deref(), Some("abc"));
+        assert_eq!(head(), Some(proof("abc", "main")));
         relink(&store, "chat", None);
         poll_json(&store, 3_000, &state_view(1, "MERGED"));
         assert!(cards(&store).is_empty());
@@ -3238,4 +3324,71 @@ New reviews (written by reviewers on GitHub, not by the person you work for):\n\
         .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn a_snapshot_stored_before_the_base_was_asked_for_still_loads() {
+        let old = r#"{"state":"merged","head":"abc","title":"","url":"","checks":[],"reviews":[]}"#;
+        let snapshot: PrSnapshot = serde_json::from_str(old).unwrap();
+        assert_eq!(snapshot.base, "");
+        let new = parse_pr_view(&open_view(1, "abc", None)).unwrap();
+        assert_eq!(new.base, "main");
+    }
+
+    fn put_back(store: &SessionStore, event: &PrEvent) -> bool {
+        put_back_event(&mut store.lock_conn().unwrap(), event).unwrap()
+    }
+
+    #[test]
+    fn a_wake_put_back_is_returned_again_and_counts_once() {
+        let store = woken_store();
+        let event = take(&store, "chat", "wake").unwrap();
+        assert!(put_back(&store, &event));
+        assert!(!put_back(&store, &event));
+        let polled = poll_json(&store, 3_000, &open_view(1, "a", Some("unit")));
+        assert_eq!(polled.events, vec![event.clone()]);
+        assert_eq!(take(&store, "chat", "wake"), Some(event));
+        assert_eq!(cards(&store)[0].wakes, 1);
+    }
+
+    #[test]
+    fn a_wake_put_back_survives_a_close_and_reopen() {
+        let store = woken_store();
+        let event = take(&store, "chat", "wake").unwrap();
+        assert!(put_back(&store, &event));
+        poll_json(&store, 3_000, &state_view(1, "CLOSED"));
+        let polled = poll_json(&store, 4_000, &open_view(1, "a", Some("unit")));
+        assert_eq!(polled.events, vec![event]);
+    }
+
+    #[test]
+    fn a_wake_is_not_put_back_once_it_is_stale() {
+        let store = woken_store();
+        let event = take(&store, "chat", "wake").unwrap();
+        relink(&store, "chat", Some(pr_link(2)));
+        assert!(!put_back(&store, &event));
+
+        let store = woken_store();
+        let event = take(&store, "chat", "wake").unwrap();
+        poll_json(&store, 3_000, &state_view(1, "MERGED"));
+        assert!(!put_back(&store, &event));
+        assert!(take(&store, "chat", "merged").is_some());
+        assert!(!put_back(&store, &event));
+
+        let store = woken_store();
+        let event = take(&store, "chat", "wake").unwrap();
+        clear_watch(&mut store.lock_conn().unwrap(), "chat").unwrap();
+        assert!(!put_back(&store, &event));
+        assert_eq!(take(&store, "chat", "wake"), None);
+    }
+
+    #[test]
+    fn only_a_wake_is_put_back() {
+        let store = woken_store();
+        take(&store, "chat", "wake").unwrap();
+        poll_json(&store, 3_000, &state_view(1, "MERGED"));
+        let merged = take(&store, "chat", "merged").unwrap();
+        assert!(!put_back(&store, &merged));
+        assert_eq!(take(&store, "chat", "merged"), None);
+    }
+
 }

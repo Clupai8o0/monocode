@@ -2087,7 +2087,7 @@ pub(crate) fn github_pr_watch_view(root: &Path, repo: &str, number: u64) -> Resu
             "--repo",
             &repo,
             "--json",
-            "number,title,url,state,headRefOid,mergedAt,statusCheckRollup,reviews",
+            "number,title,url,state,headRefOid,baseRefName,mergedAt,statusCheckRollup,reviews",
         ],
         false,
         |args, allow_empty| {
