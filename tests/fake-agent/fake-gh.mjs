@@ -86,19 +86,63 @@ function callsFile() {
   return join(dir, "fake-gh-calls.json");
 }
 
-function takeView(key, views) {
-  const file = callsFile();
-  let counts = {};
+function readState(file) {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) counts = parsed;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
   } catch {
-    counts = {};
+    // A missing counter file is the first call.
   }
-  const used = Number.isInteger(counts[key]) && counts[key] > 0 ? counts[key] : 0;
+  return {};
+}
+
+// Epoch milliseconds. FAKE_GH_NOW overrides the clock in tests and is never printed.
+function nowMs() {
+  const raw = process.env.FAKE_GH_NOW;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const value = Number(raw);
+    if (Number.isFinite(value)) return value;
+  }
+  return Date.now();
+}
+
+function timed(views) {
+  return views.some(
+    (view) => view && typeof view === "object" && Object.prototype.hasOwnProperty.call(view, "at"),
+  );
+}
+
+function viewAt(view) {
+  const at = view && typeof view === "object" ? view.at : undefined;
+  return typeof at === "number" && Number.isFinite(at) ? at : 0;
+}
+
+function takeTimed(state, file, key, views) {
+  const now = nowMs();
+  const stored = state[key];
+  const remembered =
+    stored && typeof stored === "object" && Number.isFinite(Number(stored.t));
+  const started = remembered ? Number(stored.t) : now;
+  if (!remembered) {
+    state[key] = { t: started };
+    writeFileSync(file, `${JSON.stringify(state)}\n`);
+  }
+  const elapsed = (now - started) / 1000;
+  let chosen = views[0];
+  for (const view of views) {
+    if (viewAt(view) <= elapsed) chosen = view;
+  }
+  return chosen;
+}
+
+function takeView(key, views) {
+  const file = callsFile();
+  const state = readState(file);
+  if (timed(views)) return takeTimed(state, file, key, views);
+  const used = Number.isInteger(state[key]) && state[key] > 0 ? state[key] : 0;
   const index = Math.min(used, views.length - 1);
-  counts[key] = Math.min(used + 1, views.length);
-  writeFileSync(file, `${JSON.stringify(counts)}\n`);
+  state[key] = Math.min(used + 1, views.length);
+  writeFileSync(file, `${JSON.stringify(state)}\n`);
   return views[index];
 }
 
@@ -106,6 +150,7 @@ function pick(view, fields) {
   const picked = {};
   if (!view || typeof view !== "object") return picked;
   for (const field of fields.split(",").map((field) => field.trim()).filter(Boolean)) {
+    if (field === "at") continue;
     if (Object.prototype.hasOwnProperty.call(view, field)) picked[field] = view[field];
   }
   return picked;

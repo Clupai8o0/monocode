@@ -112,6 +112,54 @@ describe("fake gh", () => {
     });
   });
 
+  it("follows at from the first view, and repeats that view inside the window", async () => {
+    const dir = await outDir();
+    const script = {
+      prs: {
+        "acme/widgets#7": {
+          views: [
+            { ...pr(7, "first"), at: 0 },
+            { ...pr(7, "second"), at: 2 },
+            { ...pr(7, "third", "MERGED"), at: 4 },
+          ],
+        },
+        "other/tools#3": { views: [pr(3, "one"), pr(3, "two")] },
+      },
+      create: { repo: "acme/widgets", number: 7 },
+    };
+    const t0 = 1_700_000_000_000;
+    const view = (ms: number) =>
+      run(["pr", "view", "7", "--repo", "acme/widgets", "--json", "title,state,at"], {
+        FAKE_GH: JSON.stringify(script),
+        MONOCODE_SMOKE_OUT: dir,
+        FAKE_GH_NOW: String(ms),
+      });
+
+    expect(JSON.parse(view(t0).stdout)).toEqual({ title: "first", state: "OPEN" });
+    expect(view(t0).stdout).not.toContain('"at"');
+    expect(JSON.parse(view(t0 + 1999).stdout)).toEqual({ title: "first", state: "OPEN" });
+    expect(JSON.parse(view(t0 + 2000).stdout)).toEqual({ title: "second", state: "OPEN" });
+    expect(JSON.parse(view(t0 + 2000).stdout)).toEqual({ title: "second", state: "OPEN" });
+    expect(JSON.parse(view(t0 + 3500).stdout)).toEqual({ title: "second", state: "OPEN" });
+    expect(JSON.parse(view(t0 + 4000).stdout)).toEqual({ title: "third", state: "MERGED" });
+
+    const counted = {
+      FAKE_GH: JSON.stringify(script),
+      MONOCODE_SMOKE_OUT: dir,
+      FAKE_GH_NOW: String(t0 + 4000),
+    };
+    expect(JSON.parse(run(["pr", "view", "3", "--repo", "other/tools", "--json", "title"], counted).stdout)).toEqual({
+      title: "one",
+    });
+    expect(JSON.parse(run(["pr", "view", "3", "--repo", "other/tools", "--json", "title"], counted).stdout)).toEqual({
+      title: "two",
+    });
+    expect(JSON.parse(await readFile(join(dir, "fake-gh-calls.json"), "utf8"))).toEqual({
+      "acme/widgets#7": { t: t0 },
+      "other/tools#3": 2,
+    });
+  });
+
   it("says not found for an unknown pull request", async () => {
     const dir = await outDir();
     const missing = run(

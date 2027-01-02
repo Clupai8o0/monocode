@@ -377,8 +377,15 @@ async function run(thread, turn) {
         item.exitCode = 0;
         finishItem(item);
       },
-      shellEdit: async (command, capture) => {
+      shellEdit: async (command, capture, run) => {
         const item = shellStart(command);
+        if (typeof run === "function") {
+          const done = run();
+          item.aggregatedOutput = done.output ?? "";
+          item.exitCode = done.opened === false ? 1 : 0;
+          finishItem(item);
+          return done;
+        }
         if (capture) {
           const done = runShellCapture(command);
           item.aggregatedOutput = `${done.stdout}${done.stderr}`;

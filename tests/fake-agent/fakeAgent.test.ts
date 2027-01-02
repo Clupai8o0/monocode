@@ -1,9 +1,51 @@
 import { once } from "node:events";
-import { chmod, mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { launch, residentMb, type Provider } from "./fakeAgent.testkit";
+
+const FAKE_AGENTS = fileURLToPath(new URL("./bin", import.meta.url));
+
+async function ghTrap() {
+  const trap = await mkdtemp(join(tmpdir(), "monocode-gh-trap-"));
+  const marker = join(trap, "ran");
+  await writeFile(
+    join(trap, "gh"),
+    `#!/bin/sh\necho trapped > '${marker.replace(/'/g, `'\\''`)}'\n`,
+  );
+  await chmod(join(trap, "gh"), 0o755);
+  return {
+    marker,
+    path: `${trap}${delimiter}${process.env.PATH ?? ""}`,
+    remove: () => rm(trap, { recursive: true, force: true }),
+  };
+}
+
+function shellOf(provider: Provider, frames: Array<Record<string, any>>) {
+  if (provider === "claude") {
+    const use = frames
+      .flatMap(assistantToolUses)
+      .find((tool) => tool.name === "Bash");
+    const output = frames
+      .flatMap(toolResultsFromUserMessage)
+      .map((result) => result.text)
+      .join("");
+    return { command: use?.input.command, output };
+  }
+  const item = [...frames]
+    .reverse()
+    .find(
+      (frame) =>
+        frame.method === "item/completed" &&
+        frame.params?.item?.type === "commandExecution",
+    )?.params.item;
+  return {
+    command: item?.command as string | undefined,
+    output: String(item?.aggregatedOutput ?? ""),
+  };
+}
 import {
   askUserQuestionAllowInput,
   assistantToolUses,
@@ -274,6 +316,68 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
     const text = await readFile(join(a.cwd, "big.ts"), "utf8");
     expect(text.split("\n").filter(Boolean)).toHaveLength(160);
     expect(text.startsWith("export const line1 = 1;\n")).toBe(true);
+  });
+
+  it("pr-create runs the fake gh and shows the pull request url", async () => {
+    const trap = await ghTrap();
+    try {
+      const a = await launch(provider, {
+        env: {
+          FAKE_GH: JSON.stringify({ create: { repo: "acme/widgets", number: 7 } }),
+          MONOCODE_FAKE_AGENTS: FAKE_AGENTS,
+          PATH: trap.path,
+          FAKE_GH_CANARY: "env-should-not-appear",
+        },
+      });
+      await a.start("[[fake:pr-create]]");
+      await a.wait(() => a.ends().length === 1);
+      const tool = shellOf(provider, a.frames);
+      expect(tool.command).toBe("gh pr create --fill");
+      expect(tool.output).toContain("https://github.com/acme/widgets/pull/7");
+      expect(a.text()).toContain("Opened the pull request.");
+      const spoken = `${tool.output}\n${a.text()}\n${await readFile(a.log, "utf8")}`;
+      expect(spoken).not.toContain("env-should-not-appear");
+      expect(spoken).not.toContain("FAKE_GH");
+      expect(spoken).not.toContain(FAKE_AGENTS);
+      await expect(stat(trap.marker)).rejects.toThrow();
+    } finally {
+      await trap.remove();
+    }
+  });
+
+  it("pr-create runs nothing when the fake gh is missing", async () => {
+    const trap = await ghTrap();
+    const empty = await mkdtemp(join(tmpdir(), "monocode-gh-empty-"));
+    try {
+      for (const extra of [
+        { unset: ["MONOCODE_FAKE_AGENTS"], env: {} as Record<string, string> },
+        { unset: [] as string[], env: { MONOCODE_FAKE_AGENTS: empty } },
+      ]) {
+        const a = await launch(provider, {
+          unset: extra.unset,
+          env: {
+            FAKE_GH: JSON.stringify({ create: { repo: "acme/widgets", number: 7 } }),
+            PATH: trap.path,
+            FAKE_GH_CANARY: "env-should-not-appear",
+            ...extra.env,
+          },
+        });
+        await a.start("[[fake:pr-create]]");
+        await a.wait(() => a.ends().length === 1);
+        const tool = shellOf(provider, a.frames);
+        expect(tool.command).toBe("gh pr create --fill");
+        expect(tool.output).toBe("fake gh not available");
+        expect(a.text()).toContain("No pull request opened.");
+        expect(a.text()).not.toContain("https://github.com/");
+        const spoken = `${tool.output}\n${a.text()}\n${await readFile(a.log, "utf8")}`;
+        expect(spoken).not.toContain("env-should-not-appear");
+        expect(spoken).not.toContain("FAKE_GH");
+        await expect(stat(trap.marker)).rejects.toThrow();
+      }
+    } finally {
+      await trap.remove();
+      await rm(empty, { recursive: true, force: true });
+    }
   });
 
   it("answers a lead nudge with a Reason line", async () => {
@@ -1054,6 +1158,8 @@ describe("naming prompts", () => {
     expect(scenarioFor("[[fake:edit path=a.txt]] go").name).toBe("edit");
     expect(scenarioFor(quoted).name).toBe("reply");
     expect(scenarioFor(quoted.replace("edit path=a.txt", "shell-rm path=a.txt")).name).toBe("reply");
+    expect(scenarioFor(quoted.replace("edit path=a.txt", "pr-create")).name).toBe("reply");
+    expect(scenarioFor("[[fake:pr-create]]").name).toBe("pr-create");
     expect(scenarioFor("Do not call tools. [[fake:hang]]").name).toBe("hang");
   });
 });
