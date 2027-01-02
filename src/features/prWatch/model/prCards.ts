@@ -43,17 +43,20 @@ export function publishPrCards(next: readonly PrCard[]) {
   }
 }
 
-let reads = 0;
+let started = 0;
+let landed = 0;
 
 /**
  * Starts a read of the cards and gives back where its answer goes. The answer
- * is dropped when a newer read started, or something was saved here, meanwhile.
+ * is dropped when a newer read has already answered, or something was saved
+ * here after this read started.
  */
 export function startPrCardsRead(): (next: readonly PrCard[]) => void {
-  reads += 1;
-  const mine = reads;
+  started += 1;
+  const mine = started;
   return (next) => {
-    if (mine === reads) {
+    if (mine > landed) {
+      landed = mine;
       publishPrCards(next);
     }
   };
@@ -63,7 +66,7 @@ export function startPrCardsRead(): (next: readonly PrCard[]) => void {
 export function savePrCards(
   change: (current: readonly PrCard[]) => readonly PrCard[],
 ) {
-  reads += 1;
+  landed = started;
   publishPrCards(change(cards));
 }
 

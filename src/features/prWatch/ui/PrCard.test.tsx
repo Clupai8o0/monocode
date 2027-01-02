@@ -2,9 +2,9 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { prWatchClear, prWatchSet } from "../data/prWatchApi";
+import { prWatchCards, prWatchClear, prWatchSet } from "../data/prWatchApi";
 import type { PrCard as PrCardData } from "../data/prWatchApi";
-import { publishPrCards } from "../model/prCards";
+import { getSnapshot, publishPrCards } from "../model/prCards";
 import { PrCard } from "./PrCard";
 
 vi.mock("../data/prWatchApi", () => ({
@@ -47,6 +47,8 @@ beforeEach(() => {
   onOpen.mockReset();
   vi.mocked(prWatchSet).mockReset();
   vi.mocked(prWatchClear).mockReset();
+  vi.mocked(prWatchCards).mockReset();
+  vi.mocked(prWatchCards).mockImplementation(async () => [...getSnapshot()]);
   document.body.replaceChildren();
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
@@ -235,4 +237,22 @@ it("has no switch where this computer cannot watch, and says an error aloud", as
     await Promise.resolve();
   });
   expect(document.querySelector('[role="alert"]')?.textContent).toBe("Not now");
+});
+
+it("reads every card again after a Watch save, so nothing dropped stays old", async () => {
+  vi.mocked(prWatchSet).mockResolvedValue(card({ watching: true }));
+  vi.mocked(prWatchCards).mockResolvedValue([
+    card({ watching: true }),
+    card({ sessionId: "s2", number: 30, title: "Another chat's" }),
+  ]);
+  await render({ watching: false });
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-pr-watch]")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(prWatchCards).toHaveBeenCalledTimes(1);
+  expect(getSnapshot().map((row) => row.sessionId)).toEqual(["s1", "s2"]);
+  expect(document.querySelector("[data-pr-watch]")?.getAttribute("data-pr-watch")).toBe("on");
 });

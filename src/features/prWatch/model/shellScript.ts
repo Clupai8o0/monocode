@@ -3,14 +3,21 @@ const UNREADABLE = Symbol("unreadable");
 /** Stands in a word for what a substitution printed, which is not known here. */
 const FILLED = "\u0001";
 
+export type ShellCommand = {
+  words: string[];
+  /** True when the command ran inside `$(...)`, backticks or `<(...)`: its output is not shown. */
+  captured: boolean;
+};
+
 /**
  * The simple commands a shell script runs, each as its words, or null when the
  * script cannot be read to its end: an open quote, a heredoc with no end, or a
- * construct this reader does not know. Command substitutions count as commands.
- * Heredoc bodies and comments do not. Variables are left as written.
+ * construct this reader does not know (a function, a case, `$'...'`). Command
+ * substitutions count as commands. Heredoc bodies and comments do not.
+ * Variables are left as written.
  */
-export function shellCommands(script: string): string[][] | null {
-  const commands: string[][] = [];
+export function shellCommands(script: string): ShellCommand[] | null {
+  const commands: ShellCommand[] = [];
   const heredocs: Array<{ end: string; tabs: boolean }> = [];
   let at = 0;
 
@@ -107,14 +114,18 @@ export function shellCommands(script: string): string[][] | null {
       }
       if (ch === "`") {
         at += 1;
-        list("`");
+        list("`", true);
         text += FILLED;
         continue;
       }
       if (ch === "$" && script[at + 1] === "(") {
         at += 2;
-        list(")");
+        list(")", true);
         text += FILLED;
+        continue;
+      }
+      if (ch === "$" && script[at + 1] === "{") {
+        text += expansion();
         continue;
       }
       text += ch;
@@ -123,8 +134,36 @@ export function shellCommands(script: string): string[][] | null {
     return fail();
   };
 
+  /** A `${...}` inside double quotes. One that holds quotes or commands is not read. */
+  const expansion = (): string => {
+    const start = at;
+    let depth = 0;
+    while (at < script.length) {
+      const ch = script[at]!;
+      if (ch === "\"" || ch === "'" || ch === "`" || ch === "\\") {
+        fail();
+      }
+      if (ch === "$" && script[at + 1] === "(") {
+        fail();
+      }
+      if (ch === "$" && script[at + 1] === "{") {
+        depth += 1;
+        at += 2;
+        continue;
+      }
+      at += 1;
+      if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          return script.slice(start, at);
+        }
+      }
+    }
+    return fail();
+  };
+
   /** Reads commands up to `closer`, or to the end of the script when there is none. */
-  function list(closer: ")" | "`" | undefined): void {
+  function list(closer: ")" | "`" | undefined, captured: boolean): void {
     let words: string[] = [];
     let word: string | null = null;
     const endWord = () => {
@@ -135,8 +174,12 @@ export function shellCommands(script: string): string[][] | null {
     };
     const endCommand = () => {
       endWord();
+      if (words[0] === "function" || words[0] === "case") {
+        // Code that is only defined, or may not be chosen, is not a command that ran.
+        fail();
+      }
       if (words.length > 0) {
-        commands.push(words);
+        commands.push({ words, captured });
       }
       words = [];
     };
@@ -155,7 +198,8 @@ export function shellCommands(script: string): string[][] | null {
       }
       if (ch === "'") {
         const close = script.indexOf("'", at + 1);
-        if (close < 0) {
+        if (close < 0 || word?.endsWith("$")) {
+          // `$'...'` has its own escapes; it is not read.
           fail();
         }
         word = (word ?? "") + script.slice(at + 1, close);
@@ -173,18 +217,18 @@ export function shellCommands(script: string): string[][] | null {
           endCommand();
           return;
         }
-        list("`");
+        list("`", true);
         word = (word ?? "") + FILLED;
         continue;
       }
       if (ch === "(") {
         at += 1;
         if (word === null && words.length === 0) {
-          list(")");
+          list(")", captured);
           continue;
         }
         if (word !== null && /[$<>]$/.test(word)) {
-          list(")");
+          list(")", true);
           word = word.slice(0, -1) + FILLED;
           continue;
         }
@@ -250,12 +294,10 @@ export function shellCommands(script: string): string[][] | null {
   }
 
   try {
-    list(undefined);
-  } catch (error) {
-    if (error === UNREADABLE) {
-      return null;
-    }
-    throw error;
+    list(undefined, false);
+  } catch {
+    // Unreadable, or nested too deep to follow: either way nothing is claimed.
+    return null;
   }
   if (heredocs.length > 0) {
     return null;

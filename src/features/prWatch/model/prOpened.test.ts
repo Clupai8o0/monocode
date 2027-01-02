@@ -124,9 +124,6 @@ describe("openedPr on whole scripts", () => {
       "env GH_PAGER=cat gh pr create --fill",
       "sudo gh pr create --fill",
       "(gh pr create --fill)",
-      "URL=$(gh pr create --fill)",
-      'URL="$(gh pr create --fill)"; echo "$URL"',
-      "echo `gh pr create --fill`",
       "{ gh pr create --fill; }",
       "if gh pr create --fill; then echo ok; fi",
       "gh pr create -R acme/widgets --fill",
@@ -146,6 +143,37 @@ describe("openedPr on whole scripts", () => {
     ]) {
       expect(openedPr(command, output), command).toBeNull();
     }
+  });
+});
+
+describe("openedPr when the output may not be the create's", () => {
+  it("links nothing when the script runs any other gh command", () => {
+    for (const command of [
+      "gh pr view 12 --json url || gh pr create --fill",
+      "if ! gh pr view 12 --json url; then gh pr create --fill; fi",
+      "gh pr create --fill && gh pr view --json url",
+      'gh pr create --fill; command gh pr comment 12 --body "x"',
+      "gh pr create --fill | gh pr comment 12 -F -",
+    ]) {
+      expect(openedPr(command, output), command).toBeNull();
+    }
+    expect(openedPr("gh auth status && git push && gh pr create --fill", output)).toEqual(pr);
+  });
+
+  it("links nothing when the create's own output is captured or sent to a file", () => {
+    for (const command of [
+      "URL=$(gh pr create --fill); cat notes.md",
+      'URL="$(gh pr create --fill)"; echo "$URL"',
+      "echo `gh pr create --fill`",
+      "gh pr create --fill > /tmp/u && cat notes.md",
+      "gh pr create --fill >/tmp/u; cat notes.md",
+      "gh pr create --fill 1>>log.txt; cat notes.md",
+      "gh pr create --fill &> /dev/null; cat notes.md",
+    ]) {
+      expect(openedPr(command, output), command).toBeNull();
+    }
+    expect(openedPr("gh pr create --fill 2>/dev/null", output)).toEqual(pr);
+    expect(openedPr("gh pr create --fill 2>&1 | tee log.txt", output)).toEqual(pr);
   });
 });
 

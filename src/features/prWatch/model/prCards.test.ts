@@ -46,17 +46,23 @@ it("notifies once when a row changes and stays quiet for an equal list", () => {
   }
 });
 
-it("drops the answer of a read that a newer read or a save has passed", () => {
+it("drops a read's answer only when a newer answer or a save has landed", () => {
   const older = startPrCardsRead();
   const newer = startPrCardsRead();
   newer([row("Newer")]);
   older([row("Older")]);
   expect(prCardOf("s1")?.title).toBe("Newer");
 
+  // A newer read that never answers does not throw the older answer away.
+  const good = startPrCardsRead();
+  startPrCardsRead();
+  good([row("Good")]);
+  expect(prCardOf("s1")?.title).toBe("Good");
+
   const before = startPrCardsRead();
   savePrCards((cards) => cards.map((card) => ({ ...card, watching: true })));
   before([row("Before the save")]);
-  expect(prCardOf("s1")?.title).toBe("Newer");
+  expect(prCardOf("s1")?.title).toBe("Good");
   expect(prCardOf("s1")?.watching).toBe(true);
 
   startPrCardsRead()([row("After")]);

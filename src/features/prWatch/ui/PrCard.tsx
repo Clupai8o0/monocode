@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { GitPullRequest } from "../../../shared/ui/icons";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 import { prWatchClear, prWatchSet, type PrCard as PrCardData } from "../data/prWatchApi";
+import { readPrCards } from "../hooks/usePrCards";
 import { prCardOf, savePrCards, subscribe } from "../model/prCards";
 
 const WATCH_ERROR_MS = 6000;
@@ -182,6 +183,8 @@ async function watch(sessionId: string, next: boolean) {
         ? current.map((row) => (row.sessionId === saved.sessionId ? saved : row))
         : [...current, saved],
     );
+    // The save dropped any read on its way, so other chats' cards are read again.
+    void readPrCards();
     return;
   }
   await prWatchClear(sessionId);
@@ -190,4 +193,5 @@ async function watch(sessionId: string, next: boolean) {
       row.sessionId === sessionId ? { ...row, watching: false } : row,
     ),
   );
+  void readPrCards();
 }

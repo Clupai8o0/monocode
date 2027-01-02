@@ -59,24 +59,40 @@ export function pullRequestToAutoLink(
   return opened;
 }
 
+/**
+ * True when the script ran `gh pr create` once, with its output shown, and no
+ * other gh command whose output could be taken for the create's.
+ */
 function commandOpensPullRequest(command: string): boolean {
   const commands = shellCommands(unwrapShellCommand(command));
   if (!commands) {
     return false;
   }
-  return commands.some(opensPullRequest);
+  let creates = 0;
+  for (const { words, captured } of commands) {
+    const args = ghArgs(words);
+    if (!args || args[0] === "auth" || args[0] === "--version") {
+      continue;
+    }
+    if (!isCreate(args) || captured || words.some(redirectsOutput)) {
+      return false;
+    }
+    creates += 1;
+  }
+  return creates === 1;
 }
 
 /** Words that come before a command without changing which program runs. */
 const LEADING = new Set(["{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
 const PREFIXES = new Set(["command", "env", "sudo", "exec", "nohup", "noglob"]);
 
-function opensPullRequest(words: string[]): boolean {
+/** What gh was given, without its repo flag, or null when the command is not gh. */
+function ghArgs(words: string[]): string[] | null {
   let index = 0;
   for (;;) {
     const word = words[index];
     if (word === undefined) {
-      return false;
+      return null;
     }
     if (LEADING.has(word) || isAssignment(word)) {
       index += 1;
@@ -86,14 +102,14 @@ function opensPullRequest(words: string[]): boolean {
       index += 1;
       // A flag changes what the prefix does: `command -v gh` only looks gh up.
       if (words[index]?.startsWith("-")) {
-        return false;
+        return null;
       }
       continue;
     }
     break;
   }
   if (commandName(words[index] ?? "") !== "gh") {
-    return false;
+    return null;
   }
   const rest: string[] = [];
   const args = words.slice(index + 1);
@@ -108,13 +124,22 @@ function opensPullRequest(words: string[]): boolean {
     }
     rest.push(arg);
   }
-  if (rest[0] !== "pr") {
+  return rest;
+}
+
+function isCreate(args: string[]): boolean {
+  if (args[0] !== "pr") {
     return false;
   }
-  if (rest[1] !== "create" && rest[1] !== "new") {
+  if (args[1] !== "create" && args[1] !== "new") {
     return false;
   }
-  return !rest.slice(2).some(blocksCreate);
+  return !args.slice(2).some(blocksCreate);
+}
+
+/** `> file`, `>> file`, `1> file`, `&> file`: the command's own output is not shown. */
+function redirectsOutput(word: string): boolean {
+  return /^(?:1|&)?>{1,2}\S*$/.test(word);
 }
 
 function isAssignment(token: string): boolean {
