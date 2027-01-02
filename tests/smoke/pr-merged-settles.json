@@ -1,0 +1,136 @@
+{
+  "name": "pr-merged-settles",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "env": {
+    "FAKE_GH": "{\"create\": {\"repo\": \"acme/widgets\", \"number\": 7}, \"prs\": {\"acme/widgets#7\": {\"views\": [{\"number\": 7, \"title\": \"Add the widget\", \"url\": \"https://github.com/acme/widgets/pull/7\", \"state\": \"OPEN\", \"headRefOid\": \"1111111111111111111111111111111111111111\", \"mergedAt\": null, \"statusCheckRollup\": [], \"reviews\": [], \"at\": 0, \"baseRefName\": \"main\"}, {\"number\": 7, \"title\": \"Add the widget\", \"url\": \"https://github.com/acme/widgets/pull/7\", \"state\": \"MERGED\", \"headRefOid\": \"1111111111111111111111111111111111111111\", \"mergedAt\": \"2027-01-02T10:05:00Z\", \"statusCheckRollup\": [], \"reviews\": [], \"at\": 20, \"baseRefName\": \"main\"}]}}}"
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.sidebarDensity": "comfortable",
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.smoke.prPollSeconds": "1"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:pr-create]] open the pull request"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Opened the pull request.",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-pr-card]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-pr-card-state=\"open\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] other chat"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: other chat",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "text": "PR #7 merged: chat archived",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-archived"
+    },
+    {
+      "do": "click",
+      "text": "Undo"
+    },
+    {
+      "do": "expectNot",
+      "text": "PR #7 merged: chat archived",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 4000
+    },
+    {
+      "do": "expectNot",
+      "text": "PR #7 merged: chat archived",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-undone"
+    },
+    {
+      "do": "lag",
+      "name": "lag",
+      "ms": 3000
+    }
+  ]
+}
