@@ -29,6 +29,7 @@ import {
 } from "../../orchestration/model/orchestration";
 import { DiscussionEmpty } from "./DiscussionEmpty";
 import { LinkedWorkItemUpdateNotice } from "../../inbox/ui/LinkedWorkItemUpdateNotice";
+import { PrCard } from "../../prWatch/ui/PrCard";
 import { SessionReview } from "./SessionReview";
 import { sessionEditPaths } from "../model/checkpointEdits";
 import { PromptOutline } from "./PromptOutline";
@@ -1168,6 +1169,19 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   : undefined
               }
             />
+          ) : null}
+          {session.linkedWorkItem?.kind === "pr" ? (
+            <div className="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2">
+              <PrCard
+                sessionId={session.id}
+                linked={session.linkedWorkItem}
+                onOpen={() => {
+                  if (session.linkedWorkItem) {
+                    onOpenLinkedWorkItem?.(session.linkedWorkItem, session.id);
+                  }
+                }}
+              />
+            </div>
           ) : null}
           <div
             ref={transcriptScope}
