@@ -1238,6 +1238,17 @@ if [ "$1" = "sessions.list" ]; then echo '{"ok":true,"result":{"sessions":[{"id"
       expect(a.text()).not.toContain(`"sessionId":"s"`);
     });
 
+    it("keeps the note from an earlier turn that ran another scenario", async () => {
+      const cli = await fakeCli();
+      const a = await launch(provider, { env });
+      await a.start(`[[fake:reply]] hello${note(cli)}`);
+      await a.wait(() => a.ends().length === 1);
+      await a.start("[[fake:app action=sessions.list]]");
+      await a.wait(() => a.ends().length === 2);
+      expect(a.text()).toContain("App CLI sessions.list exit 0");
+      expect(a.text()).not.toContain("App CLI note missing.");
+    });
+
     it("replies when the note is missing", async () => {
       const a = await launch(provider, { env });
       await a.start("[[fake:app action=sessions.list]]");

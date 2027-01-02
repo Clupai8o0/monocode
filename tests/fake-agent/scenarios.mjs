@@ -556,6 +556,19 @@ function rememberedAppCli() {
   }
 }
 
+/** Keeps the CLI path a prompt's note names, and returns it. */
+function rememberAppCli(prompt) {
+  const cli = typeof prompt === "string" ? prompt.match(APP_NOTE)?.[1] : undefined;
+  if (cli) {
+    try {
+      writeFileSync(appCliMemo(), cli);
+    } catch {
+      // Best effort: a later turn just reports the note missing.
+    }
+  }
+  return cli;
+}
+
 function parseJson(text) {
   try {
     return JSON.parse(text);
@@ -566,14 +579,9 @@ function parseJson(text) {
 
 /** Runs the app CLI named by the note in the prompt; returns the reply text. */
 async function playApp(scenario, driver) {
-  const cli = driver.prompt.match(APP_NOTE)?.[1] ?? rememberedAppCli();
+  const cli = rememberAppCli(driver.prompt) ?? rememberedAppCli();
   if (!cli) {
     return "App CLI note missing.";
-  }
-  try {
-    writeFileSync(appCliMemo(), cli);
-  } catch {
-    // Best effort: a later turn just reports the note missing.
   }
   // Each call's wall time goes in the reply so a smoke can check speed budgets.
   const timings = [];
@@ -705,6 +713,8 @@ export function pendingReply(pending, id, signal, send) {
 /** Shared deterministic script, with provider-specific wire operations. */
 export async function play(scenario, driver) {
   const { name, secs, path } = scenario;
+  // The first turn need not be an `app` one: any scenario keeps the note.
+  rememberAppCli(driver.prompt);
   if (["garbage", "double-complete", "late"].includes(name) && !driver.codex) {
     throw new Error(`${name} is a Codex-only scenario`);
   }
