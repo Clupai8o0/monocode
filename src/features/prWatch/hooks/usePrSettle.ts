@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { worktreeMergedCheck } from "../../../platform/tauri/worktreeTidy";
 import { listSessionsByProject, peekSession } from "../../sessions/data/sessionStore";
+import { runsInAnotherWindow } from "../../sessions/owner/chatOwnershipTauri";
 import { prWatchTake } from "../data/prWatchApi";
 import { settleMergedPr, type SettleDeps } from "../model/prSettle";
 import { folderMergedByPr, readSettleChat } from "../model/prSettleRead";
@@ -25,6 +26,7 @@ export function usePrSettle(props: Props): void {
           read: (id) => readSettleChat(id, READ),
           folderMerged: (chat) => folderMergedByPr(chat, worktreeMergedCheck),
           archive: (id, mode) => latest.current.archive(id, mode),
+          elsewhere: runsInAnotherWindow,
           take: prWatchTake,
         }).catch(() => undefined);
       }),

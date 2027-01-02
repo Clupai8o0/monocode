@@ -273,6 +273,13 @@ describe("pullRequestToAutoLink", () => {
     expect(pullRequestToAutoLink("chat", updated("completed", output), undefined)).toBeNull();
   });
 
+  it("starts afresh when a call id is used again", () => {
+    pullRequestToAutoLink("chat", started("gh pr create --fill"), undefined);
+    // The first call never reported its end; a later call reuses its id without a command.
+    pullRequestToAutoLink("chat", started(undefined), undefined);
+    expect(pullRequestToAutoLink("chat", updated("completed", output), undefined)).toBeNull();
+  });
+
   it("never reads the title or the preview: they are shortened, and not only shells have them", () => {
     expect(
       pullRequestToAutoLink(

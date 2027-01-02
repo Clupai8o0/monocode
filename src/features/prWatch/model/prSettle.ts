@@ -23,6 +23,8 @@ export type SettleDeps = {
     sessionId: string,
     mode: Extract<ArchiveMode, { quiet: true }>,
   ) => Promise<boolean>;
+  /** Another window runs the chat: settling it is that window's. A throw counts as yes. */
+  elsewhere?: (sessionId: string) => Promise<boolean>;
   take: (sessionId: string, kind: PrEvent["kind"]) => Promise<PrEvent | null>;
   /** When omitted, the prMergedSettles switch, which is on by default. */
   setting?: boolean;
@@ -111,6 +113,13 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
     await deps.take(id, "merged");
     return;
   }
+  try {
+    if (await deps.elsewhere?.(id)) {
+      return;
+    }
+  } catch {
+    return;
+  }
   const folder = hasFolder(chat.row);
   let archived = false;
   try {
@@ -129,6 +138,10 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
     archived = false;
   }
   if (!archived) {
+    // In use is not a refusal: the chat is tried again when it is free.
+    if (deps.held(id)) {
+      return;
+    }
     const tries = (refused.get(id) ?? 0) + 1;
     if (tries < TRIES) {
       refused.set(id, tries);
@@ -140,6 +153,11 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
     return;
   }
   refused.delete(id);
+  // Two windows can archive a chat open in neither. Only the one that gets
+  // the event offers the Undo and later removes the folder.
+  if (!(await deps.take(id, "merged"))) {
+    return;
+  }
   offerArchiveUndo([
     {
       id,
@@ -148,5 +166,4 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
       label: `PR #${event.number} merged: chat archived`,
     },
   ]);
-  await deps.take(id, "merged");
 }

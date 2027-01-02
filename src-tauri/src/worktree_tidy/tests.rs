@@ -1781,10 +1781,13 @@ fn allows_a_normally_merged_branch_without_a_squash_lookup() {
     git_checked(&repo.root, &["merge", "--ff-only", "topic"]).unwrap();
     let lookups = std::cell::Cell::new(0);
     repo.removal()
-        .check_git_with(&|| {
-            lookups.set(lookups.get() + 1);
-            Ok(Vec::new())
-        })
+        .check_git_with(
+            &|| {
+                lookups.set(lookups.get() + 1);
+                Ok(Vec::new())
+            },
+            Ignored::Kept,
+        )
         .unwrap();
     assert_eq!(lookups.get(), 0);
     let check = repo.check();
@@ -1842,4 +1845,19 @@ fn the_merged_check_ignores_the_open_chat_but_not_the_folder() {
     repo.commit_ahead();
     assert!(!check().removable);
     assert_eq!(check().reason.as_deref(), Some("branch not merged into main"));
+}
+
+#[test]
+fn the_merged_check_passes_with_ignored_files_the_removal_would_keep() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    repo.session("chat", false);
+    repo.watch("chat", "merged", &repo.branch_tip());
+    // New worktrees get a copy of .env: it says nothing about the merge.
+    fs::write(repo.path.join(".env"), "private").unwrap();
+    let check = RemovalCheck::from(repo.removal().check_merged(&repo.store));
+    assert!(check.removable, "{:?}", check.reason);
+    // The folder itself still stays.
+    repo.refused("ignored files worth keeping: .env");
+    assert!(repo.path.exists());
 }

@@ -136,6 +136,19 @@ fn git_listing(path: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn check_files(path: &Path) -> Result<(), String> {
+    check_files_with(path, Ignored::Kept)
+}
+
+/// What ignored files that cannot be rebuilt mean to a check.
+#[derive(Clone, Copy, PartialEq)]
+enum Ignored {
+    /// The folder would take them with it: refuse.
+    Kept,
+    /// Only the merge is asked about: they say nothing.
+    Passed,
+}
+
+fn check_files_with(path: &Path, ignored_files: Ignored) -> Result<(), String> {
     let output = git_listing(
         path,
         &[
@@ -180,6 +193,9 @@ fn check_files(path: &Path) -> Result<(), String> {
             .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
     }) {
         return Err(could_not_check("Git skips some tracked files"));
+    }
+    if ignored_files == Ignored::Passed {
+        return Ok(());
     }
     let mut keep = Vec::new();
     for name in ignored {
@@ -382,12 +398,13 @@ struct Removal<'a> {
 impl Removal<'_> {
     #[cfg(test)]
     fn check_git(&self) -> Result<(Worktree, String), String> {
-        self.check_git_with(&|| Ok(Vec::new()))
+        self.check_git_with(&|| Ok(Vec::new()), Ignored::Kept)
     }
 
     fn check_git_with(
         &self,
         merged_proofs: &dyn Fn() -> Result<Vec<MergedProof>, String>,
+        ignored_files: Ignored,
     ) -> Result<(Worktree, String), String> {
         let trees = list(self.root).map_err(could_not_check)?;
         let tree = trees
@@ -409,7 +426,7 @@ impl Removal<'_> {
             return Err(could_not_check("missing or invalid worktree folder"));
         }
         check_operation(self.root, path, tree.branch.as_deref())?;
-        check_files(path)?;
+        check_files_with(path, ignored_files)?;
         let branch = tree.branch.as_deref().ok_or("no branch")?;
         let target = self
             .merge_target
@@ -447,9 +464,11 @@ impl Removal<'_> {
         Ok(())
     }
 
-    /// The git part of `check` alone, for a chat that is still open.
+    /// Whether the folder's work has landed, for a chat that is still open:
+    /// the git part of `check`, without the rule about ignored files. Those
+    /// stop the folder's removal, not the chat's archive.
     fn check_merged(&self, store: &SessionStore) -> Result<(), String> {
-        self.check_git_with(&|| merged_proofs(store, self.path))
+        self.check_git_with(&|| merged_proofs(store, self.path), Ignored::Passed)
             .map(drop)
     }
 
@@ -459,7 +478,7 @@ impl Removal<'_> {
         in_use: impl FnOnce(&Path) -> Result<bool, String>,
     ) -> Result<(), String> {
         let path = self.path;
-        self.check_git_with(&|| merged_proofs(store, path))?;
+        self.check_git_with(&|| merged_proofs(store, path), Ignored::Kept)?;
         if in_use(self.path).map_err(could_not_check)? {
             return Err("a terminal or agent is using it".into());
         }
@@ -483,7 +502,8 @@ impl Removal<'_> {
             ..*self
         };
         let proof_path = pinned.path;
-        let (tree, main) = pinned.check_git_with(&|| merged_proofs(store, proof_path))?;
+        let (tree, main) =
+            pinned.check_git_with(&|| merged_proofs(store, proof_path), Ignored::Kept)?;
         let result = remove_tidy_with_sessions(
             store,
             &tree,

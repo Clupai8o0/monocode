@@ -188,6 +188,39 @@ it("has the archive refuse a chat that became held while it ran", async () => {
   await settleMergedPr(event(), used);
   expect(used.take).not.toHaveBeenCalled();
   expect(archiveUndoSnapshot()).toBeNull();
+  // A chat in use is not a refusal: it is never given up on.
+  for (let pass = 0; pass < 4; pass += 1) {
+    held = false;
+    await settleMergedPr(event(), used);
+  }
+  expect(used.archive).toHaveBeenCalledTimes(5);
+  expect(used.take).not.toHaveBeenCalled();
+});
+
+it("leaves a chat another window runs to that window, without trying the archive", async () => {
+  const used = deps({ elsewhere: vi.fn(async () => true) });
+  for (let pass = 0; pass < 4; pass += 1) {
+    await settleMergedPr(event(), used);
+  }
+  expect(used.archive).not.toHaveBeenCalled();
+  expect(used.take).not.toHaveBeenCalled();
+
+  const unknown = deps({
+    elsewhere: vi.fn(async () => {
+      throw new Error("could not ask");
+    }),
+  });
+  await settleMergedPr(event(), unknown);
+  expect(unknown.archive).not.toHaveBeenCalled();
+  expect(unknown.take).not.toHaveBeenCalled();
+});
+
+it("offers the Undo only in the window that took the event", async () => {
+  const used = deps({ take: vi.fn(async () => null) });
+  await settleMergedPr(event(), used);
+  expect(used.archive).toHaveBeenCalledTimes(1);
+  expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
+  expect(archiveUndoSnapshot()).toBeNull();
 });
 
 it("settles one chat once while a first pass is still running", async () => {
@@ -199,6 +232,7 @@ it("settles one chat once while a first pass is still running", async () => {
   });
   const first = settleMergedPr(event(), used);
   await settleMergedPr(event(), used);
+  await vi.waitFor(() => expect(used.archive).toHaveBeenCalled());
   finish(true);
   await first;
   expect(used.archive).toHaveBeenCalledOnce();

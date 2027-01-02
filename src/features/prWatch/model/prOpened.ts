@@ -49,6 +49,10 @@ function commandOfCall(
   event: Extract<HarnessEvent, { type: "tool.started" | "tool.updated" }>,
 ): string | undefined {
   const key = `${sessionId}\n${event.callId}`;
+  if (event.type === "tool.started") {
+    // A call that never reported its end must not lend its script to a new one.
+    running.delete(key);
+  }
   const command = event.command ?? running.get(key);
   if (event.type === "tool.updated" && hasEnded(event.status)) {
     running.delete(key);

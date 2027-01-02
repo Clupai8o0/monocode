@@ -18,6 +18,7 @@ import {
   useExternalPaneDrop,
   type TitleTabDropPosition,
 } from "../model/paneDrop";
+import { publishShownChats } from "../model/shownChats";
 import type {
   ApprovalDecision,
   UserQuestionReply,
@@ -325,6 +326,9 @@ function PaneTreeComponent({
   const treeRef = useRef<HTMLDivElement>(null);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  // Whoever archives chats unasked must leave the ones on screen alone.
+  const shownKey = visible ? layoutLeaves(layout).map((leaf) => leaf.id).join("\n") : "";
+  useEffect(() => (shownKey ? publishShownChats(shownKey.split("\n")) : undefined), [shownKey]);
   const [draft, setDraft] = useState<LayoutNode | null>(null);
   const [paneDrag, setPaneDrag] = useState<PaneDrag | null>(null);
   const externalDrop = useExternalPaneDrop(visible);
