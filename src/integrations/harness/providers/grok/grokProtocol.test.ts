@@ -201,6 +201,33 @@ describe("grok protocol", () => {
     });
   });
 
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const started = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "shell-script-grok",
+      kind: "execute",
+      title: "Bash",
+      status: "in_progress",
+      rawInput: { command: script },
+    });
+    const completed = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "shell-script-grok",
+      kind: "execute",
+      status: "completed",
+    });
+    expect(started[0]).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed[0]).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+  });
+
   it("maps turn_completed usage onto the context meter", () => {
     expect(
       eventsFromAcpUpdate({

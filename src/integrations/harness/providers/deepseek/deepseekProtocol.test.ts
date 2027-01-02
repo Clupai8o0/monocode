@@ -109,4 +109,43 @@ describe("DeepSeek Harness ACP protocol", () => {
     const unknown = { update: { ...params.update, title: "mystery" } };
     expect(withDeepSeekToolKind(unknown)).toBe(unknown);
   });
+
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const started = eventsFromAcpUpdate(
+      withDeepSeekToolKind({
+        sessionId: "s",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "shell-script-deepseek",
+          title: "bash",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { command: script },
+        },
+      }),
+    );
+    const completed = eventsFromAcpUpdate(
+      withDeepSeekToolKind({
+        sessionId: "s",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "shell-script-deepseek",
+          title: "bash",
+          kind: "other",
+          status: "completed",
+        },
+      }),
+    );
+    expect(started[0]).toMatchObject({
+      type: "tool.updated",
+      kind: "execute",
+      title: "git push",
+      command: script,
+    });
+    expect(completed[0]).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+  });
 });

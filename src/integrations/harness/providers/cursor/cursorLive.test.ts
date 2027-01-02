@@ -947,3 +947,47 @@ describe("cursor turn metrics and usage_update", () => {
     ]);
   });
 });
+
+describe("cursor shell script", () => {
+  it("puts the whole shell script on the call, and remembers nothing for its completion", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    const script = "git push\ngh pr view 5";
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "shell-script-cursor",
+        title: "Bash",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: script },
+      },
+    });
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "shell-script-cursor",
+        kind: "execute",
+        status: "completed",
+      },
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        callId: "shell-script-cursor",
+        title: "git push",
+        command: script,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        callId: "shell-script-cursor",
+        status: "completed",
+      }),
+    );
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+  });
+});

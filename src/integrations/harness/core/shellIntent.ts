@@ -59,6 +59,23 @@ export function inferShellIntent(command: string): ShellIntent | undefined {
  * `pwsh.exe -Command "Get-Content package.json"`. The launcher is transport
  * noise for this visual-only classifier; inspect the script it was given.
  */
+/** Live tool events keep the whole script. Longer than this, the tail is cut. */
+const MAX_EVENT_COMMAND_CHARS = 20_000;
+
+/**
+ * The shell script a live tool event should carry. Launchers such as
+ * `/bin/zsh -lc '…'` are unwrapped. Empty input is absent. The result is
+ * never shortened to a label; only a tail past 20,000 characters is cut.
+ */
+export function shellCommandOf(raw: string | undefined): string | undefined {
+  if (raw == null) return undefined;
+  const script = unwrapShellCommand(raw);
+  if (!script) return undefined;
+  return script.length > MAX_EVENT_COMMAND_CHARS
+    ? script.slice(0, MAX_EVENT_COMMAND_CHARS)
+    : script;
+}
+
 export function unwrapShellCommand(command: string): string {
   let current = command.trim();
   for (let depth = 0; depth < 2; depth += 1) {

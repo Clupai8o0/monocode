@@ -20,7 +20,8 @@ import {
   extractToolPreview,
   formatAgentType,
 } from "../../core/preview";
-import { formatShellIntent, inferShellIntent } from "../../core/shellIntent";
+import { shellEventFields } from "../../core/shellCommand";
+import { formatShellIntent, inferShellIntent, shellCommandOf } from "../../core/shellIntent";
 import { streamTextDelta } from "../../core/streamText";
 import type { HarnessEvent } from "../../core/types";
 
@@ -460,6 +461,13 @@ export function mapCodexNotification(
           kind: "execute",
           detail: delta,
           status: "in_progress",
+          ...shellEventFields(
+            itemId,
+            "execute",
+            undefined,
+            shellCommandOf(undefined),
+            "in_progress",
+          ),
         },
       ],
     };
@@ -794,11 +802,13 @@ function mapToolItem(
 
   if (itemType === "commandExecution") {
     const command = codexCommandText(item) ?? "Shell";
+    const script = shellCommandOf(codexCommandText(item));
     const status = mapItemStatus(stringField(item, "status"), completed);
     const output =
       stringField(item, "aggregatedOutput") ?? stringField(item, "output");
     const presentation = codexCommandPresentation(item, command);
     const eventType = completed ? "tool.updated" : "tool.started";
+    const fields = shellEventFields(callId, "execute", command, script, status);
     if (eventType === "tool.started") {
       return {
         type: "tool.started",
@@ -807,6 +817,7 @@ function mapToolItem(
         kind: "execute",
         status,
         preview: presentation.preview,
+        ...fields,
       };
     }
     return {
@@ -817,6 +828,7 @@ function mapToolItem(
       status,
       ...(output ? { detail: output } : {}),
       preview: presentation.preview,
+      ...fields,
     };
   }
 

@@ -374,6 +374,54 @@ describe("claude streamed tool inputs", () => {
   });
 });
 
+describe("claude shell script", () => {
+  it("keeps the whole shell script on the call and its completion", async () => {
+    const { events, turn } = await startTurn("s1");
+    const script = "git push\ngh pr view 5";
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_script",
+            name: "Bash",
+            input: { command: script },
+          },
+        ],
+      },
+    });
+    emit({
+      type: "user",
+      session_id: "sess_1",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_script", content: "ok" },
+        ],
+      },
+    });
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.started",
+        callId: "toolu_script",
+        title: "git push",
+        command: script,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        callId: "toolu_script",
+        status: "completed",
+        command: script,
+      }),
+    );
+  });
+});
+
 describe("claude task tools", () => {
   function emitTaskTool(
     id: string,

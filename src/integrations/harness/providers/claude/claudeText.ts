@@ -7,7 +7,9 @@ import {
   watchChild,
   writeChild,
 } from "../../core/child";
-import { isAgentToolName } from "../../core/preview";
+import { extractShellCommand, isAgentToolName } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 import {
   assistantTextBlocks,
   buildClaudeSpawnArgs,
@@ -367,6 +369,21 @@ function handleLine(session: LiveText, line: string): void {
   }
 }
 
+function shellFields(
+  callId: string,
+  name: string,
+  input: Record<string, unknown>,
+  status?: string,
+) {
+  return shellEventFields(
+    callId,
+    toolKindFromName(name),
+    name,
+    shellCommandOf(extractShellCommand(input)),
+    status,
+  );
+}
+
 function handleStreamEvent(
   session: LiveText,
   rec: Record<string, unknown>,
@@ -403,6 +420,12 @@ function handleStreamEvent(
         : {}),
       status: isAgentToolName(tool.name) ? "in_progress" : "pending",
       preview: previewFromTool(tool.name, tool.input),
+      ...shellFields(
+        tool.id,
+        tool.name,
+        tool.input,
+        isAgentToolName(tool.name) ? "in_progress" : "pending",
+      ),
     });
     return;
   }
@@ -427,6 +450,7 @@ function handleStreamEvent(
     status: "pending",
     detail: summarizeToolRequest(tool.name, parsed),
     preview: previewFromTool(tool.name, parsed),
+    ...shellFields(tool.id, tool.name, parsed, "pending"),
   });
 }
 

@@ -421,6 +421,53 @@ it("renders a v2 turn streamed as session step, text, reasoning, and tool events
   expect(events).toContainEqual({ type: "message.completed" });
 });
 
+it("keeps the whole shell script on a v2 call and its completion", async () => {
+  openCodeVersion = "opencode v2.0.15";
+  const events: HarnessEvent[] = [];
+  const done = turn(events);
+  await waitFor(
+    () =>
+      harnessHttp.mock.calls.some(
+        ([input]) =>
+          new URL(input.url).pathname === "/api/session/session_1/prompt",
+      ),
+    "v2 prompt",
+  );
+  const script = "git push\ngh pr view 5";
+  const sessionID = "session_1";
+  const send = (type: string, data: Record<string, unknown>) =>
+    onSseEvent?.({ id: `evt_${type}`, type, data: { sessionID, ...data } });
+  send("session.tool.input.started", {
+    assistantMessageID: "msg_a",
+    id: "shell-script-opencode",
+    name: "shell",
+    input: { command: script },
+  });
+  send("session.tool.success", {
+    assistantMessageID: "msg_a",
+    id: "shell-script-opencode",
+    content: [{ type: "text", text: "ok\n" }],
+  });
+  send("session.execution.succeeded", {});
+  await done;
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "tool.started",
+      callId: "shell-script-opencode",
+      title: "git push",
+      command: script,
+    }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "tool.updated",
+      callId: "shell-script-opencode",
+      status: "completed",
+      command: script,
+    }),
+  );
+});
+
 it("surfaces a failed v2 execution as a session error", async () => {
   openCodeVersion = "opencode v2.0.15";
   const events: HarnessEvent[] = [];

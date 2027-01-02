@@ -5,6 +5,9 @@ import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
 import { AcpSubagents } from "../../core/acpSubagents";
+import { extractShellCommand } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 import {
   killChild,
   resolveHermesBinary,
@@ -646,6 +649,12 @@ async function handlePermission(
       title: request.title,
       kind: request.kind,
       preview: request.preview,
+      ...shellEventFields(
+        request.callId,
+        request.kind,
+        request.title,
+        shellCommandOf(extractShellCommand(params)),
+      ),
     });
   }
 

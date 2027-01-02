@@ -8,6 +8,9 @@ import { AcpClient, type AcpHandlers } from "../../core/acp";
 import { AcpSubagents } from "../../core/acpSubagents";
 import { hasHeadlessChildBackend, killChild, spawnAddedAgent, unwatchChild, watchChild } from "../../core/child";
 import { habitReadOption } from "../../core/habitAppRead";
+import { extractShellCommand } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 import type { ApprovalDecision, SendTurnInput } from "../../core/types";
 import {
   asRecord, eventsFromAcpUpdate, permissionOptionId, permissionRequestFromAcp, pickAutoOption, sessionIdFromResult,
@@ -402,7 +405,19 @@ function request(live: Live, id: number, method: string, params: unknown) {
     call.asked = true;
   }
   if (callId) {
-    live.onEvent({ type: "tool.updated", callId, title, kind, preview });
+    live.onEvent({
+      type: "tool.updated",
+      callId,
+      title,
+      kind,
+      preview,
+      ...shellEventFields(
+        callId,
+        kind,
+        typeof said.title === "string" ? said.title : title,
+        shellCommandOf(extractShellCommand(said)),
+      ),
+    });
   }
   if (!live.prompt || !ids.size) {
     answer();

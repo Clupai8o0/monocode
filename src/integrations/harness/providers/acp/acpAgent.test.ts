@@ -478,6 +478,41 @@ it("calls something a read only when the agent does", async () => {
   await pending;
 });
 
+it("puts the whole shell script on the call, and remembers nothing for its completion", async () => {
+  // Its own chat, so a finished shell call does not use up the shared chat's one warning.
+  const thread = "shell-script-thread";
+  const pending = adapter.sendTurn(turn("edit hold.txt", { sessionId: thread }));
+  await until(() => !!approval());
+  const sessionId = calls("session/prompt")[0].params?.sessionId;
+  const script = "git push\ngh pr view 5";
+  const inject = (update: object) => emit("stdout", starts[0], {
+    line: JSON.stringify({ method: "session/update", params: { sessionId, update } }),
+  });
+  inject({
+    sessionUpdate: "tool_call",
+    toolCallId: "shell-script-acp",
+    kind: "execute",
+    title: "Bash",
+    status: "in_progress",
+    rawInput: { command: script },
+  });
+  inject({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "shell-script-acp",
+    kind: "execute",
+    status: "completed",
+  });
+  const shell = events.filter((event) =>
+    (event.type === "tool.started" || event.type === "tool.updated") &&
+    event.callId === "shell-script-acp");
+  expect(shell.map((event) => event.command)).toEqual([script, undefined]);
+  expect(shell[0]).toMatchObject({ type: "tool.updated", title: "git push" });
+  expect(shell[1]).toMatchObject({ type: "tool.updated", status: "completed" });
+  await adapter.cancelTurn(thread);
+  await pending;
+  await adapter.forgetSession(thread);
+});
+
 it("never grants a request on what was said before it", async () => {
   await adapter.sendTurn(turn("plan", { intent: "plan", onAccepted() {
     const sessionId = calls("session/prompt")[0].params?.sessionId;

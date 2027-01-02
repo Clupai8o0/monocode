@@ -509,6 +509,37 @@ describe("devin catalog", () => {
 });
 
 describe("devin updates", () => {
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const started = devinEventsFromUpdate(
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "shell-script-devin",
+        kind: "execute",
+        title: "Bash",
+        status: "in_progress",
+        rawInput: { command: script },
+      }),
+    );
+    const completed = devinEventsFromUpdate(
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "shell-script-devin",
+        kind: "execute",
+        status: "completed",
+      }),
+    );
+    expect(started[0]).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed[0]).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+  });
+
   it("strips terminal colour codes from tool output", () => {
     expect(stripAnsi("\u001b[1m\u001b[32mMode\u001b[0m")).toBe("Mode");
     const events = devinEventsFromUpdate(

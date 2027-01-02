@@ -100,7 +100,9 @@ import {
   usageLimitFromRateLimitEvent,
   type ClaudeControlRequest,
 } from "./claudeProtocol";
-import { isAgentToolName } from "../../core/preview";
+import { extractShellCommand, isAgentToolName } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 import {
   deleteGeneratedImages,
   readFileBase64,
@@ -1496,6 +1498,21 @@ function notePeerTraffic(
   return false;
 }
 
+function shellFields(
+  callId: string,
+  name: string,
+  input: Record<string, unknown>,
+  status?: string,
+) {
+  return shellEventFields(
+    callId,
+    toolKindFromName(name),
+    name,
+    shellCommandOf(extractShellCommand(input)),
+    status,
+  );
+}
+
 function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
   const subagent = isSubagentMessage(rec);
   const delta = streamDeltaFromEvent(rec);
@@ -1539,6 +1556,12 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
         : {}),
       status: isAgentToolName(tool.name) ? "in_progress" : "pending",
       preview: previewFromTool(tool.name, tool.input),
+      ...shellFields(
+        tool.id,
+        tool.name,
+        tool.input,
+        isAgentToolName(tool.name) ? "in_progress" : "pending",
+      ),
     });
     emitTaskListIfNeeded(live, tool.name, tool.input);
     return;
@@ -1565,6 +1588,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
       status: "pending",
       detail: summarizeToolRequest(tool.name, parsed),
       preview: previewFromTool(tool.name, parsed),
+      ...shellFields(tool.id, tool.name, parsed, "pending"),
     });
     emitTaskListIfNeeded(live, tool.name, parsed);
     return;
@@ -1610,6 +1634,12 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
             : {}),
           status: isAgentToolName(streamed.name) ? "in_progress" : "pending",
           preview: previewFromTool(streamed.name, use.input),
+          ...shellFields(
+            streamed.id,
+            streamed.name,
+            use.input,
+            isAgentToolName(streamed.name) ? "in_progress" : "pending",
+          ),
         });
         emitTaskListIfNeeded(live, streamed.name, use.input);
       }
@@ -1637,6 +1667,12 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
         : {}),
       status: isAgentToolName(tool.name) ? "in_progress" : "pending",
       preview: previewFromTool(tool.name, tool.input),
+      ...shellFields(
+        tool.id,
+        tool.name,
+        tool.input,
+        isAgentToolName(tool.name) ? "in_progress" : "pending",
+      ),
     });
     if (use.name === "ExitPlanMode") {
       const plan = extractExitPlanModePlan(use.input);
@@ -1667,14 +1703,16 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
     live.recovery.toolResult();
     const tool = live.toolsById.get(result.toolUseId);
     if (!tool) continue;
+    const toolStatus = result.isError ? "failed" : "completed";
     live.onEvent({
       type: "tool.updated",
       callId: tool.id,
       title: tool.title,
       kind: toolKindFromName(tool.name),
-      status: result.isError ? "failed" : "completed",
+      status: toolStatus,
       detail: result.text || undefined,
       preview: previewFromTool(tool.name, tool.input, result.text),
+      ...shellFields(tool.id, tool.name, tool.input, toolStatus),
     });
     if (
       !result.isError &&
@@ -2110,6 +2148,7 @@ function applyKnownToolInput(
     kind: toolKindFromName(toolName),
     status: "pending",
     preview: previewFromTool(toolName, input),
+    ...shellFields(callId, toolName, input, "pending"),
   });
 }
 

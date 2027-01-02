@@ -416,6 +416,48 @@ describe("mapCodexNotification", () => {
     });
   });
 
+  it("keeps the whole shell script, including a launcher and argv", () => {
+    const script = "git push\ngh pr view 5";
+    const wrapped = `/bin/zsh -lc '${script}'`;
+    const cases = [
+      { id: "shell-script-codex", command: script },
+      { id: "shell-script-codex-wrapped", command: wrapped },
+      {
+        id: "shell-script-codex-argv",
+        command: ["/bin/zsh", "-lc", script],
+      },
+    ];
+    for (const item of cases) {
+      const started = mapCodexNotification("item/started", {
+        item: {
+          id: item.id,
+          type: "commandExecution",
+          command: item.command,
+          status: "inProgress",
+        },
+      });
+      const completed = mapCodexNotification("item/completed", {
+        item: {
+          id: item.id,
+          type: "commandExecution",
+          command: item.command,
+          status: "completed",
+        },
+      });
+      expect(started.events[0]).toMatchObject({
+        type: "tool.started",
+        callId: item.id,
+        command: script,
+      });
+      expect(completed.events[0]).toMatchObject({
+        type: "tool.updated",
+        callId: item.id,
+        status: "completed",
+        command: script,
+      });
+    }
+  });
+
   it("recovers the command from the argv a shell launcher sends", () => {
     const mapped = mapCodexNotification("item/started", {
       item: {

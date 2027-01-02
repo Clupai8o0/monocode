@@ -72,6 +72,8 @@ export type HarnessEvent =
       /** Work the agent left running when it yielded. */
       background?: boolean;
       preview?: ToolPreview;
+      /** The full script of a shell tool call, launcher unwrapped. Never shortened. */
+      command?: string;
       /** Every path affected when one structured edit changes multiple files. */
       paths?: string[];
     }
@@ -84,6 +86,8 @@ export type HarnessEvent =
       status?: string;
       detail?: string;
       preview?: ToolPreview;
+      /** The full script of a shell tool call, launcher unwrapped. Never shortened. */
+      command?: string;
       /** Every path affected when one structured edit changes multiple files. */
       paths?: string[];
     }

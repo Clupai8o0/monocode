@@ -271,6 +271,58 @@ describe("OMP command lifecycle over the real RPC multiplexer", () => {
     },
   );
 
+  it("keeps the whole shell script on the call and its completion", async () => {
+    const sessionId = "omp-shell-script";
+    const script = "git push\ngh pr view 5";
+    const seen: HarnessEvent[] = [];
+    const turn = sendOmpTurn({
+      ...input(sessionId, "Run it"),
+      model: "omp:default",
+      onEvent: (event) => seen.push(event),
+    });
+    await vi.waitFor(() =>
+      expect(
+        transport.requests.some(
+          (request) =>
+            request.sessionId === sessionId && request.command.type === "prompt",
+        ),
+      ).toBe(true),
+    );
+    try {
+      frame(sessionId, {
+        type: "tool_execution_start",
+        toolCallId: "shell-script-omp",
+        toolName: "bash",
+        args: { command: script },
+      });
+      frame(sessionId, {
+        type: "tool_execution_end",
+        toolCallId: "shell-script-omp",
+        result: { content: [{ type: "text", text: "ok" }] },
+        isError: false,
+      });
+      expect(seen).toContainEqual(
+        expect.objectContaining({
+          type: "tool.started",
+          callId: "shell-script-omp",
+          title: "git push",
+          command: script,
+        }),
+      );
+      expect(seen).toContainEqual(
+        expect.objectContaining({
+          type: "tool.updated",
+          callId: "shell-script-omp",
+          status: "completed",
+          command: script,
+        }),
+      );
+    } finally {
+      frame(sessionId, { type: "agent_end" });
+      await turn;
+    }
+  });
+
   it.each([
     ["pi", sendPiTurn, steerPiTurn],
     ["omp", sendOmpTurn, steerOmpTurn],

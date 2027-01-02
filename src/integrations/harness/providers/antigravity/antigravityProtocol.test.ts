@@ -116,4 +116,32 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
       .toMatchObject([{ type: "tasks.updated", items: [{ text: "Check code" }] }]);
     expect(parse({ sessionUpdate: "available_commands_update", availableCommands: [] })).toEqual([]);
   });
+
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const parse = (update: unknown) => protocol.eventsFromAcpUpdate({ update });
+    const started = parse({
+      sessionUpdate: "tool_call",
+      toolCallId: "shell-script-antigravity",
+      kind: "execute",
+      title: "Bash",
+      status: "in_progress",
+      rawInput: { command: script },
+    });
+    const completed = parse({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "shell-script-antigravity",
+      kind: "execute",
+      status: "completed",
+    });
+    expect(started[0]).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed[0]).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+  });
 });

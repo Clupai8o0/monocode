@@ -3,6 +3,8 @@ import type { AgentModel, ModelSetting, ModelSettingChoice } from "../../../../f
 import type { Attachment, RuntimeMode, ToolPreview } from "../../../../features/sessions/model/session";
 import { normalizeTaskListStatus } from "../../../../features/sessions/model/taskList";
 import { acpAgentInfo } from "../../core/acpSubagents";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
 import type { UserQuestion, UserQuestionReply } from "../../../../features/sessions/model/userQuestion";
 import { questionsFromUnknown, selectedAnswerLabels } from "../../../../features/sessions/model/userQuestion";
@@ -329,13 +331,15 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
       "";
     if (!callId) return [];
     const name = stringField(update, "name") ?? stringField(update, "title");
+    const deltaKind = kindFromName(name);
     return [
       {
         type: "tool.updated",
         callId,
         title: name ? humanizeToolName(name) : undefined,
-        kind: kindFromName(name),
+        kind: deltaKind,
         status: "pending",
+        ...shellFields(callId, deltaKind, name, undefined, "pending"),
       },
     ];
   }
@@ -367,21 +371,23 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
       grok.query,
       toolKind,
     );
+    const rawTitle = grok.title ?? toolLabel(update) ?? toolLabel(tool);
+    const rawCommand =
+      grok.command ??
+      extractShellCommand(
+        update.rawInput,
+        tool.rawInput,
+        update.raw_input,
+        tool.raw_input,
+        update.input,
+        tool.input,
+        grok.input,
+      );
     const title =
       composeToolTitle({
         kind: toolKind,
-        title: grok.title ?? toolLabel(update) ?? toolLabel(tool),
-        command:
-          grok.command ??
-          extractShellCommand(
-            update.rawInput,
-            tool.rawInput,
-            update.raw_input,
-            tool.raw_input,
-            update.input,
-            tool.input,
-            grok.input,
-          ),
+        title: rawTitle,
+        command: rawCommand,
         skill: extractSkillName(
           update.rawInput,
           tool.rawInput,
@@ -393,10 +399,8 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         path: preview?.path,
         query: preview?.query ?? grok.query,
         previewKind: preview?.kind,
-      }) ||
-      grok.title ||
-      toolLabel(update) ||
-      toolLabel(tool);
+      }) || rawTitle;
+    const agent = acpAgentInfo(update, tool, toolKind, title, grok.input);
     return [
       {
         type: "tool.updated",
@@ -406,7 +410,14 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         status,
         detail: cap(toolDetail(update, tool) ?? "") || undefined,
         preview,
-        ...acpAgentInfo(update, tool, toolKind, title, grok.input),
+        ...agent,
+        ...shellFields(
+          callId,
+          agent?.kind ?? toolKind,
+          rawTitle,
+          rawCommand,
+          status,
+        ),
       },
     ];
   }
@@ -796,6 +807,16 @@ function toolDetail(
   if (outputText.trim()) return cap(outputText);
   const concise = stringField(asRecord(output) ?? {}, "content_concise");
   return concise ? cap(concise) : undefined;
+}
+
+function shellFields(
+  callId: string,
+  kind: string | undefined,
+  title: string | undefined,
+  raw: string | undefined,
+  status?: string,
+) {
+  return shellEventFields(callId, kind, title, shellCommandOf(raw), status);
 }
 
 function kindFromName(name?: string): string | undefined {

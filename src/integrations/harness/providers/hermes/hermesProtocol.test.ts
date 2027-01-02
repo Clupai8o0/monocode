@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { eventsFromAcpUpdate } from "../grok/grokProtocol";
 import {
   hermesCurrentModelId,
   hermesBackgroundDispatch,
@@ -11,6 +12,33 @@ import {
 } from "./hermesProtocol";
 
 describe("Hermes ACP protocol", () => {
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const started = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "shell-script-hermes",
+      kind: "execute",
+      title: "Bash",
+      status: "in_progress",
+      rawInput: { command: script },
+    });
+    const completed = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "shell-script-hermes",
+      kind: "execute",
+      status: "completed",
+    });
+    expect(started[0]).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed[0]).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+  });
+
   it("maps access modes onto Hermes edit approval modes", () => {
     expect(hermesModeId("supervised")).toBe("default");
     expect(hermesModeId("auto-accept-edits")).toBe("accept_edits");

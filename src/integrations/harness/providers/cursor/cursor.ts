@@ -56,6 +56,8 @@ import {
   isWeakToolTitle,
   mergeToolPreview,
 } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 
 type SessionConfigOption = {
   id: string;
@@ -772,6 +774,9 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     rec ??
     {};
   const command = stringField(subject ?? {}, "command");
+  const rawCommand =
+    command ??
+    extractShellCommand(tool.rawInput, tool.raw_input, tool.input, subject);
   const kind = stringField(tool, "kind") ?? stringField(subject ?? {}, "kind");
   const preview = mergeToolPreview(
     extractToolPreview(tool, tool),
@@ -784,9 +789,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
         toolLabel(tool, subject ?? tool) ??
         command ??
         stringField(rec ?? {}, "title"),
-      command:
-        command ??
-        extractShellCommand(tool.rawInput, tool.raw_input, tool.input, subject),
+      command: rawCommand,
       skill: extractSkillName(
         tool.rawInput,
         tool.raw_input,
@@ -806,13 +809,21 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     stringField(rec ?? {}, "toolCallId") ??
     stringField(subject ?? {}, "toolCallId");
   if (callId) {
+    const shownStatus = live.toolStatuses.get(callId);
     live.onEvent({
       type: "tool.updated",
       callId,
       title,
       kind,
-      status: live.toolStatuses.get(callId),
+      status: shownStatus,
       preview,
+      ...shellEventFields(
+        callId,
+        kind,
+        command ?? title,
+        shellCommandOf(rawCommand),
+        shownStatus,
+      ),
     });
     if (preview?.path || preview?.query) {
       live.enrichedTools.add(callId);
@@ -958,19 +969,20 @@ function handleSessionUpdate(live: Live, params: unknown) {
     const toolKind = agent ? "agent" : taskList ? "tasks" : reportedKind;
     const detail = toolDetail(update, tool);
     const preview = extractToolPreview(update, tool);
+    const rawCommand = extractShellCommand(
+      update.rawInput,
+      tool.rawInput,
+      update.raw_input,
+      tool.raw_input,
+      update.input,
+      tool.input,
+    );
     const title = agent
       ? cursorAgentTitle(rawInput, rawTitle, live.agentTools.get(callId))
       : composeToolTitle({
           kind: toolKind,
           title: rawTitle,
-          command: extractShellCommand(
-            update.rawInput,
-            tool.rawInput,
-            update.raw_input,
-            tool.raw_input,
-            update.input,
-            tool.input,
-          ),
+          command: rawCommand,
           skill: extractSkillName(
             update.rawInput,
             tool.rawInput,
@@ -985,6 +997,7 @@ function handleSessionUpdate(live: Live, params: unknown) {
         }) || rawTitle;
     if (live.subagents.isChild(params)) {
       // The shared child route decides what is worth keeping on a step.
+      // A child shell call is mirrored as agent.step, which has no command.
       emit({
         type: "tool.updated",
         callId,
@@ -993,6 +1006,13 @@ function handleSessionUpdate(live: Live, params: unknown) {
         status,
         detail: toolOutput(update, tool),
         preview,
+        ...shellEventFields(
+          callId,
+          toolKind,
+          rawTitle,
+          shellCommandOf(rawCommand),
+          status,
+        ),
       });
       return;
     }
@@ -1015,6 +1035,13 @@ function handleSessionUpdate(live: Live, params: unknown) {
         : {}),
       detail,
       preview,
+      ...shellEventFields(
+        callId,
+        toolKind,
+        rawTitle,
+        shellCommandOf(rawCommand),
+        displayedStatus,
+      ),
     });
     if (agent) {
       const cached = live.subagentRuns.get(callId);
@@ -1296,6 +1323,7 @@ function applyStoredCursorToolCall(
     rawInput: stored.args,
   };
   const preview = extractToolPreview(recovered, recovered);
+  const rawCommand = extractShellCommand(stored.args);
   const title =
     mappedKind === "agent"
       ? cursorAgentTitle(
@@ -1306,7 +1334,7 @@ function applyStoredCursorToolCall(
       : composeToolTitle({
           kind: mappedKind,
           title: toolLabel(recovered, recovered) ?? stored.toolName,
-          command: extractShellCommand(stored.args),
+          command: rawCommand,
           skill: extractSkillName(stored.args),
           path: preview?.path,
           query: preview?.query ?? extractSearchQuery(stored.args),
@@ -1323,13 +1351,21 @@ function applyStoredCursorToolCall(
 
   live.enrichedTools.add(stored.toolCallId);
   if (mappedKind === "agent") live.agentTools.set(stored.toolCallId, title);
+  const shownStatus = live.toolStatuses.get(stored.toolCallId);
   live.onEvent({
     type: "tool.updated",
     callId: stored.toolCallId,
     title,
     kind: mappedKind,
-    status: live.toolStatuses.get(stored.toolCallId),
+    status: shownStatus,
     preview,
+    ...shellEventFields(
+      stored.toolCallId,
+      mappedKind,
+      stored.toolName,
+      shellCommandOf(rawCommand),
+      shownStatus,
+    ),
   });
   const cached = live.subagentRuns.get(stored.toolCallId);
   if (mappedKind === "agent" && cached)

@@ -313,6 +313,36 @@ describe("fx protocol", () => {
     });
   });
 
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const [started] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "shell-script-fx",
+        kind: "execute",
+        status: "in_progress",
+        command_result: { command: script },
+      },
+    });
+    const [completed] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "shell-script-fx",
+        kind: "execute",
+        status: "completed",
+      },
+    });
+    expect(started).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+  });
+
   it("labels a shell call with the command from fx's command_result", () => {
     const [event] = eventsFromAcpUpdate({
       update: {

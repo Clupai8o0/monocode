@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatShellIntent,
   inferShellIntent,
+  shellCommandOf,
   unwrapShellCommand,
 } from "./shellIntent";
 
@@ -179,6 +180,19 @@ describe("formatShellIntent", () => {
         "src/app.ts",
       ),
     ).toBe("Read src/app.ts");
+  });
+});
+
+describe("shellCommandOf", () => {
+  const script = "git push\ngh pr view 5";
+
+  it("unwraps a launcher, caps the tail, and drops empty input", () => {
+    expect(shellCommandOf(undefined)).toBeUndefined();
+    expect(shellCommandOf("")).toBeUndefined();
+    expect(shellCommandOf("   ")).toBeUndefined();
+    expect(shellCommandOf(`/bin/zsh -lc '${script}'`)).toBe(script);
+    expect(shellCommandOf(script)).toBe(script);
+    expect(shellCommandOf("a".repeat(20_001))).toBe("a".repeat(20_000));
   });
 });
 
