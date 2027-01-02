@@ -49,6 +49,10 @@ it("gives null for a script it cannot read to the end", () => {
     "echo $'a\\'; ls #'",
     'echo "${T:-"; ls; echo "}"',
     "(".repeat(20000),
+    "for x in 1; do case $x in\n(a) ls;;\nesac; done",
+    "if true; then function f {\n ls\n}; fi",
+    "(ls) >/tmp/u",
+    "{ ls; } > /tmp/u",
   ]) {
     expect(shellCommands(script), script.slice(0, 40)).toBeNull();
   }
@@ -56,21 +60,41 @@ it("gives null for a script it cannot read to the end", () => {
 
 it("says which commands had their output captured", () => {
   expect(shellCommands('A=$(one); (two); echo "`three`" "$(four)"; five <(six)')).toEqual([
-    { words: ["one"], captured: true },
-    { words: ["A=\u0001"], captured: false },
-    { words: ["two"], captured: false },
-    { words: ["three"], captured: true },
-    { words: ["four"], captured: true },
-    { words: ["echo", "\u0001", "\u0001"], captured: false },
-    { words: ["six"], captured: true },
-    { words: ["five", "\u0001"], captured: false },
+    { words: ["one"], captured: true, redirected: false },
+    { words: ["A=\u0001"], captured: false, redirected: false },
+    { words: ["two"], captured: false, redirected: false },
+    { words: ["three"], captured: true, redirected: false },
+    { words: ["four"], captured: true, redirected: false },
+    { words: ["echo", "\u0001", "\u0001"], captured: false, redirected: false },
+    { words: ["six"], captured: true, redirected: false },
+    { words: ["five", "\u0001"], captured: false, redirected: false },
   ]);
   expect(shellCommands("echo $( (inner) )")).toEqual([
-    { words: ["inner"], captured: true },
-    { words: ["echo", "\u0001"], captured: false },
+    { words: ["inner"], captured: true, redirected: false },
+    { words: ["echo", "\u0001"], captured: false, redirected: false },
   ]);
 });
 
 it("reads a plain ${name} inside double quotes", () => {
   expect(words('echo "${TITLE} and ${B:-none}"')).toEqual([["echo", "${TITLE} and ${B:-none}"]]);
+});
+
+it("says which commands send their own output somewhere else", () => {
+  const script =
+    'a >"/tmp/my file"; b>/tmp/u; c 2>/dev/null; d 2>&1; e &>/dev/null; f >>log; g 1>x; h >&2; i 2>&1 >x';
+  expect(shellCommands(script)?.map((command) => command.redirected)).toEqual([
+    true,
+    true,
+    false,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+  ]);
+});
+
+it("reads a ${...} outside quotes as one word", () => {
+  expect(words("echo ${T:-; ls }")).toEqual([["echo", "${T:-; ls }"]]);
 });

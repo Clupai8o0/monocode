@@ -7,7 +7,14 @@ export type ShellCommand = {
   words: string[];
   /** True when the command ran inside `$(...)`, backticks or `<(...)`: its output is not shown. */
   captured: boolean;
+  /** True when the command sends its own output somewhere else: `> file`, `>> file`, `&> file`. */
+  redirected: boolean;
 };
+
+/** Words that come before a command without being it. */
+const BEFORE_COMMAND = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
+/** Words that end a block. A redirect after one covers every command inside. */
+const BLOCK_END = new Set(["}", "done", "fi", "esac"]);
 
 /**
  * The simple commands a shell script runs, each as its words, or null when the
@@ -166,6 +173,8 @@ export function shellCommands(script: string): ShellCommand[] | null {
   function list(closer: ")" | "`" | undefined, captured: boolean): void {
     let words: string[] = [];
     let word: string | null = null;
+    let redirected = false;
+    let afterGroup = false;
     const endWord = () => {
       if (word !== null) {
         words.push(word);
@@ -174,14 +183,17 @@ export function shellCommands(script: string): ShellCommand[] | null {
     };
     const endCommand = () => {
       endWord();
-      if (words[0] === "function" || words[0] === "case") {
+      const first = words.find((entry) => !BEFORE_COMMAND.has(entry));
+      if (first === "function" || first === "case") {
         // Code that is only defined, or may not be chosen, is not a command that ran.
         fail();
       }
       if (words.length > 0) {
-        commands.push({ words, captured });
+        commands.push({ words, captured, redirected });
       }
       words = [];
+      redirected = false;
+      afterGroup = false;
     };
     while (at < script.length) {
       const ch = script[at]!;
@@ -225,6 +237,7 @@ export function shellCommands(script: string): ShellCommand[] | null {
         at += 1;
         if (word === null && words.length === 0) {
           list(")", captured);
+          afterGroup = true;
           continue;
         }
         if (word !== null && /[$<>]$/.test(word)) {
@@ -266,6 +279,26 @@ export function shellCommands(script: string): ShellCommand[] | null {
         } else {
           endCommand();
         }
+        continue;
+      }
+      if (ch === "$" && next === "{") {
+        word = (word ?? "") + expansion();
+        continue;
+      }
+      if (ch === ">" && script[at - 1] !== ">" && script[at - 1] !== "<") {
+        // Digits right before `>` name what is redirected; only 1 (or none) is the output.
+        const other = word !== null && /^\d+$/.test(word) && word !== "1";
+        if (!other) {
+          if (afterGroup || words.every((entry) => BLOCK_END.has(entry))) {
+            if (afterGroup || words.length > 0) {
+              // A redirect on a whole block: which commands it covers is not followed.
+              fail();
+            }
+          }
+          redirected = true;
+        }
+        word = (word ?? "") + ch;
+        at += 1;
         continue;
       }
       if (ch === "#" && word === null) {

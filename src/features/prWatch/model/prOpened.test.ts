@@ -154,6 +154,10 @@ describe("openedPr when the output may not be the create's", () => {
       "gh pr create --fill && gh pr view --json url",
       'gh pr create --fill; command gh pr comment 12 --body "x"',
       "gh pr create --fill | gh pr comment 12 -F -",
+      "timeout 30 gh pr view 12 --json url || gh pr create --fill",
+      "sudo -u me gh pr view 12 --json url || gh pr create --fill",
+      "echo ${T:-; gh pr create --fill }",
+      "for x in 1; do case $x in\n(a) gh pr create --fill;;\nesac; done",
     ]) {
       expect(openedPr(command, output), command).toBeNull();
     }
@@ -169,6 +173,10 @@ describe("openedPr when the output may not be the create's", () => {
       "gh pr create --fill >/tmp/u; cat notes.md",
       "gh pr create --fill 1>>log.txt; cat notes.md",
       "gh pr create --fill &> /dev/null; cat notes.md",
+      'gh pr create --fill >"/tmp/my file"; cat notes.md',
+      "gh pr create --fill>/tmp/u; cat notes.md",
+      "{ gh pr create --fill; } > /tmp/u; cat notes.md",
+      "(gh pr create --fill) >/tmp/u; cat notes.md",
     ]) {
       expect(openedPr(command, output), command).toBeNull();
     }

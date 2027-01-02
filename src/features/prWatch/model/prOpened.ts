@@ -69,12 +69,18 @@ function commandOpensPullRequest(command: string): boolean {
     return false;
   }
   let creates = 0;
-  for (const { words, captured } of commands) {
+  for (const { words, captured, redirected } of commands) {
     const args = ghArgs(words);
-    if (!args || args[0] === "auth" || args[0] === "--version") {
+    if (!args) {
+      if (mayRunGh(words)) {
+        return false;
+      }
       continue;
     }
-    if (!isCreate(args) || captured || words.some(redirectsOutput)) {
+    if (args[0] === "auth" || args[0] === "--version") {
+      continue;
+    }
+    if (!isCreate(args) || captured || redirected) {
       return false;
     }
     creates += 1;
@@ -137,9 +143,12 @@ function isCreate(args: string[]): boolean {
   return !args.slice(2).some(blocksCreate);
 }
 
-/** `> file`, `>> file`, `1> file`, `&> file`: the command's own output is not shown. */
-function redirectsOutput(word: string): boolean {
-  return /^(?:1|&)?>{1,2}\S*$/.test(word);
+/** True when gh is run behind something this reader does not follow, such as `timeout 30 gh ...`. */
+function mayRunGh(words: string[]): boolean {
+  return words.some((word, index) => {
+    const next = words[index + 1];
+    return commandName(word) === "gh" && next !== undefined && !next.startsWith("-");
+  });
 }
 
 function isAssignment(token: string): boolean {
