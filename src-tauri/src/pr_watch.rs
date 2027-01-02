@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,7 @@ struct WatchRow {
     watching: bool,
     set_at: i64,
     wakes: i64,
+    baseline_json: Option<String>,
     last_json: Option<String>,
     polled_at: i64,
     event_json: Option<String>,
@@ -160,7 +161,7 @@ pub(crate) fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
            watching INTEGER NOT NULL CHECK (watching IN (0, 1)),
            set_at INTEGER NOT NULL,
            wakes INTEGER NOT NULL CHECK (wakes >= 0),
-           baseline_json TEXT,
+           baseline_json TEXT, -- names of the failed checks the agent knows of
            last_json TEXT,
            polled_at INTEGER NOT NULL,
            event_json TEXT,
@@ -207,22 +208,18 @@ fn failed_now(snapshot: &PrSnapshot) -> bool {
     summary.pending == 0 && summary.failed > 0
 }
 
-/// Compared with the snapshot stored before this one. A failed-check wake needs
-/// every check finished and a failure that was not failed then; a check on
-/// another head is another check.
-fn wake_reason(previous: &PrSnapshot, now: &PrSnapshot) -> Option<PrWake> {
+/// A failed-check wake needs every check finished and a failure the agent does
+/// not already know. Reviews are compared with the snapshot stored before.
+fn wake_reason(
+    known: &BTreeSet<String>,
+    previous: &PrSnapshot,
+    now: &PrSnapshot,
+) -> Option<PrWake> {
     if now.state != "open" {
         return None;
     }
-    let known = |name: &str| {
-        previous.head == now.head
-            && previous
-                .checks
-                .iter()
-                .any(|check| check.state == "failed" && check.name == name)
-    };
     let names = failed_name_list(now);
-    let failed = if failed_now(now) && names.iter().any(|name| !known(name)) {
+    let failed = if failed_now(now) && names.iter().any(|name| !known.contains(name)) {
         names
     } else {
         Vec::new()
@@ -258,6 +255,26 @@ fn failed_name_list(snapshot: &PrSnapshot) -> Vec<String> {
         .filter(|check| check.state == "failed")
         .map(|check| check.name.clone())
         .collect()
+}
+
+/// The failures the agent knows of that still stand in `now`. One seen
+/// pending, passed or gone is forgotten, and so is every one from another head.
+fn still_known(
+    mut known: BTreeSet<String>,
+    previous: &PrSnapshot,
+    now: &PrSnapshot,
+) -> BTreeSet<String> {
+    if previous.head != now.head {
+        return BTreeSet::new();
+    }
+    let failed = failed_name_list(now);
+    known.retain(|name| failed.contains(name));
+    known
+}
+
+fn known_failed_json(names: impl IntoIterator<Item = String>) -> Result<String, String> {
+    let names = names.into_iter().collect::<BTreeSet<_>>();
+    serde_json::to_string(&names).map_err(|error| error.to_string())
 }
 
 fn wake_text(pr: &PrWakeTarget<'_>, wake: &PrWake) -> String {
@@ -742,7 +759,7 @@ fn write_set(
         "INSERT INTO pr_watches (
             session_id, repo, number, watching, set_at, wakes,
             baseline_json, last_json, polled_at, event_json, tried_at
-         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?6, ?4, NULL, ?4)
+         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?4, NULL, ?4)
          ON CONFLICT(session_id) DO UPDATE SET
             repo = excluded.repo,
             number = excluded.number,
@@ -761,6 +778,7 @@ fn write_set(
             link.number as i64,
             now,
             wakes,
+            known_failed_json(failed_name_list(&snapshot))?,
             snapshot_json
         ],
     )
@@ -882,6 +900,15 @@ fn apply_in(
         snapshot.url = link.url.clone();
     }
     let previous = stored_snapshot(&row.last_json);
+    let known = row
+        .baseline_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    let known = previous
+        .as_ref()
+        .map(|previous| still_known(known, previous, snapshot))
+        .unwrap_or_default();
     let mut watching = row.watching && !watch_expired(row.set_at, now);
     let mut wakes = row.wakes;
     let mut event_json = row.event_json.clone();
@@ -902,25 +929,33 @@ fn apply_in(
         watching = false;
     } else if watching {
         if let Some(previous) = previous.as_ref() {
-            if let Some(wake) = wake_reason(previous, snapshot) {
+            if let Some(wake) = wake_reason(&known, previous, snapshot) {
                 event_json = Some(event_json_text(&wake_event(session_id, &link, snapshot, &wake))?);
                 wakes = wakes.saturating_add(1);
                 watching = false;
             }
         }
     }
+    let settled = checks_summary(snapshot).pending == 0;
+    let known_json = if settled {
+        known_failed_json(failed_name_list(snapshot))?
+    } else {
+        known_failed_json(known)?
+    };
     let snapshot_json = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
     let updated = tx
         .execute(
             "UPDATE pr_watches
-             SET last_json = ?1, polled_at = ?2, watching = ?3, wakes = ?4, event_json = ?5
-             WHERE session_id = ?6",
+             SET last_json = ?1, polled_at = ?2, watching = ?3, wakes = ?4, event_json = ?5,
+                 baseline_json = ?6
+             WHERE session_id = ?7",
             params![
                 snapshot_json,
                 now,
                 if watching { 1 } else { 0 },
                 wakes,
                 event_json,
+                known_json,
                 session_id
             ],
         )
@@ -1187,7 +1222,7 @@ fn card_from(row: &WatchRow, now: i64) -> PrCard {
 fn load_watches(conn: &Connection) -> rusqlite::Result<Vec<WatchRow>> {
     let mut statement = conn.prepare(
         "SELECT session_id, repo, number, watching, set_at, wakes,
-                last_json, polled_at, event_json, tried_at, dropped_at
+                baseline_json, last_json, polled_at, event_json, tried_at, dropped_at
          FROM pr_watches
          ORDER BY session_id",
     )?;
@@ -1198,7 +1233,7 @@ fn load_watches(conn: &Connection) -> rusqlite::Result<Vec<WatchRow>> {
 fn load_watch(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<WatchRow>> {
     let mut statement = conn.prepare(
         "SELECT session_id, repo, number, watching, set_at, wakes,
-                last_json, polled_at, event_json, tried_at, dropped_at
+                baseline_json, last_json, polled_at, event_json, tried_at, dropped_at
          FROM pr_watches WHERE session_id = ?1",
     )?;
     let mut rows = statement.query_map([session_id], |row| map_watch(row))?;
@@ -1213,11 +1248,12 @@ fn map_watch(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatchRow> {
         watching: row.get::<_, i64>(3)? != 0,
         set_at: row.get(4)?,
         wakes: row.get(5)?,
-        last_json: row.get(6)?,
-        polled_at: row.get(7)?,
-        event_json: row.get(8)?,
-        tried_at: row.get(9)?,
-        dropped_at: row.get(10)?,
+        baseline_json: row.get(6)?,
+        last_json: row.get(7)?,
+        polled_at: row.get(8)?,
+        event_json: row.get(9)?,
+        tried_at: row.get(10)?,
+        dropped_at: row.get(11)?,
     })
 }
 
@@ -1402,6 +1438,12 @@ mod tests {
         }
     }
 
+    /// `wake_reason` as a poll calls it, the agent knowing what `previous` failed.
+    fn reason(previous: &PrSnapshot, now: &PrSnapshot) -> Option<PrWake> {
+        let known = failed_name_list(previous).into_iter().collect();
+        wake_reason(&still_known(known, previous, now), previous, now)
+    }
+
     fn review(id: &str, author: &str, state: &str, body: &str) -> PrReviewLine {
         PrReviewLine {
             id: id.into(),
@@ -1555,19 +1597,19 @@ mod tests {
     fn wake_reason_fires_for_new_failed_checks_only() {
         let baseline = snapshot("aaa", &[("lint", "failed")], &[]);
         assert_eq!(
-            wake_reason(&baseline, &snapshot("aaa", &[("lint", "failed")], &[])),
+            reason(&baseline, &snapshot("aaa", &[("lint", "failed")], &[])),
             None
         );
-        let pushed = wake_reason(&baseline, &snapshot("bbb", &[("lint", "failed")], &[])).unwrap();
+        let pushed = reason(&baseline, &snapshot("bbb", &[("lint", "failed")], &[])).unwrap();
         assert_eq!(pushed.failed, vec!["lint".to_string()]);
         assert!(pushed.reviews.is_empty());
         let pending = snapshot("aaa", &[("lint", "failed"), ("unit", "pending")], &[]);
         let settled = snapshot("aaa", &[("lint", "failed"), ("unit", "passed")], &[]);
-        assert_eq!(wake_reason(&pending, &settled), None);
-        let renamed = wake_reason(&baseline, &snapshot("aaa", &[("unit", "failed")], &[])).unwrap();
+        assert_eq!(reason(&pending, &settled), None);
+        let renamed = reason(&baseline, &snapshot("aaa", &[("unit", "failed")], &[])).unwrap();
         assert_eq!(renamed.failed, vec!["unit".to_string()]);
         assert_eq!(
-            wake_reason(&baseline, &snapshot("bbb", &[("lint", "passed")], &[])),
+            reason(&baseline, &snapshot("bbb", &[("lint", "passed")], &[])),
             None
         );
     }
@@ -1576,7 +1618,7 @@ mod tests {
     fn wake_reason_lists_only_new_reviews() {
         let baseline = snapshot("aaa", &[("lint", "passed")], &[review("1", "ada", "COMMENTED", "hi")]);
         let same = snapshot("aaa", &[("lint", "passed")], &[review("1", "ada", "COMMENTED", "edited")]);
-        assert_eq!(wake_reason(&baseline, &same), None);
+        assert_eq!(reason(&baseline, &same), None);
         let added = snapshot(
             "aaa",
             &[("lint", "passed")],
@@ -1585,7 +1627,7 @@ mod tests {
                 review("2", "bea", "APPROVED", "ship shape"),
             ],
         );
-        let wake = wake_reason(&baseline, &added).unwrap();
+        let wake = reason(&baseline, &added).unwrap();
         assert!(wake.failed.is_empty());
         assert_eq!(wake.reviews, vec![review("2", "bea", "APPROVED", "ship shape")]);
     }
@@ -1601,7 +1643,7 @@ mod tests {
                 review("2", "bea", "CHANGES_REQUESTED", "Rename it"),
             ],
         );
-        let wake = wake_reason(&baseline, &now).unwrap();
+        let wake = reason(&baseline, &now).unwrap();
         assert_eq!(wake.failed, vec!["lint".to_string()]);
         assert_eq!(
             wake.reviews,
@@ -2397,34 +2439,74 @@ You asked to be woken for this PR. Carry on with it."
         assert!(poll_json(&store, 3_000, &state_view(1, "OPEN")).events.is_empty());
     }
 
-    #[test]
-    fn a_rerun_that_fails_again_wakes_once() {
+    /// One head with checks `a` and `b`; an empty conclusion means pending.
+    fn ab_view(a: &str, b: &str) -> String {
+        let check = |name: &str, conclusion: &str| {
+            let status = if conclusion.is_empty() {
+                "QUEUED"
+            } else {
+                "COMPLETED"
+            };
+            check_run(name, status, conclusion)
+        };
+        checks_view(1, "a", json!([check("a", a), check("b", b)]))
+    }
+
+    fn set_then(at_set: &str) -> SessionStore {
         let store = linked_store(&[("chat", 1)]);
-        let failed = open_view(1, "a", Some("unit"));
-        let pending = checks_view(1, "a", json!([check_run("unit", "QUEUED", "")]));
-        set_json(&store, "chat", 1_000, &failed);
-        assert!(poll_json(&store, 2_000, &failed).events.is_empty());
-        assert!(poll_json(&store, 3_000, &pending).events.is_empty());
-        assert_eq!(poll_json(&store, 4_000, &failed).events.len(), 1);
-        assert_eq!(poll_json(&store, 5_000, &failed).cards[0].wakes, 1);
+        set_json(&store, "chat", 1_000, at_set);
+        store
     }
 
     #[test]
-    fn a_known_failure_does_not_wake_when_another_check_passes() {
-        let store = linked_store(&[("chat", 1)]);
-        let both = |status: &str, conclusion: &str| {
-            checks_view(
-                1,
-                "a",
-                json!([
-                    check_run("a", "COMPLETED", "FAILURE"),
-                    check_run("b", status, conclusion)
-                ]),
-            )
-        };
-        set_json(&store, "chat", 1_000, &both("QUEUED", ""));
-        // The failure is already in the stored snapshot from `set`.
-        assert!(poll_json(&store, 2_000, &both("COMPLETED", "SUCCESS")).events.is_empty());
+    fn a_failure_seen_while_others_still_ran_wakes_once_they_finish() {
+        let store = set_then(&ab_view("", ""));
+        assert!(poll_json(&store, 2_000, &ab_view("FAILURE", "")).events.is_empty());
+        let done = poll_json(&store, 3_000, &ab_view("FAILURE", "SUCCESS"));
+        assert_eq!(done.events.len(), 1);
+        assert!(done.events[0].text.contains("- a\n"));
+        assert_eq!(done.cards[0].wakes, 1);
+        assert_eq!(
+            poll_json(&store, 4_000, &ab_view("FAILURE", "SUCCESS")).cards[0].wakes,
+            1
+        );
+    }
+
+    #[test]
+    fn a_failure_already_there_at_set_does_not_wake_when_the_rest_passes() {
+        let store = set_then(&ab_view("FAILURE", ""));
+        let done = poll_json(&store, 2_000, &ab_view("FAILURE", "SUCCESS"));
+        assert!(done.events.is_empty());
+        assert!(done.cards[0].watching);
+    }
+
+    #[test]
+    fn a_rerun_that_fails_again_wakes_once() {
+        let failed = ab_view("FAILURE", "SUCCESS");
+        let store = set_then(&failed);
+        assert!(poll_json(&store, 2_000, &ab_view("", "SUCCESS")).events.is_empty());
+        assert_eq!(poll_json(&store, 3_000, &failed).events.len(), 1);
+        assert_eq!(poll_json(&store, 4_000, &failed).cards[0].wakes, 1);
+    }
+
+    #[test]
+    fn an_unchanged_failure_never_wakes() {
+        let failed = ab_view("FAILURE", "SUCCESS");
+        let store = set_then(&failed);
+        for round in 0..11 {
+            assert!(poll_json(&store, 2_000 + round, &failed).events.is_empty());
+        }
+    }
+
+    #[test]
+    fn setting_again_after_a_wake_does_not_wake_on_the_same_failure() {
+        let failed = ab_view("FAILURE", "SUCCESS");
+        let store = set_then(&ab_view("", ""));
+        assert_eq!(poll_json(&store, 2_000, &failed).events.len(), 1);
+        set_json(&store, "chat", 3_000, &failed);
+        let polled = poll_json(&store, 4_000, &failed);
+        assert!(polled.events.is_empty());
+        assert_eq!(polled.cards[0].wakes, 0);
     }
 
     #[test]
