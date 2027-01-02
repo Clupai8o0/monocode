@@ -159,6 +159,40 @@ impl Repo {
             })
             .unwrap()
     }
+
+    fn commit_ahead(&self) {
+        git_checked(&self.path, &["commit", "--allow-empty", "-m", "ahead"]).unwrap();
+    }
+
+    fn branch_tip(&self) -> String {
+        git(&self.path, &["rev-parse", "refs/heads/topic"])
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// `state` is the stored pull-request snapshot (`merged`, `open`, `closed`).
+    fn watch(&self, id: &str, state: &str, head: &str) {
+        let json = serde_json::json!({
+            "state": state,
+            "head": head,
+            "title": "Landed",
+            "url": "",
+            "checks": [],
+            "reviews": [],
+        })
+        .to_string();
+        self.store
+            .lock_conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO pr_watches (
+                    session_id, repo, number, watching, set_at, wakes, last_json, polled_at
+                 ) VALUES (?1, 'acme/web', 7, 0, 1, 0, ?2, 1)",
+                rusqlite::params![id, json],
+            )
+            .unwrap();
+    }
 }
 
 #[test]
@@ -1635,4 +1669,111 @@ fn ignores_symlink_targets_in_status_and_allocated_size() {
     );
     repo.remove().unwrap();
     assert!(repo.root.join("tracked").exists());
+}
+
+#[test]
+fn allows_removal_when_a_squash_merged_head_matches_the_branch_tip() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    repo.session("chat", true);
+    repo.watch("chat", "merged", &repo.branch_tip());
+    let check = repo.check();
+    assert!(check.removable, "{:?}", check.reason);
+    repo.remove().unwrap();
+    assert!(!repo.path.exists());
+}
+
+#[test]
+fn refuses_a_squash_merged_head_after_one_more_commit() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    let merged = repo.branch_tip();
+    repo.commit_ahead();
+    repo.session("chat", true);
+    repo.watch("chat", "merged", &merged);
+    repo.refused("branch not merged into main");
+    assert!(repo.path.exists());
+}
+
+#[test]
+fn refuses_a_squash_merged_worktree_that_has_an_uncommitted_file() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    repo.session("chat", true);
+    repo.watch("chat", "merged", &repo.branch_tip());
+    fs::write(repo.path.join("scratch.txt"), "unsaved").unwrap();
+    repo.refused("1 uncommitted file");
+    assert!(repo.path.join("scratch.txt").exists());
+}
+
+#[test]
+fn refuses_a_squash_merged_head_stored_for_another_folder() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    let other = repo.sibling();
+    repo.session("other", true);
+    repo.store
+        .lock_conn()
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET cwd = ?1, worktree_cwd = ?1 WHERE id = 'other'",
+            [path_to_js(&other)],
+        )
+        .unwrap();
+    repo.watch("other", "merged", &repo.branch_tip());
+    repo.refused("branch not merged into main");
+    assert!(repo.path.exists());
+}
+
+#[test]
+fn refuses_an_open_or_closed_pull_request_with_the_same_head() {
+    for state in ["open", "closed"] {
+        let repo = Repo::new();
+        repo.commit_ahead();
+        repo.session("chat", true);
+        repo.watch("chat", state, &repo.branch_tip());
+        repo.refused("branch not merged into main");
+        assert!(repo.path.exists());
+    }
+}
+
+#[test]
+fn refuses_a_squash_merged_head_that_is_only_a_prefix() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    let tip = repo.branch_tip();
+    assert!(tip.len() == 40 || tip.len() == 64, "{tip}");
+    repo.session("chat", true);
+    repo.watch("chat", "merged", &tip[..7]);
+    repo.refused("branch not merged into main");
+    assert!(repo.path.exists());
+}
+
+#[test]
+fn allows_a_normally_merged_branch_without_a_squash_lookup() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    git_checked(&repo.root, &["merge", "--ff-only", "topic"]).unwrap();
+    let lookups = std::cell::Cell::new(0);
+    repo.removal()
+        .check_git_with(&|| {
+            lookups.set(lookups.get() + 1);
+            Ok(Vec::new())
+        })
+        .unwrap();
+    assert_eq!(lookups.get(), 0);
+    let check = repo.check();
+    assert!(check.removable, "{:?}", check.reason);
+    repo.remove().unwrap();
+    assert!(!repo.path.exists());
+}
+
+#[test]
+fn squash_proof_still_refuses_another_open_chat() {
+    let repo = Repo::new();
+    repo.commit_ahead();
+    repo.session("chat", false);
+    repo.watch("chat", "merged", &repo.branch_tip());
+    repo.refused("another open chat uses it");
+    assert!(repo.path.exists());
 }

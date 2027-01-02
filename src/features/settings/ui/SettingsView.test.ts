@@ -1194,7 +1194,12 @@ describe("settings search", () => {
     await type("archive");
     expect(
       options().map((item) => item.querySelector("span")!.textContent),
-    ).toEqual(["Archive", "Archive project", "Show archived in the sidebar"]);
+    ).toEqual([
+      "Archive",
+      "Archive a chat when its pull request is merged",
+      "Archive project",
+      "Show archived in the sidebar",
+    ]);
 
     await type("notification");
     expect(

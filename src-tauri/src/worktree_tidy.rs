@@ -40,6 +40,28 @@ impl From<Result<(), String>> for RemovalCheck {
     }
 }
 
+fn full_commit_id(id: &str) -> bool {
+    (id.len() == 40 || id.len() == 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Equal only as a whole object id. A prefix, of any length, is not a match.
+fn same_full_commit(stored: &str, tip: &str) -> bool {
+    let stored = stored.trim();
+    let tip = tip.trim();
+    full_commit_id(stored) && full_commit_id(tip) && stored == tip
+}
+
+/// Heads GitHub recorded as merged for chats whose folder is `path`.
+/// `Attached` is the widest scope that still includes archived chats.
+fn proof_heads(store: &SessionStore, path: &Path) -> Result<Vec<String>, String> {
+    let conn = store.lock_conn().map_err(could_not_check)?;
+    let ids = matching_session_ids(&conn, path, SessionScope::Attached).map_err(could_not_check)?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| crate::pr_watch::merged_head(&conn, &id))
+        .collect())
+}
+
 fn could_not_check(error: impl ToString) -> String {
     let error = error.to_string();
     let message = error.trim().lines().next().unwrap_or("Git failed");
@@ -357,7 +379,15 @@ struct Removal<'a> {
 }
 
 impl Removal<'_> {
+    #[cfg(test)]
     fn check_git(&self) -> Result<(Worktree, String), String> {
+        self.check_git_with(&|| Ok(Vec::new()))
+    }
+
+    fn check_git_with(
+        &self,
+        merged_heads: &dyn Fn() -> Result<Vec<String>, String>,
+    ) -> Result<(Worktree, String), String> {
         let trees = list(self.root).map_err(could_not_check)?;
         let tree = trees
             .iter()
@@ -391,7 +421,17 @@ impl Removal<'_> {
         let (ahead, _) = crate::worktree_merge::ahead_behind(self.root, target, branch, &[])
             .map_err(could_not_check)?;
         if ahead != 0 {
-            return Err(format!("branch not merged into {target}"));
+            // A squash or rebase merge on GitHub leaves this branch ahead.
+            // The stored merged head has to be this branch's own full tip.
+            let tip = git(path, &["rev-parse", &format!("refs/heads/{branch}")])
+                .map_err(could_not_check)?;
+            let heads = merged_heads()?;
+            if !heads
+                .iter()
+                .any(|head| same_full_commit(head, tip.trim()))
+            {
+                return Err(format!("branch not merged into {target}"));
+            }
         }
         Ok((tree.clone(), trees[0].path.clone()))
     }
@@ -410,7 +450,8 @@ impl Removal<'_> {
         store: &SessionStore,
         in_use: impl FnOnce(&Path) -> Result<bool, String>,
     ) -> Result<(), String> {
-        self.check_git()?;
+        let path = self.path;
+        self.check_git_with(&|| proof_heads(store, path))?;
         if in_use(self.path).map_err(could_not_check)? {
             return Err("a terminal or agent is using it".into());
         }
@@ -433,7 +474,8 @@ impl Removal<'_> {
             path: &path,
             ..*self
         };
-        let (tree, main) = pinned.check_git()?;
+        let proof_path = pinned.path;
+        let (tree, main) = pinned.check_git_with(&|| proof_heads(store, proof_path))?;
         let result = remove_tidy_with_sessions(
             store,
             &tree,
