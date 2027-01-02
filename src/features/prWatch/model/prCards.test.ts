@@ -107,3 +107,16 @@ it("keeps each note after a good poll for as long as its kind says", () => {
   publishPolledPrCards(rows, new Set());
   expect(prCardOf("s3")?.note).toBeUndefined();
 });
+
+it("drops a removed folder's note when the chat links another pull request or this one is no longer open", () => {
+  clearPrCardNotes();
+  publishPrCards([row("One")]);
+  setPrCardNote("s1", "the folder was removed", "watch");
+  publishPolledPrCards([{ ...row("Other"), number: 13 }], new Set());
+  expect(prCardOf("s1")?.note).toBeUndefined();
+
+  publishPrCards([row("One")]);
+  setPrCardNote("s1", "the folder was removed", "watch");
+  publishPolledPrCards([{ ...row("One"), state: "merged" }], new Set());
+  expect(prCardOf("s1")?.note).toBeUndefined();
+});

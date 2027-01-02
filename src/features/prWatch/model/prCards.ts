@@ -5,7 +5,8 @@ export type PrCardRow = PrCard & { note?: string };
 
 /**
  * When a note leaves its card: at the next poll that succeeds, when the
- * chat's wake no longer waits, or when the card is watched again or gone.
+ * chat's wake no longer waits, or when the card is watched again, gone, no
+ * longer open, or shows another pull request.
  */
 export type PrNoteUntil = "poll" | "wake" | "watch";
 
@@ -25,7 +26,12 @@ const fields = [
 ] as const;
 
 let cards: readonly PrCardRow[] = [];
-const notes = new Map<string, { text: string; until: PrNoteUntil }>();
+/** `pr` is the pull request the chat's card showed when the note was set. */
+const notes = new Map<string, { text: string; until: PrNoteUntil; pr: string }>();
+
+function prOf(card: PrCard | undefined): string {
+  return card ? `${card.repo}#${card.number}` : "";
+}
 const listeners = new Set<() => void>();
 
 export function subscribe(listener: () => void): () => void {
@@ -50,7 +56,7 @@ export function setPrCardNote(sessionId: string, note: string, until: PrNoteUnti
   if (!text || (old?.text === text && old.until === until)) {
     return;
   }
-  notes.set(sessionId, { text, until });
+  notes.set(sessionId, { text, until, pr: prOf(prCardOf(sessionId)) });
   publishPrCards(cards);
 }
 
@@ -63,7 +69,11 @@ export function publishPolledPrCards(next: readonly PrCard[], waking: ReadonlySe
     const card = next.find((row) => row.sessionId === sessionId);
     const stays =
       (note.until === "wake" && waking.has(sessionId)) ||
-      (note.until === "watch" && card !== undefined && !card.watching);
+      (note.until === "watch" &&
+        card !== undefined &&
+        !card.watching &&
+        card.state === "open" &&
+        prOf(card) === note.pr);
     if (!stays) {
       notes.delete(sessionId);
     }

@@ -103,11 +103,14 @@ export async function settleMergedPr(event: PrEvent, deps: SettleDeps): Promise<
 async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
   const id = event.sessionId;
   const key = eventKey(event);
-  if (untaken.has(key)) {
-    // Archived here already. The chat may be back by Undo: only take.
+  if (untaken.has(key) || seenArchived.has(key)) {
+    // Archived already, here or as seen on the last poll. The chat may be
+    // back by Undo since: the event is only taken, never archived for again.
     if (await deps.take(id, "merged")) {
       untaken.delete(key);
     }
+    seenArchived.delete(key);
+    refused.delete(id);
     return;
   }
   const setting = settingOn(deps);
@@ -130,15 +133,13 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
     refused.delete(id);
     // Another window may have archived the chat a moment ago and be about
     // to take the event for its Undo: it gets one poll to do so.
-    if (setting && chat?.row.archived && !seenArchived.has(key)) {
+    if (setting && chat?.row.archived) {
       seenArchived.add(key);
       return;
     }
-    seenArchived.delete(key);
     await deps.take(id, "merged");
     return;
   }
-  seenArchived.delete(key);
   try {
     if (await deps.elsewhere?.(id)) {
       return;
@@ -181,11 +182,11 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
   refused.delete(id);
   // Two windows can archive a chat open in neither. Only the one that gets
   // the event offers the Undo and later removes the folder. A take that
-  // fails leaves the event: it is taken on a later poll, without a second
-  // archive, so an Undo used in between holds.
+  // fails twice leaves the event: this window takes it on a later poll,
+  // without a second archive, so an Undo used in between holds here.
   let taken: PrEvent | null;
   try {
-    taken = await deps.take(id, "merged");
+    taken = await deps.take(id, "merged").catch(() => deps.take(id, "merged"));
   } catch {
     untaken.add(key);
     taken = event;

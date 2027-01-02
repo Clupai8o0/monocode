@@ -295,5 +295,24 @@ it("still offers the Undo when the take fails, and does not archive the chat aga
   used.take.mockResolvedValue(event());
   await settleMergedPr(event(), used);
   expect(used.archive).toHaveBeenCalledTimes(1);
-  expect(used.take).toHaveBeenCalledTimes(2);
+  expect(used.take).toHaveBeenCalledTimes(3);
+});
+
+it("only takes the event when a chat seen archived is back by Undo", async () => {
+  const read = vi.fn(async (): Promise<SettleChat | null> => chat({ archived: true }));
+  const used = deps({ read });
+  await settleMergedPr(event(), used);
+  read.mockResolvedValue(chat());
+  await settleMergedPr(event(), used);
+  expect(used.archive).not.toHaveBeenCalled();
+  expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
+});
+
+it("tries a failed take once more before it leaves the event for a later poll", async () => {
+  const take = vi.fn(async (): Promise<PrEvent | null> => event());
+  take.mockRejectedValueOnce(new Error("offline"));
+  const used = deps({ take });
+  await settleMergedPr(event(), used);
+  expect(take).toHaveBeenCalledTimes(2);
+  expect(archiveUndoSnapshot()?.label).toBe("PR #7 merged: chat archived");
 });
