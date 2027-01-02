@@ -21,12 +21,16 @@ export type ArchiveUndoRow = {
   disk?: boolean;
   /** The snooze the archive deleted. Undo puts it back while it is still ahead. */
   snoozedUntil?: number;
+  /** What the toast says while this is the only row, in place of the count. */
+  label?: string;
 };
 
 export type ArchiveUndoSnapshot = {
   rows: ArchiveUndoRow[];
   endsAt: number;
   merged: boolean;
+  /** A lone row's own words for the toast. */
+  label?: string;
 };
 
 type Batch = {
@@ -139,6 +143,10 @@ function mergeRow(prev: ArchiveUndoRow | undefined, row: ArchiveUndoRow): Archiv
   if (snoozedUntil !== undefined) {
     next.snoozedUntil = snoozedUntil;
   }
+  const label = row.label ?? prev?.label;
+  if (label !== undefined) {
+    next.label = label;
+  }
   return next;
 }
 
@@ -163,10 +171,12 @@ export function archiveUndoSnapshot(): ArchiveUndoSnapshot | null {
     return null;
   }
   const rows = [...current.rows.values()];
+  const label = rows.length === 1 ? rows[0].label : undefined;
   return {
     rows,
     endsAt: current.endsAt,
     merged: rows.some((row) => row.merged === true),
+    ...(label !== undefined ? { label } : {}),
   };
 }
 

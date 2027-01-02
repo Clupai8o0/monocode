@@ -16,6 +16,15 @@ export function worktreeRemovalCheck(folder: Folder, exceptSessionIds: string[])
   return invoke<Check>("worktree_removal_check", { ...folder, exceptSessionIds });
 }
 
+/**
+ * The git half of the removal check: a clean folder whose branch is merged
+ * into the target, or proven merged by its pull request. It does not look at
+ * terminals, agents or open chats.
+ */
+export function worktreeMergedCheck(folder: Folder) {
+  return invoke<Check>("worktree_merged_check", { ...folder });
+}
+
 export async function removeWorktreeIfSafe(folder: Folder, branch: string, sessionIds: string[]) {
   // Every selected chat should now be archived. Never exempt a reopened chat.
   const result = await invoke<{ sessionIds: string[]; projectCwd: string; partialReason?: string }>(

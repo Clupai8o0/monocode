@@ -239,7 +239,7 @@ export function SidebarSettle({
 
   const snap = archiveUndoSnapshot();
   const toast = snap
-    ? archiveUndoMessage(snap.rows.length, snap.merged)
+    ? (snap.label ?? archiveUndoMessage(snap.rows.length, snap.merged))
     : null;
 
   return (

@@ -1,62 +1,57 @@
 import type { PrEvent } from "../data/prWatchApi";
 import { isFeatureOn } from "../../switches/model/featureSwitches";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
-import { offerArchiveUndo, undoArchive } from "../../tidy/model/archiveUndo";
-import { isHeld } from "../../tidy/model/cleanupModel";
+import type { Session } from "../../sessions/model/session";
+import type { ArchiveMode } from "../../tidy/model/archiveRefusals";
+import { offerArchiveUndo } from "../../tidy/model/archiveUndo";
 import { hasFolder } from "../../tidy/model/folderCleanup";
-import { queuedNow } from "../../tidy/model/settled";
 
 export type SettleChoice = "archive" | "wait" | "drop";
 
-/** A chat from the list, plus whether this window is in the middle of it. */
-export type SettleChat = SessionSummary & {
-  /** This window is reading this chat. */
-  reading?: boolean;
-  working?: boolean;
-  queued?: boolean;
-  /** An approval or a question. */
-  needsYou?: boolean;
-};
+/** A chat read fresh: its list row, and the saved record that has its merge target. */
+export type SettleChat = { row: SessionSummary; saved: Session | null };
 
 export type SettleDeps = {
-  chats: readonly SettleChat[];
-  /** The chat again, just before archiving. Null means it is gone. */
-  reread: (sessionId: string) => Promise<SettleChat | null>;
-  /**
-   * The quiet archive Settle all uses. False means it was refused.
-   * The saved chat is the one `reread` just returned.
-   */
+  /** Being read in this window, working, queued, or waiting on the person. Asked fresh each time. */
+  held: (sessionId: string) => boolean;
+  /** Null means the chat is gone. A throw means it could not be read just now. */
+  read: (sessionId: string) => Promise<SettleChat | null>;
+  /** True when git and the pull request prove nothing in the chat's own folder is unmerged or unsaved. */
+  folderMerged: (chat: SettleChat) => Promise<boolean>;
+  /** The quiet archive Settle all uses. False means it was refused. */
   archive: (
     sessionId: string,
-    mode: { quiet: true; saved: SettleChat },
+    mode: Extract<ArchiveMode, { quiet: true }>,
   ) => Promise<boolean>;
   take: (sessionId: string, kind: PrEvent["kind"]) => Promise<PrEvent | null>;
   /** When omitted, the prMergedSettles switch, which is on by default. */
   setting?: boolean;
-  toast: (text: string, undo: () => void | Promise<unknown>) => void;
 };
 
-function busy(chat: SettleChat): boolean {
-  return (
-    isHeld(chat.id, {
-      activeSessionId: chat.reading ? chat.id : undefined,
-      busy: { has: (id) => id === chat.id && chat.working === true },
-      approval: { has: (id) => id === chat.id && chat.needsYou === true },
-    }) ||
-    chat.queued === true ||
-    queuedNow(chat.id)
-  );
+/** A refused archive is tried again on the next polls, this many times in all. */
+const TRIES = 3;
+
+const refused = new Map<string, number>();
+const running = new Set<string>();
+
+export function resetPrSettle() {
+  refused.clear();
+  running.clear();
 }
 
-export function settleDecision(chat: SettleChat | null, setting: boolean): SettleChoice {
-  if (!setting) {
+export function settleChoice(now: {
+  setting: boolean;
+  held: boolean;
+  chat: SettleChat | null;
+}): SettleChoice {
+  if (!now.setting) {
     return "drop";
   }
-  // A chat this window does not have is another window's to settle.
-  if (!chat || busy(chat)) {
+  if (now.held) {
     return "wait";
   }
-  if (chat.archived) {
+  // Pinned chats are kept on purpose, as Tidy and Settle all keep them.
+  if (!now.chat || now.chat.row.archived || now.chat.row.pinned) {
     return "drop";
   }
   return "archive";
@@ -70,45 +65,88 @@ function settingOn(deps: SettleDeps): boolean {
 }
 
 /**
- * One window settles a linked pull request. `merged` archives the chat when
- * it is idle. `closed` is taken and dropped. The worktree folder is not
- * removed here: the archive Undo's deferral is the same one Tidy already uses.
+ * Settles a linked pull request. `closed` is taken and dropped. `merged`
+ * archives the chat when nothing holds it, and only then takes the event, so
+ * a refused archive is tried again on the next poll. The worktree folder is
+ * not removed here: the archive Undo's wait is the one Tidy already uses,
+ * and the removal has its own checks.
  */
 export async function settleMergedPr(event: PrEvent, deps: SettleDeps): Promise<void> {
+  const id = event.sessionId;
   if (event.kind === "closed") {
-    await deps.take(event.sessionId, "closed");
+    await deps.take(id, "closed");
     return;
   }
-  if (event.kind !== "merged") {
+  if (event.kind !== "merged" || running.has(id)) {
     return;
   }
+  running.add(id);
+  try {
+    await settle(event, deps);
+  } finally {
+    running.delete(id);
+  }
+}
+
+async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
+  const id = event.sessionId;
   const setting = settingOn(deps);
-  const current = deps.chats.find((row) => row.id === event.sessionId) ?? null;
-  let decision = settleDecision(current, setting);
-  let fresh: SettleChat | null = null;
-  if (decision === "archive") {
-    // The event is taken only once the fresh read still says archive, so a
-    // chat that turned busy keeps its event for the next poll.
-    fresh = await deps.reread(event.sessionId);
-    decision = settleDecision(fresh?.id === event.sessionId ? fresh : null, setting);
-  }
-  if (decision === "wait") {
+  if (settleChoice({ setting, held: deps.held(id), chat: null }) === "wait") {
     return;
   }
-  const taken = await deps.take(event.sessionId, "merged");
-  if (decision !== "archive" || !taken || !fresh) {
+  let chat: SettleChat | null = null;
+  if (setting) {
+    try {
+      chat = await deps.read(id);
+    } catch {
+      return;
+    }
+  }
+  const choice = settleChoice({ setting, held: deps.held(id), chat });
+  if (choice === "wait") {
     return;
   }
-  const archived = await deps.archive(fresh.id, { quiet: true, saved: fresh });
+  if (choice === "drop" || !chat) {
+    refused.delete(id);
+    await deps.take(id, "merged");
+    return;
+  }
+  const folder = hasFolder(chat.row);
+  let archived = false;
+  try {
+    const mergedByPr = folder && (await deps.folderMerged(chat));
+    archived = await deps.archive(id, {
+      quiet: true,
+      saved: chat.saved,
+      mergedByPr,
+      check: () => {
+        if (deps.held(id)) {
+          throw new Error("The chat is in use.");
+        }
+      },
+    });
+  } catch {
+    archived = false;
+  }
   if (!archived) {
+    const tries = (refused.get(id) ?? 0) + 1;
+    if (tries < TRIES) {
+      refused.set(id, tries);
+      return;
+    }
+    // Still refused: the chat stays as it is, and the card says merged.
+    refused.delete(id);
+    await deps.take(id, "merged");
     return;
   }
+  refused.delete(id);
   offerArchiveUndo([
     {
-      id: fresh.id,
-      summary: fresh,
-      deferFolder: hasFolder(fresh),
+      id,
+      summary: chat.row,
+      deferFolder: folder,
+      label: `PR #${event.number} merged: chat archived`,
     },
   ]);
-  deps.toast(`PR #${event.number} merged: chat archived`, () => undoArchive());
+  await deps.take(id, "merged");
 }

@@ -1,11 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { PrEvent } from "../data/prWatchApi";
+import type { SessionSummary } from "../../sessions/data/sessionStore";
+import type { Session } from "../../sessions/model/session";
 import {
   archiveUndoSnapshot,
   resetArchiveUndo,
   setArchiveRestorer,
+  undoArchive,
 } from "../../tidy/model/archiveUndo";
-import { publishQueuedChats } from "../../tidy/model/settled";
 import {
   clearFeatureSwitchTestOverride,
   featureDef,
@@ -13,9 +15,15 @@ import {
   forceAllFeaturesOn,
   isFeatureOn,
 } from "../../switches/model/featureSwitches";
-import { settleDecision, settleMergedPr, type SettleChat, type SettleDeps } from "./prSettle";
+import {
+  resetPrSettle,
+  settleChoice,
+  settleMergedPr,
+  type SettleChat,
+  type SettleDeps,
+} from "./prSettle";
 
-function chat(over: Partial<SettleChat> = {}): SettleChat {
+function row(over: Partial<SessionSummary> = {}): SessionSummary {
   return {
     id: "s",
     cwd: "/repo",
@@ -27,6 +35,10 @@ function chat(over: Partial<SettleChat> = {}): SettleChat {
     updatedAt: 1,
     ...over,
   };
+}
+
+function chat(over: Partial<SessionSummary> = {}): SettleChat {
+  return { row: row(over), saved: { id: "s", cwd: "/repo" } as Session };
 }
 
 function event(over: Partial<PrEvent> = {}): PrEvent {
@@ -43,154 +55,163 @@ function event(over: Partial<PrEvent> = {}): PrEvent {
   };
 }
 
-function deps(over: Partial<SettleDeps> = {}): SettleDeps & {
-  archive: ReturnType<typeof vi.fn>;
-  take: ReturnType<typeof vi.fn>;
-  toast: ReturnType<typeof vi.fn>;
-} {
-  const row = chat();
-  const take = vi.fn(async () => event());
-  const archive = vi.fn(async () => true);
-  const toast = vi.fn();
-  return {
-    chats: [row],
-    reread: async () => row,
-    archive,
-    take,
-    toast,
-    setting: true,
+function deps(over: Partial<SettleDeps> = {}) {
+  const used = {
+    held: vi.fn(() => false),
+    read: vi.fn(async (): Promise<SettleChat | null> => chat()),
+    folderMerged: vi.fn(async () => false),
+    archive: vi.fn(async () => true),
+    take: vi.fn(async (): Promise<PrEvent | null> => event()),
+    setting: true as boolean | undefined,
     ...over,
   };
+  return used as typeof used & SettleDeps;
 }
 
 afterEach(() => {
-  publishQueuedChats([]);
+  resetPrSettle();
   resetArchiveUndo();
   forceAllFeaturesOn(true);
 });
 
-it("drops a merged pull request when the setting is off", () => {
-  expect(settleDecision(chat(), false)).toBe("drop");
+it("chooses by the setting, then whether the chat is held, then the chat itself", () => {
+  expect(settleChoice({ setting: false, held: true, chat: chat() })).toBe("drop");
+  expect(settleChoice({ setting: true, held: true, chat: chat() })).toBe("wait");
+  expect(settleChoice({ setting: true, held: false, chat: null })).toBe("drop");
+  expect(settleChoice({ setting: true, held: false, chat: chat({ archived: true }) })).toBe("drop");
+  expect(settleChoice({ setting: true, held: false, chat: chat({ pinned: true }) })).toBe("drop");
+  expect(settleChoice({ setting: true, held: false, chat: chat() })).toBe("archive");
 });
 
-it("waits while the chat is being read, working, queued, or needs the person", () => {
-  const row = chat();
-  expect(settleDecision(chat({ reading: true }), true)).toBe("wait");
-  expect(settleDecision(chat({ working: true }), true)).toBe("wait");
-  expect(settleDecision(chat({ queued: true }), true)).toBe("wait");
-  expect(settleDecision(chat({ needsYou: true }), true)).toBe("wait");
-  publishQueuedChats(["s"]);
-  expect(settleDecision(row, true)).toBe("wait");
-  publishQueuedChats([]);
-  expect(settleDecision(row, true)).toBe("archive");
-  expect(settleDecision(chat({ working: true }), false)).toBe("drop");
-});
-
-it("drops an archived chat, and leaves one this window does not have", () => {
-  expect(settleDecision(chat({ archived: true }), true)).toBe("drop");
-  expect(settleDecision(null, true)).toBe("wait");
-  expect(settleDecision(null, false)).toBe("drop");
-});
-
-it("leaves a merged event for the window that has the chat", async () => {
-  const used = deps({ chats: [] });
-  await settleMergedPr(event(), used);
-  expect(used.take).not.toHaveBeenCalled();
-  expect(used.archive).not.toHaveBeenCalled();
-});
-
-it("leaves a merged event when the chat turned busy or went missing since the list", async () => {
-  const busy = deps({ reread: async () => chat({ working: true }) });
-  await settleMergedPr(event(), busy);
-  expect(busy.take).not.toHaveBeenCalled();
-  expect(busy.archive).not.toHaveBeenCalled();
-
-  const gone = deps({ reread: async () => null });
-  await settleMergedPr(event(), gone);
-  expect(gone.take).not.toHaveBeenCalled();
-  expect(gone.archive).not.toHaveBeenCalled();
-
-  const archived = deps({ reread: async () => chat({ archived: true }) });
-  await settleMergedPr(event(), archived);
-  expect(archived.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
-  expect(archived.archive).not.toHaveBeenCalled();
-});
-
-it("archives an idle chat when the setting is on", () => {
-  expect(settleDecision(chat(), true)).toBe("archive");
-});
-
-it("takes a merged event and archives only the window that receives it", async () => {
-  const idle = chat();
+it("archives an idle chat, then takes the event, and offers one labelled Undo", async () => {
+  const order: string[] = [];
   const used = deps({
-    chats: [idle],
-    reread: async () => idle,
+    archive: vi.fn(async () => {
+      order.push("archive");
+      return true;
+    }),
+    take: vi.fn(async () => {
+      order.push("take");
+      return event();
+    }),
   });
   await settleMergedPr(event(), used);
-  expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
-  expect(used.archive).toHaveBeenCalledWith("s", { quiet: true, saved: idle });
-  expect(used.toast).toHaveBeenCalledOnce();
-  expect(used.toast.mock.calls[0][0]).toBe("PR #7 merged: chat archived");
-
-  const lost = deps({ take: vi.fn(async () => null) });
-  await settleMergedPr(event(), lost);
-  expect(lost.archive).not.toHaveBeenCalled();
-  expect(lost.toast).not.toHaveBeenCalled();
-});
-
-it("leaves a merged event in place while the chat must wait", async () => {
-  const used = deps({ chats: [chat({ working: true })] });
-  await settleMergedPr(event(), used);
-  expect(used.take).not.toHaveBeenCalled();
-  expect(used.archive).not.toHaveBeenCalled();
-  expect(used.toast).not.toHaveBeenCalled();
-});
-
-it("takes a merged event and does nothing when the chat is archived or the setting is off", async () => {
-  const archived = deps({ chats: [chat({ archived: true })] });
-  await settleMergedPr(event(), archived);
-  expect(archived.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
-  expect(archived.archive).not.toHaveBeenCalled();
-
-  const off = deps({ setting: false });
-  await settleMergedPr(event(), off);
-  expect(off.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
-  expect(off.archive).not.toHaveBeenCalled();
-  expect(off.toast).not.toHaveBeenCalled();
-});
-
-it("shows no toast when the archive is refused", async () => {
-  const refused = deps({ archive: vi.fn(async () => false) });
-  await settleMergedPr(event(), refused);
-  expect(refused.take).toHaveBeenCalledOnce();
-  expect(refused.toast).not.toHaveBeenCalled();
-  expect(archiveUndoSnapshot()).toBeNull();
-
-  const held = deps({
-    reread: async () => chat({ needsYou: true }),
+  expect(order).toEqual(["archive", "take"]);
+  expect(used.archive).toHaveBeenCalledExactlyOnceWith(
+    "s",
+    expect.objectContaining({ quiet: true, saved: chat().saved, mergedByPr: false }),
+  );
+  expect(archiveUndoSnapshot()).toMatchObject({
+    label: "PR #7 merged: chat archived",
+    rows: [expect.objectContaining({ id: "s", deferFolder: false })],
   });
+});
+
+it("leaves the event while the chat is held, and when it cannot be read", async () => {
+  const held = deps({ held: vi.fn(() => true) });
   await settleMergedPr(event(), held);
+  expect(held.read).not.toHaveBeenCalled();
   expect(held.take).not.toHaveBeenCalled();
-  expect(held.archive).not.toHaveBeenCalled();
-  expect(held.toast).not.toHaveBeenCalled();
+
+  const unread = deps({
+    read: vi.fn(async () => {
+      throw new Error("locked");
+    }),
+  });
+  await settleMergedPr(event(), unread);
+  expect(unread.take).not.toHaveBeenCalled();
+  expect(unread.archive).not.toHaveBeenCalled();
 });
 
-it("offers the archive undo, and the toast undo runs it", async () => {
-  const restored: string[] = [];
-  setArchiveRestorer((row) => {
-    restored.push(row.id);
-    return true;
-  });
-  const folder = chat({ cwd: "/repo", worktreeCwd: "/repo-wt" });
+it("takes and drops the event when the setting is off, or the chat is gone, archived or pinned", async () => {
+  for (const used of [
+    deps({ setting: false }),
+    deps({ read: vi.fn(async () => null) }),
+    deps({ read: vi.fn(async () => chat({ archived: true })) }),
+    deps({ read: vi.fn(async () => chat({ pinned: true })) }),
+  ]) {
+    await settleMergedPr(event(), used);
+    expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
+    expect(used.archive).not.toHaveBeenCalled();
+    expect(archiveUndoSnapshot()).toBeNull();
+  }
+});
+
+it("tells the archive when the pull request proves the folder's work is merged", async () => {
+  const folder = chat({ worktreeCwd: "/repo-wt" });
   const used = deps({
-    chats: [folder],
-    reread: async () => folder,
+    read: vi.fn(async () => folder),
+    folderMerged: vi.fn(async () => true),
   });
   await settleMergedPr(event(), used);
+  expect(used.folderMerged).toHaveBeenCalledExactlyOnceWith(folder);
+  expect(used.archive).toHaveBeenCalledWith("s", expect.objectContaining({ mergedByPr: true }));
   expect(archiveUndoSnapshot()?.rows).toEqual([
     expect.objectContaining({ id: "s", deferFolder: true }),
   ]);
-  await used.toast.mock.calls[0][1]();
+
+  resetArchiveUndo();
+  const plain = deps();
+  await settleMergedPr(event(), plain);
+  expect(plain.folderMerged).not.toHaveBeenCalled();
+});
+
+it("keeps the event when the archive is refused or throws, and gives up after three tries", async () => {
+  const used = deps({ archive: vi.fn(async () => false) });
+  await settleMergedPr(event(), used);
+  await settleMergedPr(event(), used);
+  expect(used.take).not.toHaveBeenCalled();
+  expect(archiveUndoSnapshot()).toBeNull();
+  await settleMergedPr(event(), used);
+  expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
+  expect(used.archive).toHaveBeenCalledTimes(3);
+
+  const thrown = deps({
+    archive: vi.fn(async () => {
+      throw new Error("Could not check for unmerged work");
+    }),
+  });
+  await settleMergedPr(event(), thrown);
+  expect(thrown.take).not.toHaveBeenCalled();
+});
+
+it("has the archive refuse a chat that became held while it ran", async () => {
+  let held = false;
+  const used = deps({
+    held: vi.fn(() => held),
+    archive: vi.fn(async (_id, mode) => {
+      held = true;
+      mode.check?.();
+      return true;
+    }),
+  });
+  await settleMergedPr(event(), used);
+  expect(used.take).not.toHaveBeenCalled();
+  expect(archiveUndoSnapshot()).toBeNull();
+});
+
+it("settles one chat once while a first pass is still running", async () => {
+  let finish: (done: boolean) => void = () => {};
+  const used = deps({
+    archive: vi.fn(() => new Promise<boolean>((resolve) => {
+      finish = resolve;
+    })),
+  });
+  const first = settleMergedPr(event(), used);
+  await settleMergedPr(event(), used);
+  finish(true);
+  await first;
+  expect(used.archive).toHaveBeenCalledOnce();
+});
+
+it("puts the chat back when the Undo is used", async () => {
+  const restored: string[] = [];
+  setArchiveRestorer((undone) => {
+    restored.push(undone.id);
+    return true;
+  });
+  await settleMergedPr(event(), deps());
+  await undoArchive();
   expect(restored).toEqual(["s"]);
   expect(archiveUndoSnapshot()).toBeNull();
 });
@@ -200,7 +221,6 @@ it("takes a closed event and drops it", async () => {
   await settleMergedPr(event({ kind: "closed" }), used);
   expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "closed");
   expect(used.archive).not.toHaveBeenCalled();
-  expect(used.toast).not.toHaveBeenCalled();
 });
 
 it("turns archive-on-merge on by default, beside Snooze", async () => {
@@ -213,10 +233,9 @@ it("turns archive-on-merge on by default, beside Snooze", async () => {
   );
   expect(isFeatureOn("prMergedSettles")).toBe(true);
   const workspace = featuresByGroup().find((group) => group.group === "Workspace");
-  const ids = workspace?.features.map((row) => row.id) ?? [];
+  const ids = workspace?.features.map((item) => item.id) ?? [];
   expect(ids.indexOf("prMergedSettles")).toBe(ids.indexOf("reminders") + 1);
-  const idle = chat();
-  const used = deps({ chats: [idle], reread: async () => idle, setting: undefined });
+  const used = deps({ setting: undefined });
   await settleMergedPr(event(), used);
   expect(used.archive).toHaveBeenCalledOnce();
 });

@@ -1,7 +1,16 @@
 import type { Session } from "../../sessions/model/session";
 
 export type ArchiveMode =
-  | { quiet: true; saved: Session | null; check?: () => void }
+  | {
+      quiet: true;
+      saved: Session | null;
+      check?: () => void;
+      /**
+       * The chat's pull request was merged on GitHub and its folder has
+       * nothing unsaved, so commits the local target lacks are not unmerged work.
+       */
+      mergedByPr?: boolean;
+    }
   | { quiet: false; keepFolder: () => void };
 
 /**

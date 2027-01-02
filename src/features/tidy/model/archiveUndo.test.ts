@@ -304,3 +304,14 @@ it("a folder-only chat archived again by hand during an Undo keeps its new Undo"
   expect(rows.map((row) => row.id)).toEqual(["d"]);
   expect(rows[0].disk).toBeFalsy();
 });
+
+it("shows a lone row's own label, and the plain count once a second row joins", () => {
+  resetArchiveUndo();
+  offerArchiveUndo([{ id: "a", label: "PR #7 merged: chat archived" }]);
+  expect(archiveUndoSnapshot()?.label).toBe("PR #7 merged: chat archived");
+  offerArchiveUndo([{ id: "a" }]);
+  expect(archiveUndoSnapshot()?.label).toBe("PR #7 merged: chat archived");
+  offerArchiveUndo([{ id: "b" }]);
+  expect(archiveUndoSnapshot()?.label).toBeUndefined();
+  resetArchiveUndo();
+});
