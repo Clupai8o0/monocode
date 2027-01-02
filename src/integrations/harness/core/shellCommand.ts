@@ -1,4 +1,4 @@
-import { extractShellScript, isExecuteTool } from "./preview";
+import { extractShellScript } from "./preview";
 
 /**
  * `command` for one shell tool event. `prepared` is already a `shellCommandOf` script.
@@ -12,10 +12,25 @@ export function shellEventFields(
   title: string | undefined,
   prepared: string | undefined,
 ): { command: string } | Record<string, never> {
-  if (!prepared || !isExecuteTool(kind, title)) {
+  if (!prepared || !isShellCall(kind, title)) {
     return {};
   }
   return { command: prepared };
+}
+
+/**
+ * Stricter than `isExecuteTool`, which titles use: a title that only starts
+ * with "Run" does not make a tool a shell.
+ */
+function isShellCall(kind?: string, title?: string): boolean {
+  const key = kind?.trim().toLowerCase() ?? "";
+  if (key === "execute" || key === "shell" || key === "bash") {
+    return true;
+  }
+  if (key && key !== "other") {
+    return false;
+  }
+  return /^(bash|shell)$/i.test(title?.trim() ?? "");
 }
 
 /** The script of the tool call a permission request asks about. */

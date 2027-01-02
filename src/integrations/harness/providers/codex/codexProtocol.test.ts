@@ -1163,4 +1163,15 @@ describe("mapCodexSubagentSteps", () => {
       command: "git commit -m 'then; gh pr create'",
     });
   });
+
+  it.each([
+    { commandActions: [{ type: "unknown", command: "gh pr create" }] },
+    { command: ["git", 1, "push"] },
+  ])("titles but gives no command to an item without a whole script", (fields) => {
+    const mapped = mapCodexNotification("item/started", {
+      item: { id: "partial-codex", type: "commandExecution", status: "inProgress", ...fields },
+    });
+    expect(mapped.events[0]).toMatchObject({ type: "tool.started", title: expect.any(String) });
+    expect(mapped.events[0]).not.toHaveProperty("command");
+  });
 });

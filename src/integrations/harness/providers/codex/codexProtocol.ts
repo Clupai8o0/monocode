@@ -795,11 +795,13 @@ function mapToolItem(
 
   if (itemType === "commandExecution") {
     const command = codexCommandText(item) ?? "Shell";
-    const argv = item.command;
+    // Only the item's own command: a parsed action can be one part of a script.
+    const own = item.command;
     const script = shellCommandOf(
-      Array.isArray(argv) && argv.every((part) => typeof part === "string")
-        ? argv
-        : codexCommandText(item),
+      typeof own === "string" ||
+        (Array.isArray(own) && own.every((part) => typeof part === "string"))
+        ? own
+        : undefined,
     );
     const status = mapItemStatus(stringField(item, "status"), completed);
     const output =

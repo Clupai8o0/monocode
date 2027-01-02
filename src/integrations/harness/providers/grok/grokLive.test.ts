@@ -565,4 +565,43 @@ describe("grok live turn sequence", () => {
     await turn;
     await stopGrokSession("t-script");
   });
+
+  it("puts no command on the approval of a tool that is not a shell", async () => {
+    const events: HarnessEvent[] = [];
+    const turn = sendGrokTurn({
+      sessionId: "t-query",
+      cwd: "/repo",
+      model: "grok:grok-4.6",
+      runtimeMode: "supervised",
+      text: "query",
+      attachments: [],
+      onEvent: (e) => events.push(e),
+    });
+    await handshake();
+    await waitFor(() => parse().some((m) => m.method === "session/prompt"), "prompt");
+    const promptId = parse().find((m) => m.method === "session/prompt")!.id;
+    onLine!(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/request_permission",
+      params: {
+        sessionId: "S1",
+        toolCall: {
+          toolCallId: "call_query",
+          title: "Run query",
+          kind: "other",
+          rawInput: { command: "run query" },
+        },
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      },
+    }));
+    await waitFor(() => events.some((e) => e.type === "approval.requested"), "approval.requested");
+    const updated = events.find((e) => e.type === "tool.updated");
+    expect(updated).toBeDefined();
+    expect(updated).not.toHaveProperty("command");
+    respondGrokApproval("t-query", 1, "allow");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+    await stopGrokSession("t-query");
+  });
 });

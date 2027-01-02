@@ -213,6 +213,23 @@ describe("shellCommandOf", () => {
     expect(shellCommandOf(input)).toBe(script ?? input);
   });
 
+  it.each([
+    [`/bin/zsh -lc 'gh pr create --body "it'"'"'s done"'`, `gh pr create --body "it's done"`],
+    [`/bin/zsh -lc 'gh pr create --body "it'\\''s done"'`, `gh pr create --body "it's done"`],
+    [`bash -c gh\\ pr' view'`, "gh pr view"],
+    [`bash -c "echo \\$HOME \\\`id\\\` \\\\ \\n"`, "echo $HOME `id` \\ \\n"],
+  ])("joins a script quoted in adjacent pieces: %s", (input, script) => {
+    expect(shellCommandOf(input)).toBe(script);
+  });
+
+  it.each([
+    `bash -c 'gh pr'"'"' view' name`,
+    `bash -c "gh pr create --title $TITLE"`,
+    `bash -c 'gh '"\`id\`"`,
+  ])("leaves the whole string when it is not one literal script: %s", (input) => {
+    expect(shellCommandOf(input)).toBe(input);
+  });
+
   it("keeps an argv launcher's script and quotes every other argv", () => {
     expect(shellCommandOf(["/bin/zsh", "-lc", script])).toBe(script);
     expect(shellCommandOf(["bash", "-c", "sh -c 'gh pr view'"])).toBe("gh pr view");

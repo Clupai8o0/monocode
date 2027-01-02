@@ -61,12 +61,18 @@ const POSIX_LAUNCHERS = new Set(["sh", "bash", "zsh", "dash"]);
 /** A launcher's flags are short ones, and the last one takes the script. */
 const LAUNCHER_FLAG = /^-[a-z]+$/;
 
-/** One word with nothing a shell would act on: no quotes, operators or newline. */
-const BARE_WORD = `[^\\s'"\\\\;&|<>()\`$#][^\\s'"\\\\;&|<>()\`$]*`;
+/*
+ * The pieces of one literal shell word. Each alternative starts differently, so
+ * a failed match stays linear. A `$` or backtick left live in double quotes
+ * would be expanded by the launcher's shell, so it matches nothing.
+ */
+const BARE_CHAR = `[^\\s'"\\\\;&|<>()\`$]`;
 const SINGLE_QUOTED = `'[^']*'`;
-const DOUBLE_QUOTED = `"(?:[^"\\\\]|\\\\[\\s\\S])*"`;
+const DOUBLE_QUOTED = `"(?:[^"\\\\$\`]|\\\\[\\s\\S])*"`;
+const ESCAPED_CHAR = `\\\\[^\\n]`;
+const WORD = `(?!#)(?:${BARE_CHAR}|${SINGLE_QUOTED}|${DOUBLE_QUOTED}|${ESCAPED_CHAR})+`;
 const STRICT_LAUNCHER = new RegExp(
-  `^(${SINGLE_QUOTED}|${DOUBLE_QUOTED}|${BARE_WORD})((?:[ \\t]+-[a-z]+)+)[ \\t]+(${SINGLE_QUOTED}|${DOUBLE_QUOTED}|${BARE_WORD})$`,
+  `^(${WORD})((?:[ \\t]+-[a-z]+)+)[ \\t]+(${WORD})$`,
 );
 
 function isLauncher(executable: string, flags: readonly string[]): boolean {
@@ -77,15 +83,17 @@ function isLauncher(executable: string, flags: readonly string[]): boolean {
   );
 }
 
+/** What the shell passes on for a word `WORD` matched. */
 function unquote(word: string): string {
-  if (word.startsWith("'")) {
-    return word.slice(1, -1);
-  }
-  if (word.startsWith('"')) {
-    // In double quotes a backslash only escapes these.
-    return word.slice(1, -1).replace(/\\([$`"\\\n])/g, (_, c) => (c === "\n" ? "" : c));
-  }
-  return word;
+  return word.replace(
+    /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g,
+    (_, single?: string, double?: string, escaped?: string) =>
+      single ??
+      // In double quotes a backslash only escapes these.
+      double?.replace(/\\([$`"\\\n])/g, (_match, c) => (c === "\n" ? "" : c)) ??
+      escaped ??
+      "",
+  );
 }
 
 /**

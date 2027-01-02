@@ -405,4 +405,16 @@ describe("grok protocol", () => {
     });
     expect(event).not.toHaveProperty("command");
   });
+
+  it("puts no command on a tool whose title only starts like a shell's", () => {
+    const [event] = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "query-grok",
+      kind: "other",
+      title: "Run query",
+      rawInput: { command: "select 1" },
+    });
+    expect(event).toBeDefined();
+    expect(event).not.toHaveProperty("command");
+  });
 });
