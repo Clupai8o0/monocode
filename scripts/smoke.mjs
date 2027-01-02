@@ -172,6 +172,8 @@ async function main() {
     throw new Error(`output directory must be absolute: ${outDir}`);
   }
   await mkdir(outDir, { recursive: true });
+  // The fake gh counts views and starts its clock here. A run starts both afresh.
+  await rm(join(outDir, "fake-gh-calls.json"), { force: true });
   if (project && !realAgents) {
     await writeFile(projectRecord(script.name), `${project}\n`);
   }
