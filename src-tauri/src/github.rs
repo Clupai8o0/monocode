@@ -1,6 +1,6 @@
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -2021,6 +2021,54 @@ fn gh_checked(root: &Path, args: &[&str]) -> Result<String, String> {
     gh_run(root, args, false)
 }
 
+const GH_WATCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `Command::output` that kills the child once `timeout` has passed. The pipes
+/// are read on their own threads so a long answer cannot stall the child.
+fn output_within(cmd: &mut Command, timeout: Duration) -> std::io::Result<Output> {
+    fn drain(
+        pipe: Option<impl std::io::Read + Send + 'static>,
+    ) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = pipe.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut bytes));
+            let _ = send.send(read.map(|_| bytes));
+        });
+        receive
+    }
+    let timed_out = || std::io::Error::new(ErrorKind::TimedOut, "gh did not answer in time");
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // Something the child started can hold a pipe open after it has exited.
+    let read = |pipe: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        pipe.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .map_err(|_| timed_out())?
+    };
+    Ok(Output {
+        status,
+        stdout: read(stdout)?,
+        stderr: read(stderr)?,
+    })
+}
+
 /// One `gh pr view` for a chat's linked pull request. Rate limits and other
 /// failures come back as `Err` so the caller can leave the old snapshot alone.
 pub(crate) fn github_pr_watch_view(root: &Path, repo: &str, number: u64) -> Result<String, String> {
@@ -2030,8 +2078,8 @@ pub(crate) fn github_pr_watch_view(root: &Path, repo: &str, number: u64) -> Resu
     let (owner, name) = split_github_repo(repo)?;
     let repo = format!("{owner}/{name}");
     let number = number.to_string();
-    gh_run(
-        root,
+    gh_with_backoff(
+        &GITHUB_RATE_LIMIT_BACKOFF,
         &[
             "pr",
             "view",
@@ -2042,6 +2090,11 @@ pub(crate) fn github_pr_watch_view(root: &Path, repo: &str, number: u64) -> Resu
             "number,title,url,state,headRefOid,mergedAt,statusCheckRollup,reviews",
         ],
         false,
+        |args, allow_empty| {
+            gh_run_with(root, args, allow_empty, |cmd| {
+                output_within(cmd, GH_WATCH_TIMEOUT)
+            })
+        },
     )
 }
 
@@ -2158,6 +2211,15 @@ fn parse_github_rate_limit_backoff(json: &str) -> Result<Option<SystemTime>, Str
 }
 
 fn gh_run_raw(root: &Path, args: &[&str], allow_empty: bool) -> Result<String, String> {
+    gh_run_with(root, args, allow_empty, Command::output)
+}
+
+fn gh_run_with(
+    root: &Path,
+    args: &[&str],
+    allow_empty: bool,
+    run: impl FnOnce(&mut Command) -> std::io::Result<Output>,
+) -> Result<String, String> {
     let program = crate::harness::resolve_gui_binary("gh")
         .ok_or_else(|| "GitHub CLI (`gh`) is not installed.".to_string())?;
     let mut cmd = Command::new(&program);
@@ -2169,7 +2231,7 @@ fn gh_run_raw(root: &Path, args: &[&str], allow_empty: bool) -> Result<String, S
         .env("GIT_PAGER", "cat");
     crate::harness::apply_gui_env(&mut cmd);
     crate::hide_window_console(&mut cmd);
-    let output = cmd.output().map_err(|error| {
+    let output = run(&mut cmd).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             "GitHub CLI (`gh`) is not installed.".to_string()
         } else {
@@ -2204,6 +2266,18 @@ mod tests {
 
     use crate::fs::git_run;
     use crate::fs::tests::{git, init_git_commit, tmp};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_runs_too_long_is_killed() {
+        let started = std::time::Instant::now();
+        let error = output_within(Command::new("sleep").arg("20"), Duration::from_millis(100))
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let output = output_within(Command::new("echo").arg("hi"), Duration::from_secs(5)).unwrap();
+        assert_eq!(output.stdout, b"hi\n");
+    }
 
     #[test]
     fn github_rate_limit_blocks_other_commands_until_reset() {
