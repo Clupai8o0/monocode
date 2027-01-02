@@ -28,18 +28,40 @@ export type WakeDeps = {
   ) => boolean | Promise<boolean>;
   note: (sessionId: string, text: string) => void;
   onSettled: (event: PrEvent) => void;
+  now: () => number;
 };
+
+/** How long a wake whose send was refused waits before it is tried again. */
+const REFUSED_WAIT_MS = 30 * 60_000;
+
+/** When this window's send of a wake was refused, by chat and wake text. */
+const refusedWakes = new Map<string, number>();
+
+function refusedKey(event: PrEvent): string {
+  return JSON.stringify([event.sessionId, event.text]);
+}
+
+function waitingAfterRefusal(event: PrEvent, now: number): boolean {
+  const at = refusedWakes.get(refusedKey(event));
+  return at !== undefined && now - at < REFUSED_WAIT_MS;
+}
+
+/** For tests. */
+export function resetRefusedWakes(): void {
+  refusedWakes.clear();
+}
 
 /**
  * True when this chat can take a wake now. A running turn, a queued message,
  * a usage limit, or an approval or question (from the needs-you model) waits
  * for the next tick.
  */
-export function shouldWake(chat: Session): boolean {
+export function shouldWake(chat: Session, now: number = Date.now()): boolean {
   if (chat.busy || chat.runtimeBusy) {
     return false;
   }
-  if (chat.usageLimit) {
+  const limit = chat.usageLimit;
+  if (limit && (limit.resetsAt == null || limit.resetsAt > now)) {
     return false;
   }
   if ((chat.queuedMessages?.length ?? 0) > 0) {
@@ -83,7 +105,7 @@ export async function deliverPrEvents(
       if (event.kind !== "wake") {
         deps.onSettled(event);
       } else {
-        await deliverWake(event.sessionId, deps);
+        await deliverWake(event, deps);
       }
     } catch {
       // The event stays, or comes again with the next poll.
@@ -98,7 +120,15 @@ async function drop(sessionId: string, deps: WakeDeps): Promise<void> {
   }
 }
 
-async function deliverWake(sessionId: string, deps: WakeDeps): Promise<void> {
+/** Takes the wake of a chat whose folder is gone and says so on its card. */
+async function dropRemoved(sessionId: string, deps: WakeDeps): Promise<void> {
+  if (!deps.closing() && (await deps.take(sessionId, "wake"))) {
+    deps.note(sessionId, "Not woken: this chat's folder was removed.");
+  }
+}
+
+async function deliverWake(event: PrEvent, deps: WakeDeps): Promise<void> {
+  const { sessionId } = event;
   const find = () => deps.sessions().find((row) => row.id === sessionId);
   const open = find();
   if (open) {
@@ -106,8 +136,8 @@ async function deliverWake(sessionId: string, deps: WakeDeps): Promise<void> {
       return;
     }
     if (open.worktreeRemoved) {
-      await drop(sessionId, deps);
-    } else if (shouldWake(open)) {
+      await dropRemoved(sessionId, deps);
+    } else if (!waitingAfterRefusal(event, deps.now()) && shouldWake(open, deps.now())) {
       await takeAndSend(sessionId, open, deps);
     }
     return;
@@ -116,11 +146,15 @@ async function deliverWake(sessionId: string, deps: WakeDeps): Promise<void> {
   if (place === "unread") {
     return;
   }
+  if (place === "removed") {
+    await dropRemoved(sessionId, deps);
+    return;
+  }
   if (place !== "closed") {
     await drop(sessionId, deps);
     return;
   }
-  if (await deps.elsewhere(sessionId)) {
+  if (waitingAfterRefusal(event, deps.now()) || (await deps.elsewhere(sessionId))) {
     return;
   }
   try {
@@ -140,7 +174,7 @@ async function takeAndSend(
 ): Promise<void> {
   const ready = () => {
     const chat = deps.sessions().find((row) => row.id === sessionId) ?? known;
-    return !deps.closing() && !deps.viewed(sessionId) && shouldWake(chat);
+    return !deps.closing() && !deps.viewed(sessionId) && shouldWake(chat, deps.now());
   };
   if (!ready()) {
     return;
@@ -156,12 +190,14 @@ async function takeAndSend(
   let failure: string;
   try {
     if (await deps.submitSession(sessionId, taken.text, [])) {
+      refusedWakes.delete(refusedKey(taken));
       return;
     }
     failure = "the message was not sent";
   } catch (error) {
     failure = reasonOf(error);
   }
+  refusedWakes.set(refusedKey(taken), deps.now());
   deps.note(sessionId, wakeNote(failure));
   await deps.putBack(taken);
 }

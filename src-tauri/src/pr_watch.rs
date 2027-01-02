@@ -200,6 +200,11 @@ pub(crate) fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
            event_json TEXT,
            tried_at INTEGER NOT NULL DEFAULT 0,
            dropped_at INTEGER
+         );
+         -- How often each chat's watch was cleared, so a slow `set` can tell.
+         CREATE TABLE IF NOT EXISTS pr_watch_clears (
+           session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+           clears INTEGER NOT NULL
          );",
     )?;
     if !has_column(conn, "tried_at")? {
@@ -828,9 +833,12 @@ fn set_watch_at(
         let conn = store.lock_conn()?;
         watchable_link(&conn, session_id)?
     };
-    let prior = {
+    let (prior, clears) = {
         let conn = store.lock_conn()?;
-        prior_wakes(&conn, session_id, &link)?
+        (
+            prior_wakes(&conn, session_id, &link)?,
+            clear_count(&conn, session_id)?,
+        )
     };
     let _ = wakes_after_set(by, prior)?;
     let json = fetch(&link.repo, link.number)?;
@@ -845,7 +853,7 @@ fn set_watch_at(
         snapshot.url = link.url.clone();
     }
     let mut conn = store.lock_conn()?;
-    write_set(&mut conn, session_id, by, now, &link, &snapshot)
+    write_set(&mut conn, session_id, by, now, &link, &snapshot, clears)
 }
 
 fn write_set(
@@ -855,6 +863,7 @@ fn write_set(
     now: i64,
     link: &PrLink,
     snapshot: &PrSnapshot,
+    clears: i64,
 ) -> Result<PrCard, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -974,8 +983,27 @@ fn write_set(
         news,
         ..card_from(&row, now)
     };
+    if clear_count(&tx, session_id)? != clears {
+        // A Stop came while GitHub was answering: nothing above is kept.
+        return Ok(PrCard {
+            watching: false,
+            news: None,
+            ..card
+        });
+    }
     tx.commit().map_err(|error| error.to_string())?;
     Ok(card)
+}
+
+fn clear_count(conn: &Connection, session_id: &str) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT clears FROM pr_watch_clears WHERE session_id = ?1",
+        [session_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|count| count.unwrap_or(0))
+    .map_err(|error| error.to_string())
 }
 
 fn clear_watch(conn: &mut Connection, session_id: &str) -> Result<(), String> {
@@ -983,6 +1011,14 @@ fn clear_watch(conn: &mut Connection, session_id: &str) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
+    // `SELECT` from `sessions`: a Stop in a chat that was never saved is no error.
+    tx.execute(
+        "INSERT INTO pr_watch_clears (session_id, clears)
+         SELECT id, 1 FROM sessions WHERE id = ?1
+         ON CONFLICT(session_id) DO UPDATE SET clears = clears + 1",
+        [session_id],
+    )
+    .map_err(|error| error.to_string())?;
     if let Some(row) = load_watch(&tx, session_id).map_err(|error| error.to_string())? {
         let event_json = row.event_json.filter(|json| event_kind(json).as_deref() != Some("wake"));
         let delivered_json = delivered_without_wake(&row.baseline_json)?;
@@ -2227,6 +2263,36 @@ You asked to be woken for this PR. Carry on with it."
         assert!(reset.watching);
         let missing = set_watch_at(&store, "plain", "agent", 3_000, &fetch).unwrap_err();
         assert_eq!(missing, "This chat has no linked pull request.");
+    }
+
+    #[test]
+    fn a_stop_during_a_slow_set_leaves_the_watch_off() {
+        let store = open_store();
+        {
+            let conn = store.lock_conn().unwrap();
+            seed(&conn, "chat", Some(&pr_link(5)), false);
+        }
+        let stop = Mutex::new(true);
+        let fetch = |_: &str, number: u64| {
+            if *stop.lock().unwrap() {
+                clear_watch(&mut store.lock_conn().unwrap(), "chat").unwrap();
+            }
+            Ok(open_view(number, "aaa", None))
+        };
+        // No row yet, then a row that already exists.
+        let first = set_watch_at(&store, "chat", "agent", 1_000, &fetch).unwrap();
+        assert!(!first.watching);
+        let cards = list_cards(&store.lock_conn().unwrap(), 1_000).unwrap();
+        assert!(cards.iter().all(|card| !card.watching));
+        *stop.lock().unwrap() = false;
+        assert!(set_watch_at(&store, "chat", "agent", 2_000, &fetch).unwrap().watching);
+        *stop.lock().unwrap() = true;
+        let late = set_watch_at(&store, "chat", "person", 3_000, &fetch).unwrap();
+        assert!(!late.watching);
+        assert!(!list_cards(&store.lock_conn().unwrap(), 3_000).unwrap()[0].watching);
+        // A set that starts after the Stop works again.
+        *stop.lock().unwrap() = false;
+        assert!(set_watch_at(&store, "chat", "agent", 4_000, &fetch).unwrap().watching);
     }
 
     #[test]

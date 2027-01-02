@@ -1,8 +1,23 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { newSession, type Session } from "../../sessions/model/session";
 import type { PrEvent } from "../data/prWatchApi";
-import { prCardOf, publishPrCards, setPrCardNote } from "./prCards";
-import { deliverPrEvents, shouldWake, wakeNote, type ChatPlace } from "./prWake";
+import {
+  clearPrCardNotes,
+  prCardOf,
+  publishPrCards,
+  setPrCardNote,
+} from "./prCards";
+import {
+  deliverPrEvents,
+  resetRefusedWakes,
+  shouldWake,
+  wakeNote,
+  type ChatPlace,
+} from "./prWake";
+
+beforeEach(() => {
+  resetRefusedWakes();
+});
 
 function chat(patch: Partial<Session> = {}): Session {
   return { ...newSession("codex", "/tmp/project", "codex:test"), id: "s1", ...patch };
@@ -60,6 +75,7 @@ function harness(sessions: Session[] = [chat()]) {
   const elsewhere = vi.fn(async () => false);
   const closing = vi.fn(() => false);
   const onSettled = vi.fn();
+  const clock = { at: 1_000_000 };
   const note = (sessionId: string, text: string) => setPrCardNote(sessionId, text);
   const run = (events: PrEvent[]) =>
     deliverPrEvents(events, {
@@ -75,8 +91,10 @@ function harness(sessions: Session[] = [chat()]) {
       submitSession,
       note,
       onSettled,
+      now: () => clock.at,
     });
   return {
+    clock,
     rows, take, putBack, ensureOpenSession, release, submitSession,
     place, viewed, elsewhere, closing, onSettled, run,
   };
@@ -146,12 +164,89 @@ it("puts a refused or thrown send back and notes why", async () => {
   expect(thrown.putBack).toHaveBeenCalledExactlyOnceWith(wake());
   expect(prCardOf("s1")?.note).toBe(wakeNote("the turn was refused"));
 
+  resetRefusedWakes();
   const refused = harness([]);
   refused.submitSession.mockResolvedValueOnce(false);
   await refused.run([wake()]);
   expect(refused.putBack).toHaveBeenCalledExactlyOnceWith(wake());
   expect(prCardOf("s1")?.note).toBe(wakeNote("the message was not sent"));
   expect(refused.release).toHaveBeenCalledExactlyOnceWith("s1");
+});
+
+it("waits half an hour before a refused send is tried again", async () => {
+  for (const open of [true, false]) {
+    resetRefusedWakes();
+    const run = harness(open ? [chat()] : []);
+    run.submitSession.mockResolvedValueOnce(false);
+    await run.run([wake()]);
+    run.clock.at += 30 * 60_000 - 1;
+    await run.run([wake()]);
+    expect(run.take).toHaveBeenCalledOnce();
+    expect(run.submitSession).toHaveBeenCalledOnce();
+    expect(run.ensureOpenSession).toHaveBeenCalledTimes(open ? 0 : 1);
+    run.clock.at += 1;
+    run.take.mockResolvedValue(wake());
+    await run.run([wake()]);
+    expect(run.submitSession).toHaveBeenCalledTimes(2);
+  }
+});
+
+it("holds only the refused chat and text, and forgets it after a send", async () => {
+  const run = harness([chat(), chat({ id: "s2" })]);
+  run.submitSession.mockRejectedValueOnce("no");
+  await run.run([wake()]);
+  await run.run([wake({ sessionId: "s2" })]);
+  expect(run.submitSession).toHaveBeenCalledTimes(2);
+  const next = wake({ text: "PR #7 changed again." });
+  run.take.mockResolvedValue(next);
+  await run.run([next]);
+  expect(run.submitSession).toHaveBeenCalledTimes(3);
+  run.clock.at += 30 * 60_000;
+  run.take.mockResolvedValue(wake());
+  await run.run([wake()]);
+  await run.run([wake()]);
+  expect(run.submitSession).toHaveBeenCalledTimes(5);
+});
+
+it("tries again at once when the chat was only not ready", async () => {
+  const run = harness();
+  run.take.mockImplementationOnce(async () => {
+    run.rows[0] = chat({ busy: true });
+    return wake();
+  });
+  await run.run([wake()]);
+  run.rows[0] = chat();
+  await run.run([wake()]);
+  expect(run.submitSession).toHaveBeenCalledOnce();
+});
+
+it("wakes a chat whose usage limit has already reset", async () => {
+  const waiting = harness([chat({ usageLimit: { resetsAt: 1_000_001 } })]);
+  await waiting.run([wake()]);
+  expect(waiting.take).not.toHaveBeenCalled();
+
+  const over = harness([chat({ usageLimit: { resetsAt: 1_000_000 } })]);
+  await over.run([wake()]);
+  expect(over.submitSession).toHaveBeenCalledOnce();
+});
+
+it("notes on the card that a removed folder's chat was not woken", async () => {
+  const text = "Not woken: this chat's folder was removed.";
+  for (const run of [harness([chat({ worktreeRemoved: true })]), harness([])]) {
+    run.place.mockResolvedValue("removed");
+    await run.run([wake()]);
+    expect(prCardOf("s1")?.note).toBe(text);
+  }
+  clearPrCardNotes();
+  const taken = harness([chat({ worktreeRemoved: true })]);
+  taken.take.mockResolvedValue(null);
+  await taken.run([wake()]);
+  expect(prCardOf("s1")?.note).toBeUndefined();
+
+  const archived = harness([]);
+  archived.place.mockResolvedValue("archived");
+  await archived.run([wake()]);
+  expect(prCardOf("s1")?.note).toBeUndefined();
 });
 
 it("leaves the event when the chat is only shown here or runs in another window", async () => {

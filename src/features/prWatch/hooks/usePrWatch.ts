@@ -111,6 +111,7 @@ export function usePrWatch(args: Args) {
               current.submitSessionRef.current(sessionId, text, attachments),
             note: setPrCardNote,
             onSettled: offerPrSettle,
+            now: Date.now,
           });
         }, () => undefined)
         .finally(() => {
