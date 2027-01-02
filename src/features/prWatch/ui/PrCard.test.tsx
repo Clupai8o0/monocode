@@ -59,12 +59,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function render(patch?: Partial<PrCardData> | null) {
+async function render(patch?: Partial<PrCardData> | null, canWatch?: boolean) {
   if (patch !== null) {
     publishPrCards([card(patch ?? {})]);
   }
   await act(async () => {
-    root.render(createElement(PrCard, { sessionId: "s1", linked, onOpen }));
+    root.render(createElement(PrCard, { sessionId: "s1", linked, onOpen, canWatch }));
   });
 }
 
@@ -180,4 +180,59 @@ it("opens from the card body and not from the switch", async () => {
     resolveSet(card({ watching: false }));
     await Promise.resolve();
   });
+});
+
+it("shows only the link while the stored card is still another pull request's", async () => {
+  await render({ number: 7, title: "The old pull request", failed: 3 });
+  expect(text()).toContain("#12");
+  expect(text()).toContain("acme/widgets");
+  expect(text()).not.toContain("The old pull request");
+  expect(text()).not.toContain("failed");
+  expect(document.querySelector("[data-pr-card-state]")).toBeNull();
+  await act(async () => {
+    publishPrCards([card({ repo: "Acme/Widgets", title: "The right one" })]);
+  });
+  expect(text()).toContain("The right one");
+});
+
+it("takes no second click while the first is being saved", async () => {
+  let resolveSet: (card: PrCardData) => void = () => {};
+  vi.mocked(prWatchSet).mockReturnValue(
+    new Promise((resolve) => {
+      resolveSet = resolve;
+    }),
+  );
+  await render({ watching: false });
+  const button = () => document.querySelector<HTMLButtonElement>("[data-pr-watch]")!;
+  await act(async () => {
+    button().click();
+  });
+  await act(async () => {
+    button().click();
+  });
+  expect(prWatchSet).toHaveBeenCalledTimes(1);
+  expect(prWatchClear).not.toHaveBeenCalled();
+  expect(button().getAttribute("data-pr-watch")).toBe("on");
+  expect(button().getAttribute("aria-busy")).toBe("true");
+  await act(async () => {
+    resolveSet(card({ watching: true }));
+    await Promise.resolve();
+  });
+  expect(button().getAttribute("data-pr-watch")).toBe("on");
+  expect(button().getAttribute("aria-busy")).toBeNull();
+});
+
+it("has no switch where this computer cannot watch, and says an error aloud", async () => {
+  await render({ watching: true, wakes: 5 }, false);
+  expect(document.querySelector("[data-pr-watch]")).toBeNull();
+  expect(text()).not.toContain("Woke this chat");
+  expect(text()).toContain("Fix the card");
+
+  vi.mocked(prWatchSet).mockRejectedValue("Not now");
+  await render({ watching: false });
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-pr-watch]")!.click();
+    await Promise.resolve();
+  });
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe("Not now");
 });

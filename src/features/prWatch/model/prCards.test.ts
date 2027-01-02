@@ -1,6 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PrCard } from "../data/prWatchApi";
-import { getSnapshot, prCardOf, publishPrCards, subscribe } from "./prCards";
+import {
+  getSnapshot,
+  prCardOf,
+  publishPrCards,
+  savePrCards,
+  startPrCardsRead,
+  subscribe,
+} from "./prCards";
 
 function row(title: string, failed = 0): PrCard {
   return {
@@ -37,4 +44,21 @@ it("notifies once when a row changes and stays quiet for an equal list", () => {
   } finally {
     stop();
   }
+});
+
+it("drops the answer of a read that a newer read or a save has passed", () => {
+  const older = startPrCardsRead();
+  const newer = startPrCardsRead();
+  newer([row("Newer")]);
+  older([row("Older")]);
+  expect(prCardOf("s1")?.title).toBe("Newer");
+
+  const before = startPrCardsRead();
+  savePrCards((cards) => cards.map((card) => ({ ...card, watching: true })));
+  before([row("Before the save")]);
+  expect(prCardOf("s1")?.title).toBe("Newer");
+  expect(prCardOf("s1")?.watching).toBe(true);
+
+  startPrCardsRead()([row("After")]);
+  expect(prCardOf("s1")?.title).toBe("After");
 });

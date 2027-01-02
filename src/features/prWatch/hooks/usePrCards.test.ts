@@ -98,3 +98,57 @@ it("keeps the old cards when a read fails", async () => {
   });
   expect(getSnapshot()).toEqual([card]);
 });
+
+it("keeps the newer answer when an older read lands last", async () => {
+  const answers: Array<(cards: PrCard[]) => void> = [];
+  api.prWatchCards.mockImplementation(
+    () =>
+      new Promise<PrCard[]>((resolve) => {
+        answers.push(resolve);
+      }),
+  );
+  await act(async () => {
+    root.render(createElement(Probe));
+  });
+  await act(async () => {
+    for (const handler of handlers) {
+      handler();
+    }
+  });
+  const last = answers.length - 1;
+  expect(last).toBeGreaterThan(0);
+  await act(async () => {
+    answers[last]!([{ ...card, title: "Newest" }]);
+    await Promise.resolve();
+  });
+  await act(async () => {
+    for (let index = 0; index < last; index += 1) {
+      answers[index]!([{ ...card, title: "Stale" }]);
+    }
+    await Promise.resolve();
+  });
+  expect(getSnapshot()[0]?.title).toBe("Newest");
+});
+
+it("reads again once it is listening, for a change sent before that", async () => {
+  let ready: (stop: () => void) => void = () => {};
+  api.listen.mockImplementation(
+    () =>
+      new Promise<() => void>((resolve) => {
+        ready = resolve;
+      }),
+  );
+  api.prWatchCards.mockResolvedValue([card]);
+  await act(async () => {
+    root.render(createElement(Probe));
+  });
+  expect(api.prWatchCards).toHaveBeenCalledTimes(1);
+  api.prWatchCards.mockResolvedValue([{ ...card, title: "Changed meanwhile" }]);
+  await act(async () => {
+    ready(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(api.prWatchCards).toHaveBeenCalledTimes(2);
+  expect(getSnapshot()[0]?.title).toBe("Changed meanwhile");
+});

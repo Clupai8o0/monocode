@@ -43,6 +43,30 @@ export function publishPrCards(next: readonly PrCard[]) {
   }
 }
 
+let reads = 0;
+
+/**
+ * Starts a read of the cards and gives back where its answer goes. The answer
+ * is dropped when a newer read started, or something was saved here, meanwhile.
+ */
+export function startPrCardsRead(): (next: readonly PrCard[]) => void {
+  reads += 1;
+  const mine = reads;
+  return (next) => {
+    if (mine === reads) {
+      publishPrCards(next);
+    }
+  };
+}
+
+/** A change made here (the Watch switch). Reads already on their way are dropped. */
+export function savePrCards(
+  change: (current: readonly PrCard[]) => readonly PrCard[],
+) {
+  reads += 1;
+  publishPrCards(change(cards));
+}
+
 function sameCards(left: readonly PrCard[], right: readonly PrCard[]): boolean {
   if (left.length !== right.length) {
     return false;

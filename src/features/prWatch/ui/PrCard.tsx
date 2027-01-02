@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { GitPullRequest } from "../../../shared/ui/icons";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 import { prWatchClear, prWatchSet, type PrCard as PrCardData } from "../data/prWatchApi";
-import { getSnapshot, prCardOf, publishPrCards, subscribe } from "../model/prCards";
+import { prCardOf, savePrCards, subscribe } from "../model/prCards";
 
 const WATCH_ERROR_MS = 6000;
 const WATCHING_TITLE =
@@ -12,10 +12,19 @@ type Props = {
   sessionId: string;
   linked: LinkedWorkItem;
   onOpen: () => void;
+  /** False where this computer cannot watch the chat (it runs on another machine). */
+  canWatch?: boolean;
 };
 
-export function PrCard({ sessionId, linked, onOpen }: Props) {
-  const card = useSyncExternalStore(subscribe, () => prCardOf(sessionId));
+export function PrCard({ sessionId, linked, onOpen, canWatch = true }: Props) {
+  const stored = useSyncExternalStore(subscribe, () => prCardOf(sessionId));
+  // After a relink the store still holds the old pull request for a moment.
+  const card =
+    stored &&
+    stored.number === linked.number &&
+    stored.repo.toLowerCase() === linked.repo.toLowerCase()
+      ? stored
+      : undefined;
   const [pending, setPending] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const errorTimer = useRef<number | null>(null);
@@ -37,6 +46,9 @@ export function PrCard({ sessionId, linked, onOpen }: Props) {
   }
 
   const onWatch = (next: boolean) => {
+    if (pending !== null) {
+      return;
+    }
     if (errorTimer.current != null) {
       window.clearTimeout(errorTimer.current);
       errorTimer.current = null;
@@ -89,37 +101,44 @@ export function PrCard({ sessionId, linked, onOpen }: Props) {
           {count(card?.failed, "failed")}
           {count(card?.pending, "pending")}
         </button>
-        {card && card.wakes >= 5 ? (
+        {canWatch && card && card.wakes >= 5 ? (
           <span className="shrink-0 text-[11px] text-content/55">
             Woke this chat {card.wakes} times
           </span>
         ) : null}
-        <button
-          type="button"
-          role="switch"
-          aria-checked={watching}
-          aria-label="Watch"
-          data-pr-watch={watching ? "on" : "off"}
-          title={watching ? WATCHING_TITLE : "Watch"}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onWatch(!watching);
-          }}
-          className="flex shrink-0 items-center gap-1.5 rounded px-0.5 text-[11px] text-content/55 hover:text-content"
-        >
-          <span>Watch</span>
-          <span
-            aria-hidden
-            className={`relative h-4 w-7 rounded-full ${watching ? "bg-accent" : "bg-content/10"}`}
+        {canWatch ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={watching}
+            aria-busy={pending !== null ? true : undefined}
+            aria-label="Watch"
+            data-pr-watch={watching ? "on" : "off"}
+            title={watching ? WATCHING_TITLE : "Watch"}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onWatch(!watching);
+            }}
+            className="flex shrink-0 items-center gap-1.5 rounded px-0.5 text-[11px] text-content/55 hover:text-content"
           >
+            <span>Watch</span>
             <span
-              className={`absolute top-0.5 size-3 rounded-full bg-content ${watching ? "left-3.5" : "left-0.5"}`}
-            />
-          </span>
-        </button>
+              aria-hidden
+              className={`relative h-4 w-7 rounded-full ${watching ? "bg-accent" : "bg-content/10"}`}
+            >
+              <span
+                className={`absolute top-0.5 size-3 rounded-full bg-content ${watching ? "left-3.5" : "left-0.5"}`}
+              />
+            </span>
+          </button>
+        ) : null}
       </div>
-      {error ? <p className="pb-1 text-[11px] text-content/55">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="pb-1 text-[11px] text-content/55">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -158,8 +177,7 @@ function rejectionText(error: unknown): string {
 async function watch(sessionId: string, next: boolean) {
   if (next) {
     const saved = await prWatchSet(sessionId);
-    const current = getSnapshot();
-    publishPrCards(
+    savePrCards((current) =>
       current.some((row) => row.sessionId === saved.sessionId)
         ? current.map((row) => (row.sessionId === saved.sessionId ? saved : row))
         : [...current, saved],
@@ -167,8 +185,8 @@ async function watch(sessionId: string, next: boolean) {
     return;
   }
   await prWatchClear(sessionId);
-  publishPrCards(
-    getSnapshot().map((row) =>
+  savePrCards((current) =>
+    current.map((row) =>
       row.sessionId === sessionId ? { ...row, watching: false } : row,
     ),
   );

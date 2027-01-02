@@ -1175,6 +1175,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
               <PrCard
                 sessionId={session.id}
                 linked={session.linkedWorkItem}
+                canWatch={!remoteSession}
                 onOpen={() => {
                   if (session.linkedWorkItem) {
                     onOpenLinkedWorkItem?.(session.linkedWorkItem, session.id);

@@ -1,6 +1,8 @@
 import type { HarnessEvent } from "../../../integrations/harness";
+import { unwrapShellCommand } from "../../../integrations/harness/core/shellIntent";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 import { parseGithubWorkItemUrl } from "../../sessions/model/sessionWorkItem";
+import { shellCommands } from "./shellScript";
 
 /** The PR a finished shell command opened, or null. */
 export function openedPr(
@@ -13,7 +15,7 @@ export function openedPr(
   if (!commandOpensPullRequest(command)) {
     return null;
   }
-  return lastOpenedPullRequest(output);
+  return onlyOpenedPullRequest(output);
 }
 
 /** True when this chat should take the PR a command just opened. */
@@ -58,98 +60,61 @@ export function pullRequestToAutoLink(
 }
 
 function commandOpensPullRequest(command: string): boolean {
-  for (const part of splitShellParts(command)) {
-    if (partOpensPullRequest(part)) {
-      return true;
-    }
+  const commands = shellCommands(unwrapShellCommand(command));
+  if (!commands) {
+    return false;
   }
-  return false;
+  return commands.some(opensPullRequest);
 }
 
-function splitShellParts(command: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let quote: "'" | "\"" | null = null;
-  for (let index = 0; index < command.length; index += 1) {
-    const ch = command[index] ?? "";
-    if (quote) {
-      current += ch;
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === "\"") {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    const next = command[index + 1];
-    const doubleBar = ch === "|" && next === "|";
-    const doubleAmp = ch === "&" && next === "&";
-    if (ch === "\n" || ch === ";" || ch === "|" || doubleAmp) {
-      parts.push(current);
-      current = "";
-      if (doubleBar || doubleAmp) {
-        index += 1;
-      }
-      continue;
-    }
-    current += ch;
-  }
-  parts.push(current);
-  return parts;
-}
+/** Words that come before a command without changing which program runs. */
+const LEADING = new Set(["{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
+const PREFIXES = new Set(["command", "env", "sudo", "exec", "nohup", "noglob"]);
 
-function partOpensPullRequest(part: string): boolean {
-  const tokens = withoutQuotes(part)
-    .split(/\s+/)
-    .filter((token) => token.length > 0);
+function opensPullRequest(words: string[]): boolean {
   let index = 0;
-  while (index < tokens.length && isAssignment(tokens[index] ?? "")) {
-    index += 1;
-  }
-  const command = tokens[index];
-  const sub = tokens[index + 1];
-  const action = tokens[index + 2];
-  if (!command || !sub || !action) {
-    return false;
-  }
-  if (commandName(command) === "cd") {
-    return false;
-  }
-  if (commandName(command) !== "gh" || commandName(sub) !== "pr") {
-    return false;
-  }
-  const verb = commandName(action);
-  if (verb !== "create" && verb !== "new") {
-    return false;
-  }
-  for (const token of tokens.slice(index + 3)) {
-    if (blocksCreate(token)) {
+  for (;;) {
+    const word = words[index];
+    if (word === undefined) {
       return false;
     }
-  }
-  return true;
-}
-
-function withoutQuotes(part: string): string {
-  let out = "";
-  let quote: "'" | "\"" | null = null;
-  for (const ch of part) {
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
+    if (LEADING.has(word) || isAssignment(word)) {
+      index += 1;
+      continue;
+    }
+    if (PREFIXES.has(commandName(word))) {
+      index += 1;
+      // A flag changes what the prefix does: `command -v gh` only looks gh up.
+      if (words[index]?.startsWith("-")) {
+        return false;
       }
       continue;
     }
-    if (ch === "'" || ch === "\"") {
-      quote = ch;
+    break;
+  }
+  if (commandName(words[index] ?? "") !== "gh") {
+    return false;
+  }
+  const rest: string[] = [];
+  const args = words.slice(index + 1);
+  for (let at = 0; at < args.length; at += 1) {
+    const arg = args[at] ?? "";
+    if (arg === "-R" || arg === "--repo") {
+      at += 1;
       continue;
     }
-    out += ch;
+    if (arg.startsWith("--repo=") || (arg.startsWith("-R") && arg.length > 2)) {
+      continue;
+    }
+    rest.push(arg);
   }
-  return out;
+  if (rest[0] !== "pr") {
+    return false;
+  }
+  if (rest[1] !== "create" && rest[1] !== "new") {
+    return false;
+  }
+  return !rest.slice(2).some(blocksCreate);
 }
 
 function isAssignment(token: string): boolean {
@@ -165,12 +130,7 @@ function commandName(token: string): string {
 }
 
 function blocksCreate(token: string): boolean {
-  if (
-    token === "-h" ||
-    token === "--help" ||
-    token === "--dry-run" ||
-    token === "--web"
-  ) {
+  if (token === "--help" || token === "--dry-run" || token === "--web") {
     return true;
   }
   if (
@@ -180,12 +140,14 @@ function blocksCreate(token: string): boolean {
   ) {
     return true;
   }
-  return false;
+  // Short flags, alone or in a cluster: -h is help, -w opens the browser.
+  return /^-[A-Za-z]*[hw]/.test(token);
 }
 
-function lastOpenedPullRequest(output: string): LinkedWorkItem | null {
+/** The one pull request the output names. Two different ones give null. */
+function onlyOpenedPullRequest(output: string): LinkedWorkItem | null {
   let rest = output;
-  let last: LinkedWorkItem | null = null;
+  let only: LinkedWorkItem | null = null;
   while (rest.length > 0) {
     const found = parseGithubWorkItemUrl(rest);
     if (!found) {
@@ -197,9 +159,17 @@ function lastOpenedPullRequest(output: string): LinkedWorkItem | null {
       break;
     }
     rest = rest.slice(at + needle.length);
-    if (found.kind === "pr") {
-      last = found;
+    if (found.kind !== "pr") {
+      continue;
     }
+    if (
+      only &&
+      (only.number !== found.number ||
+        only.repo.toLowerCase() !== found.repo.toLowerCase())
+    ) {
+      return null;
+    }
+    only = only ?? found;
   }
-  return last;
+  return only;
 }

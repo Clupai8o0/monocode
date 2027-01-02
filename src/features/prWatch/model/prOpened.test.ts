@@ -40,13 +40,25 @@ describe("openedPr", () => {
     }
   });
 
-  it("uses the last pull request url and ignores anything else", () => {
+  it("links only when the output names one pull request", () => {
     expect(
       openedPr(
         "gh pr create --fill",
-        "https://github.com/acme/widgets/pull/3\nhttps://github.com/acme/widgets/pull/12?diff=split",
+        "Creating pull request\nhttps://github.com/acme/widgets/pull/12\nhttps://github.com/Acme/Widgets/pull/12?diff=split",
       ),
     ).toEqual(pr);
+    expect(
+      openedPr(
+        "gh pr create --fill",
+        "https://github.com/acme/widgets/pull/3\nhttps://github.com/acme/widgets/pull/12",
+      ),
+    ).toBeNull();
+    expect(
+      openedPr(
+        'gh pr create --fill && gh pr comment 3 --body "Superseded"',
+        "https://github.com/acme/widgets/pull/12\nhttps://github.com/acme/widgets/pull/3#issuecomment-1",
+      ),
+    ).toBeNull();
     expect(openedPr("gh pr create --fill", "opened nothing")).toBeNull();
     expect(
       openedPr("gh pr create --fill", "https://github.com/acme/widgets/issues/12"),
@@ -58,6 +70,81 @@ describe("openedPr", () => {
   it("ignores other gh commands even when they print a pull request url", () => {
     for (const command of ["gh pr view", "gh pr list", "gh pr checks"]) {
       expect(openedPr(`${command} 12`, output)).toBeNull();
+    }
+  });
+});
+
+describe("openedPr on whole scripts", () => {
+  it("unwraps the shell a command was launched through", () => {
+    expect(openedPr("/bin/zsh -lc 'gh pr create --fill'", output)).toEqual(pr);
+    expect(openedPr('bash -lc "cd repo && gh pr create --fill"', output)).toEqual(pr);
+    expect(openedPr("/bin/zsh -lc 'gh pr view 12'", output)).toBeNull();
+  });
+
+  it("reads past a heredoc body and never takes commands from inside one", () => {
+    const body = [
+      "gh pr create --title x --body \"$(cat <<'EOF'",
+      'Says "hello"; gh pr view 5',
+      "EOF",
+      ')"',
+    ].join("\n");
+    expect(openedPr(body, output)).toEqual(pr);
+    expect(openedPr(`${body} --dry-run`, output)).toBeNull();
+    expect(
+      openedPr(
+        ["cat > n.md <<'EOF'", "gh pr create --fill", "EOF", "gh pr view 12 --json url"].join("\n"),
+        output,
+      ),
+    ).toBeNull();
+    expect(
+      openedPr(["cat > n.md <<-EOF", "\tnotes", "\tEOF", "gh pr create --fill"].join("\n"), output),
+    ).toEqual(pr);
+  });
+
+  it("gives nothing for a script it cannot read to the end", () => {
+    expect(openedPr('gh pr create --title "x', output)).toBeNull();
+    expect(openedPr("gh pr create --body \"$(cat <<'EOF'", output)).toBeNull();
+    expect(openedPr("gh pr create --fill \\", output)).toBeNull();
+    expect(openedPr("case $x in a) gh pr create --fill;; esac", output)).toBeNull();
+  });
+
+  it("follows line continuations, escapes and comments", () => {
+    expect(openedPr("gh pr create \\\n  --fill", output)).toEqual(pr);
+    expect(openedPr("gh pr create \\\n  --dry-run", output)).toBeNull();
+    expect(openedPr('echo "a \\" && gh pr create \\" b"', output)).toBeNull();
+    expect(openedPr("# note; gh pr create --fill", output)).toBeNull();
+    expect(openedPr("git status # then: gh pr create --fill", output)).toBeNull();
+    expect(openedPr("gh pr create --fill # --dry-run", output)).toEqual(pr);
+    expect(openedPr("gh pr create --fill 2>&1", output)).toEqual(pr);
+  });
+
+  it("sees a create behind the usual prefixes and inside a substitution", () => {
+    for (const command of [
+      "command gh pr create --fill",
+      "env GH_PAGER=cat gh pr create --fill",
+      "sudo gh pr create --fill",
+      "(gh pr create --fill)",
+      "URL=$(gh pr create --fill)",
+      'URL="$(gh pr create --fill)"; echo "$URL"',
+      "echo `gh pr create --fill`",
+      "{ gh pr create --fill; }",
+      "if gh pr create --fill; then echo ok; fi",
+      "gh pr create -R acme/widgets --fill",
+      "gh pr -R acme/widgets create --fill",
+      "gh --repo acme/widgets pr create --fill",
+      "gh pr --repo=acme/widgets create --fill",
+    ]) {
+      expect(openedPr(command, output), command).toEqual(pr);
+    }
+    for (const command of [
+      "command -v gh pr create",
+      "gh pr create -w",
+      "gh pr create -fw",
+      "which gh pr create",
+      "gh issue create --fill",
+      "gh pr -R acme/widgets view 12",
+    ]) {
+      expect(openedPr(command, output), command).toBeNull();
     }
   });
 });

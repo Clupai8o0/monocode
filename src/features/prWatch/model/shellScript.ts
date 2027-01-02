@@ -1,0 +1,264 @@
+const UNREADABLE = Symbol("unreadable");
+
+/** Stands in a word for what a substitution printed, which is not known here. */
+const FILLED = "\u0001";
+
+/**
+ * The simple commands a shell script runs, each as its words, or null when the
+ * script cannot be read to its end: an open quote, a heredoc with no end, or a
+ * construct this reader does not know. Command substitutions count as commands.
+ * Heredoc bodies and comments do not. Variables are left as written.
+ */
+export function shellCommands(script: string): string[][] | null {
+  const commands: string[][] = [];
+  const heredocs: Array<{ end: string; tabs: boolean }> = [];
+  let at = 0;
+
+  const fail = (): never => {
+    throw UNREADABLE;
+  };
+
+  /** The word after `<<`: where the heredoc's body ends. */
+  const delimiter = () => {
+    let tabs = false;
+    if (script[at] === "-") {
+      tabs = true;
+      at += 1;
+    }
+    while (script[at] === " " || script[at] === "\t") {
+      at += 1;
+    }
+    let end = "";
+    while (at < script.length) {
+      const ch = script[at]!;
+      if (/[\s;|&()<>]/.test(ch)) {
+        break;
+      }
+      if (ch === "'" || ch === "\"") {
+        const close = script.indexOf(ch, at + 1);
+        if (close < 0) {
+          fail();
+        }
+        end += script.slice(at + 1, close);
+        at = close + 1;
+        continue;
+      }
+      if (ch === "\\") {
+        if (at + 1 >= script.length) {
+          fail();
+        }
+        end += script[at + 1];
+        at += 2;
+        continue;
+      }
+      end += ch;
+      at += 1;
+    }
+    if (end === "") {
+      fail();
+    }
+    return { end, tabs };
+  };
+
+  /** Skips the bodies of the heredocs opened on the line that just ended. */
+  const bodies = () => {
+    while (heredocs.length > 0) {
+      const { end, tabs } = heredocs[0]!;
+      let found = false;
+      while (at < script.length && !found) {
+        const eol = script.indexOf("\n", at);
+        const stop = eol < 0 ? script.length : eol;
+        let line = script.slice(at, stop);
+        if (line.endsWith("\r")) {
+          line = line.slice(0, -1);
+        }
+        if (tabs) {
+          line = line.replace(/^\t+/, "");
+        }
+        at = eol < 0 ? script.length : eol + 1;
+        found = line === end;
+      }
+      if (!found) {
+        fail();
+      }
+      heredocs.shift();
+    }
+  };
+
+  /** The text of a double-quoted string; `at` starts after the opening quote. */
+  const double = (): string => {
+    let text = "";
+    while (at < script.length) {
+      const ch = script[at]!;
+      if (ch === "\"") {
+        at += 1;
+        return text;
+      }
+      if (ch === "\\") {
+        const next = script[at + 1];
+        if (next === undefined) {
+          fail();
+        }
+        at += 2;
+        if (next !== "\n") {
+          text += next;
+        }
+        continue;
+      }
+      if (ch === "`") {
+        at += 1;
+        list("`");
+        text += FILLED;
+        continue;
+      }
+      if (ch === "$" && script[at + 1] === "(") {
+        at += 2;
+        list(")");
+        text += FILLED;
+        continue;
+      }
+      text += ch;
+      at += 1;
+    }
+    return fail();
+  };
+
+  /** Reads commands up to `closer`, or to the end of the script when there is none. */
+  function list(closer: ")" | "`" | undefined): void {
+    let words: string[] = [];
+    let word: string | null = null;
+    const endWord = () => {
+      if (word !== null) {
+        words.push(word);
+        word = null;
+      }
+    };
+    const endCommand = () => {
+      endWord();
+      if (words.length > 0) {
+        commands.push(words);
+      }
+      words = [];
+    };
+    while (at < script.length) {
+      const ch = script[at]!;
+      const next = script[at + 1];
+      if (ch === "\\") {
+        if (next === undefined) {
+          fail();
+        }
+        at += 2;
+        if (next !== "\n") {
+          word = (word ?? "") + next;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        const close = script.indexOf("'", at + 1);
+        if (close < 0) {
+          fail();
+        }
+        word = (word ?? "") + script.slice(at + 1, close);
+        at = close + 1;
+        continue;
+      }
+      if (ch === "\"") {
+        at += 1;
+        word = (word ?? "") + double();
+        continue;
+      }
+      if (ch === "`") {
+        at += 1;
+        if (closer === "`") {
+          endCommand();
+          return;
+        }
+        list("`");
+        word = (word ?? "") + FILLED;
+        continue;
+      }
+      if (ch === "(") {
+        at += 1;
+        if (word === null && words.length === 0) {
+          list(")");
+          continue;
+        }
+        if (word !== null && /[$<>]$/.test(word)) {
+          list(")");
+          word = word.slice(0, -1) + FILLED;
+          continue;
+        }
+        fail();
+      }
+      if (ch === ")") {
+        at += 1;
+        if (closer !== ")") {
+          fail();
+        }
+        endCommand();
+        return;
+      }
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        endWord();
+        at += 1;
+        continue;
+      }
+      if (ch === "\n") {
+        endCommand();
+        at += 1;
+        bodies();
+        continue;
+      }
+      if (ch === ";" || ch === "|") {
+        endCommand();
+        at += 1;
+        continue;
+      }
+      if (ch === "&") {
+        const before = script[at - 1];
+        at += 1;
+        if (before === ">" || before === "<" || next === ">") {
+          word = (word ?? "") + ch;
+        } else {
+          endCommand();
+        }
+        continue;
+      }
+      if (ch === "#" && word === null) {
+        const eol = script.indexOf("\n", at);
+        at = eol < 0 ? script.length : eol;
+        continue;
+      }
+      if (ch === "<" && next === "<") {
+        if (script[at + 2] === "<") {
+          word = (word ?? "") + "<<<";
+          at += 3;
+          continue;
+        }
+        endWord();
+        at += 2;
+        heredocs.push(delimiter());
+        continue;
+      }
+      word = (word ?? "") + ch;
+      at += 1;
+    }
+    if (closer) {
+      fail();
+    }
+    endCommand();
+  }
+
+  try {
+    list(undefined);
+  } catch (error) {
+    if (error === UNREADABLE) {
+      return null;
+    }
+    throw error;
+  }
+  if (heredocs.length > 0) {
+    return null;
+  }
+  return commands;
+}

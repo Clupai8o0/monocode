@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { prWatchCards } from "../data/prWatchApi";
-import { publishPrCards } from "../model/prCards";
+import { startPrCardsRead } from "../model/prCards";
 
 /** Read the pull request cards once, then again whenever the host says they changed. */
 export function usePrCards() {
@@ -9,10 +9,11 @@ export function usePrCards() {
     let cancelled = false;
     let stop: (() => void) | undefined;
     const load = () => {
+      const done = startPrCardsRead();
       void prWatchCards().then(
         (next) => {
           if (!cancelled) {
-            publishPrCards(next);
+            done(next);
           }
         },
         () => {
@@ -30,6 +31,8 @@ export function usePrCards() {
           return;
         }
         stop = unlisten;
+        // A change sent before this was listening is picked up now.
+        load();
       },
       () => undefined,
     );
