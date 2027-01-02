@@ -987,4 +987,21 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
       expect(childKeys()).toEqual([]);
     },
   );
+
+  it("puts the script of an approval request on its call", async () => {
+    const script = "git push\ngh pr view 5";
+    const turn = provider.send(input);
+    await waitPrompt();
+    childListener()(JSON.stringify({ jsonrpc: "2.0", id: 100,
+      method: "session/request_permission", params: {
+        toolCall: { toolCallId: "tool-1", title: "Do work", kind: "execute", rawInput: { command: script } },
+        options: [ { optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" } ],
+      },
+    }));
+    await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested")).toBe(true));
+    expect(events.find((e) => e.type === "tool.updated")).toMatchObject({ command: script });
+    provider.respond("thread", 100, "allow");
+    finishPrompt();
+    await turn;
+  });
 });

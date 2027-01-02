@@ -416,6 +416,48 @@ describe("mapCodexNotification", () => {
     });
   });
 
+  it("keeps the whole shell script, including a launcher and argv", () => {
+    const script = "git push\ngh pr view 5";
+    const wrapped = `/bin/zsh -lc '${script}'`;
+    const cases = [
+      { id: "shell-script-codex", command: script },
+      { id: "shell-script-codex-wrapped", command: wrapped },
+      {
+        id: "shell-script-codex-argv",
+        command: ["/bin/zsh", "-lc", script],
+      },
+    ];
+    for (const item of cases) {
+      const started = mapCodexNotification("item/started", {
+        item: {
+          id: item.id,
+          type: "commandExecution",
+          command: item.command,
+          status: "inProgress",
+        },
+      });
+      const completed = mapCodexNotification("item/completed", {
+        item: {
+          id: item.id,
+          type: "commandExecution",
+          command: item.command,
+          status: "completed",
+        },
+      });
+      expect(started.events[0]).toMatchObject({
+        type: "tool.started",
+        callId: item.id,
+        command: script,
+      });
+      expect(completed.events[0]).toMatchObject({
+        type: "tool.updated",
+        callId: item.id,
+        status: "completed",
+        command: script,
+      });
+    }
+  });
+
   it("recovers the command from the argv a shell launcher sends", () => {
     const mapped = mapCodexNotification("item/started", {
       item: {
@@ -1106,5 +1148,30 @@ describe("mapCodexSubagentSteps", () => {
   it("leaves a settled child's result off its step", () => {
     const steps = subagentBash("completed", "12 passed");
     expect(steps[0]).not.toHaveProperty("detail");
+  });
+
+  it("quotes an argv command that has no launcher", () => {
+    const mapped = mapCodexNotification("item/started", {
+      item: {
+        id: "argv-codex",
+        type: "commandExecution",
+        command: ["git", "commit", "-m", "then; gh pr create"],
+        status: "inProgress",
+      },
+    });
+    expect(mapped.events[0]).toMatchObject({
+      command: "git commit -m 'then; gh pr create'",
+    });
+  });
+
+  it.each([
+    { commandActions: [{ type: "unknown", command: "gh pr create" }] },
+    { command: ["git", 1, "push"] },
+  ])("titles but gives no command to an item without a whole script", (fields) => {
+    const mapped = mapCodexNotification("item/started", {
+      item: { id: "partial-codex", type: "commandExecution", status: "inProgress", ...fields },
+    });
+    expect(mapped.events[0]).toMatchObject({ type: "tool.started", title: expect.any(String) });
+    expect(mapped.events[0]).not.toHaveProperty("command");
   });
 });

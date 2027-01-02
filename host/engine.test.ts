@@ -3112,3 +3112,24 @@ describe("headless session ownership", () => {
     ).toThrow();
   });
 });
+
+describe("the command on tool events", () => {
+  it("stores and serves no shell command with an event", async () => {
+    const { engine, store, turns, id } = setup();
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Start" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const { revision } = store.session(id);
+    const started = { type: "tool.started", callId: "cmd", title: "git push", kind: "execute", command: "git push\ngh pr view 5" } as const;
+    const updated = { type: "tool.updated", callId: "cmd", status: "completed", command: "git push" } as const;
+    turns[0].input.onEvent(started);
+    turns[0].input.onEvent(updated);
+    const served = () => (store.events(id, revision).events ?? []).flatMap((row) => {
+      const batch = (row as { event: { type: string; events?: { type: string }[] } }).event;
+      return (batch.events ?? []).filter((event) => event.type.startsWith("tool."));
+    });
+    await vi.waitFor(() => expect(served()).toHaveLength(2));
+    const { command: _started, ...expectedStarted } = started;
+    const { command: _updated, ...expectedUpdated } = updated;
+    expect(served()).toEqual([expectedStarted, expectedUpdated]);
+  });
+});

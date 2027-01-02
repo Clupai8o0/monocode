@@ -194,4 +194,67 @@ describe("Pi live session", () => {
     ]);
     await stopPiSession("pi-caveman");
   });
+
+  it("keeps the whole shell script on the call and its completion", async () => {
+    const events: HarnessEvent[] = [];
+    const script = "git push\ngh pr view 5";
+    await compactPiContext({
+      sessionId: "pi-shell-script",
+      cwd: "/repo",
+      model: "pi:default",
+      runtimeMode: "supervised",
+      onEvent: (event) => events.push(event),
+    });
+    const frame = mocks.frames[0]!;
+    frame({
+      type: "tool_execution_start",
+      toolCallId: "shell-script-pi",
+      toolName: "bash",
+      args: { command: script },
+    });
+    frame({
+      type: "tool_execution_end",
+      toolCallId: "shell-script-pi",
+      result: { content: [{ type: "text", text: "ok" }] },
+      isError: false,
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.started",
+        callId: "shell-script-pi",
+        title: "git push",
+        command: script,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        callId: "shell-script-pi",
+        status: "completed",
+        command: script,
+      }),
+    );
+    await stopPiSession("pi-shell-script");
+  });
+
+  it("puts no command on a tool that merely sounds like a shell", async () => {
+    const events: HarnessEvent[] = [];
+    await compactPiContext({
+      sessionId: "pi-not-shell",
+      cwd: "/repo",
+      model: "pi:default",
+      runtimeMode: "supervised",
+      onEvent: (event) => events.push(event),
+    });
+    mocks.frames.at(-1)!({
+      type: "tool_execution_start",
+      toolCallId: "not-shell-pi",
+      toolName: "mcp__redis__run_command",
+      args: { command: "git push" },
+    });
+    const started = events.find((event) => event.type === "tool.started");
+    expect(started).toBeDefined();
+    expect(started).not.toHaveProperty("command");
+    await stopPiSession("pi-not-shell");
+  });
 });

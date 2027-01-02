@@ -64,7 +64,9 @@ import {
   composeToolTitle,
   extractShellCommand,
   extractSkillName,
+  extractShellScript,
 } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
 import { streamTextDelta } from "../../core/streamText";
 import type {
   ApprovalDecision,
@@ -1189,13 +1191,14 @@ async function handleEvent(
               state: { input: { path: patterns[0], pattern: patterns[0] } },
             })
           : undefined);
+      const rawCommand =
+        extractShellCommand(metadata.input) ??
+        (permission === "bash" ? patterns[0] : undefined);
       const title =
         composeToolTitle({
           kind,
           title: permissionTitle(permission, patterns),
-          command:
-            extractShellCommand(metadata.input) ??
-            (permission === "bash" ? patterns[0] : undefined),
+          command: rawCommand,
           skill: extractSkillName(metadata.input),
           path: preview?.path,
           query: preview?.query,
@@ -1225,6 +1228,11 @@ async function handleEvent(
           title,
           kind,
           preview,
+          ...openCodeShellFields(
+            kind,
+            permission,
+            metadata.input,
+          ),
         });
       }
       live.onEvent({
@@ -1384,6 +1392,18 @@ function emitAssistantText(live: Live, part: OpenCodePart): void {
   if (mapped) live.onEvent(mapped);
 }
 
+/** `command` only for OpenCode's own shell tool, named `shell` in v2. */
+function openCodeShellFields(
+  kind: string,
+  tool: string,
+  input: unknown,
+) {
+  if (tool !== "bash" && tool !== "shell") {
+    return {};
+  }
+  return shellEventFields(kind, tool, extractShellScript(input));
+}
+
 function emitTool(live: Live, part: OpenCodePart): void {
   const callId = part.callID ?? part.id;
   const tool = part.tool ?? "tool";
@@ -1414,21 +1434,19 @@ function emitTool(live: Live, part: OpenCodePart): void {
       kind,
       status: "pending",
       preview,
+      ...openCodeShellFields(kind, tool, state.input),
     });
     if (kind === "agent") trackSubagentRow(live, callId, part);
     return;
   }
+  const mappedStatus =
+    status === "error" ? "failed" : status === "completed" ? "completed" : status;
   live.onEvent({
-    type: status === "pending" ? "tool.started" : "tool.updated",
+    type: "tool.updated",
     callId,
     title,
     kind,
-    status:
-      status === "error"
-        ? "failed"
-        : status === "completed"
-          ? "completed"
-          : status,
+    status: mappedStatus,
     detail:
       detail ??
       (status === "error"
@@ -1437,6 +1455,7 @@ function emitTool(live: Live, part: OpenCodePart): void {
           : "Tool failed."
         : undefined),
     preview,
+    ...openCodeShellFields(kind, tool, state.input),
   });
   // Bind after creating the parent block: replayed steps need an owner.
   if (kind === "agent") trackSubagentRow(live, callId, part);

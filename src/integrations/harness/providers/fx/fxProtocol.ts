@@ -9,9 +9,12 @@ import {
   extractShellCommand,
   extractSkillName,
   extractToolPreview,
+  extractShellScript,
 } from "../../core/preview";
 import { fxToolInfo, fxToolVerb } from "./fxTool";
 import { acpAgentInfo } from "../../core/acpSubagents";
+import { shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 
 export type FxModeId = "ask" | "code";
 
@@ -205,19 +208,22 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
     const preview = fx.resolved
       ? fx.preview
       : (fx.preview ?? extractToolPreview(update, tool));
+    const rawTitle = fx.title ?? toolLabel(update) ?? toolLabel(tool);
+    const inputs = [
+      update.rawInput,
+      tool.rawInput,
+      update.raw_input,
+      tool.raw_input,
+      update.input,
+      tool.input,
+      update,
+    ];
+    const reported = reportedCommand(update, tool);
     const title =
       composeToolTitle({
         kind: toolKind,
-        title: fx.title ?? toolLabel(update) ?? toolLabel(tool),
-        command: extractShellCommand(
-          update.rawInput,
-          tool.rawInput,
-          update.raw_input,
-          tool.raw_input,
-          update.input,
-          tool.input,
-          update,
-        ),
+        title: rawTitle,
+        command: extractShellCommand(...inputs),
         skill: extractSkillName(
           update.rawInput,
           tool.rawInput,
@@ -239,10 +245,14 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
               tool.input,
           ),
         previewKind: preview?.kind,
-      }) ||
-      fx.title ||
-      toolLabel(update) ||
-      toolLabel(tool);
+      }) || rawTitle;
+    const agent = acpAgentInfo(update, tool, toolKind, title);
+    // fx names a shell call by `command_result` and often omits `kind`.
+    const shellKind = agent
+      ? agent.kind
+      : reported && (!toolKind || toolKind === "other")
+        ? "execute"
+        : toolKind;
     return [
       {
         type: "tool.updated",
@@ -252,7 +262,12 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         status,
         detail: cap(fx.detail ?? "") || toolDetail(update, tool),
         preview,
-        ...acpAgentInfo(update, tool, toolKind, title),
+        ...agent,
+        ...shellEventFields(
+          shellKind,
+          rawTitle,
+          reported ? shellCommandOf(reported) : extractShellScript(...inputs),
+        ),
       },
     ];
   }
@@ -606,6 +621,18 @@ function planEvent(update: Record<string, unknown>): HarnessEvent | null {
     return { type: "plan", text: update.text };
   }
   return null;
+}
+
+function reportedCommand(
+  update: Record<string, unknown>,
+  tool: Record<string, unknown>,
+): string | undefined {
+  const rec =
+    asRecord(update.command_result) ??
+    asRecord(update.commandResult) ??
+    asRecord(tool.command_result) ??
+    asRecord(tool.commandResult);
+  return rec ? stringField(rec, "command") : undefined;
 }
 
 function toolLabel(rec: Record<string, unknown>): string | undefined {

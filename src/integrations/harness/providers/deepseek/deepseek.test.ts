@@ -211,4 +211,27 @@ describe("DeepSeek session", () => {
     await turn;
     await flush();
   });
+
+  it("puts the script of an approval request on its call", async () => {
+    const events: HarnessEvent[] = [];
+    const script = "git push\ngh pr view 5";
+    const turn = deepseek.sendDeepSeekTurn(input(events));
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    wire.line(JSON.stringify({
+      jsonrpc: "2.0", id: 95, method: "session/request_permission",
+      params: {
+        sessionId: "new",
+        toolCall: { toolCallId: "t", title: "bash", kind: "other", rawInput: { command: script } },
+        options: [
+          { optionId: "allow", kind: "allow_once", name: "Allow" },
+          { optionId: "reject", kind: "reject_once", name: "Reject" },
+        ],
+      },
+    }));
+    await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested")).toBe(true));
+    expect(events.find((e) => e.type === "tool.updated")).toMatchObject({ command: script });
+    deepseek.respondDeepSeekApproval("s", 95, "deny");
+    finish(prompts()[0].id);
+    await turn;
+  });
 });

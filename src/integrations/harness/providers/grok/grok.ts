@@ -2,6 +2,7 @@ import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnS
 import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
+import { permissionScript, shellEventFields } from "../../core/shellCommand";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
 import {
@@ -643,6 +644,11 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       title: request.title,
       kind: request.kind,
       preview: request.preview,
+      ...shellEventFields(
+        request.kind,
+        request.title,
+        permissionScript(params),
+      ),
     });
   }
 

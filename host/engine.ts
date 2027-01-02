@@ -462,6 +462,15 @@ function continuable(value: HostSession): boolean {
   return begun && !blocks[start].compaction && resumable(value);
 }
 
+/** A tool's script is only read live: it is never stored or sent to a device. */
+function withoutCommand(event: HarnessEvent): HarnessEvent {
+  if (event.type !== "tool.started" && event.type !== "tool.updated") {
+    return event;
+  }
+  const { command: _, ...rest } = event;
+  return rest;
+}
+
 export class HostEngine {
   readonly control: EngineControl;
   readonly secrets = new SecretResolver();
@@ -1993,7 +2002,7 @@ export class HostEngine {
     }
     live.value = { ...live.value, session };
     this.control.observe(id, event);
-    live.events.push(event);
+    live.events.push(withoutCommand(event));
     if (!BATCHED.has(event.type))
       this.scheduledFlush(id, live.provider);
     else

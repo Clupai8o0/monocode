@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   formatShellIntent,
   inferShellIntent,
+  shellCommandOf,
+  strictUnwrapShell,
   unwrapShellCommand,
 } from "./shellIntent";
 
@@ -179,6 +181,70 @@ describe("formatShellIntent", () => {
         "src/app.ts",
       ),
     ).toBe("Read src/app.ts");
+  });
+});
+
+describe("shellCommandOf", () => {
+  const script = "git push\ngh pr view 5";
+
+  it("unwraps a launcher and drops empty input", () => {
+    expect(shellCommandOf(undefined)).toBeUndefined();
+    expect(shellCommandOf("")).toBeUndefined();
+    expect(shellCommandOf("   ")).toBeUndefined();
+    expect(shellCommandOf(`/bin/zsh -lc '${script}'`)).toBe(script);
+    expect(shellCommandOf(script)).toBe(script);
+  });
+
+  it.each([
+    [`/bin/zsh -lc 'cd x && gh pr create --fill'`, "cd x && gh pr create --fill"],
+    [`bash ./wrap.sh -c "gh pr create"`, undefined],
+    [`bash scripts/build.sh && git -C /repo push && gh pr create`, undefined],
+    [`sh scripts/x.sh; grep -c foo file; gh pr create`, undefined],
+    [`bash -c 'echo hi' && gh pr create --fill`, undefined],
+    [`bash -c 'echo hi'\ngh pr create --fill`, undefined],
+    [`bash -lc "echo \\"a b\\""`, `echo "a b"`],
+    [`env FOO=1 bash -lc 'x'`, undefined],
+    [`bash -l -c gh`, "gh"],
+    [`bash -c 'x' name`, undefined],
+    [`bash -c -l 'x'`, undefined],
+    [`"/bin/bash" -lc "sh -c 'gh pr view'"`, "gh pr view"],
+  ])("strictly unwraps a launcher: %s", (input, script) => {
+    expect(strictUnwrapShell(input)).toBe(script ?? input);
+    expect(shellCommandOf(input)).toBe(script ?? input);
+  });
+
+  it.each([
+    [`/bin/zsh -lc 'gh pr create --body "it'"'"'s done"'`, `gh pr create --body "it's done"`],
+    [`/bin/zsh -lc 'gh pr create --body "it'\\''s done"'`, `gh pr create --body "it's done"`],
+    [`bash -c gh\\ pr' view'`, "gh pr view"],
+    [`bash -c "echo \\$HOME \\\`id\\\` \\\\ \\n"`, "echo $HOME `id` \\ \\n"],
+  ])("joins a script quoted in adjacent pieces: %s", (input, script) => {
+    expect(shellCommandOf(input)).toBe(script);
+  });
+
+  it.each([
+    `bash -c 'gh pr'"'"' view' name`,
+    `bash -c "gh pr create --title $TITLE"`,
+    `bash -c 'gh '"\`id\`"`,
+  ])("leaves the whole string when it is not one literal script: %s", (input) => {
+    expect(shellCommandOf(input)).toBe(input);
+  });
+
+  it("keeps an argv launcher's script and quotes every other argv", () => {
+    expect(shellCommandOf(["/bin/zsh", "-lc", script])).toBe(script);
+    expect(shellCommandOf(["bash", "-c", "sh -c 'gh pr view'"])).toBe("gh pr view");
+    expect(shellCommandOf(["git", "commit", "-m", "then; gh pr create"]))
+      .toBe("git commit -m 'then; gh pr create'");
+    expect(shellCommandOf(["echo", "it's", ""])).toBe(`echo 'it'\\''s' ''`);
+    expect(shellCommandOf(["bash", "x.sh", "-c", "gh pr create"]))
+      .toBe("bash x.sh -c 'gh pr create'");
+    expect(shellCommandOf([])).toBeUndefined();
+  });
+
+  it("gives no command at all for a script longer than 20,000 characters", () => {
+    expect(shellCommandOf("a".repeat(20_000))).toBe("a".repeat(20_000));
+    expect(shellCommandOf("a".repeat(20_001))).toBeUndefined();
+    expect(shellCommandOf(["bash", "-c", "a".repeat(20_001)])).toBeUndefined();
   });
 });
 

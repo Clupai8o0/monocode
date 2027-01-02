@@ -257,4 +257,49 @@ describe("fx live turn sequence", () => {
     expect(turn1Events.some((e) => e.type === "session.ended")).toBe(false);
     await stopFxSession("t2");
   });
+
+  it("puts the script of a permission request on its call", async () => {
+    const events: HarnessEvent[] = [];
+    const script = "git push\ngh pr view 5";
+    const turn = sendFxTurn({
+      sessionId: "t-script",
+      cwd: "/repo",
+      model: "fx:zai/glm-5.2",
+      modelSettings: {},
+      runtimeMode: "supervised",
+      text: "hey",
+      attachments: [],
+      onEvent: (e: HarnessEvent) => events.push(e),
+    } as never);
+    const sentMethod = (method: string) => parse().find((m) => m.method === method);
+    await waitFor(() => !!sentMethod("initialize"), "initialize");
+    reply(sentMethod("initialize")!.id, { protocolVersion: 1 });
+    await waitFor(() => !!sentMethod("session/new"), "session/new");
+    reply(sentMethod("session/new")!.id, {
+      sessionId: "S1",
+      configOptions: [
+        { id: "provider", category: "model", currentValue: "gateway" },
+        { id: "model", category: "model", currentValue: "zai/glm-5.2" },
+        { id: "mode", category: "mode", currentValue: "ask" },
+      ],
+    });
+    await waitFor(() => !!sentMethod("session/set_mode"), "set_mode");
+    reply(sentMethod("session/set_mode")!.id, {});
+    await waitFor(() => !!sentMethod("session/prompt"), "prompt");
+    onLine!(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/request_permission",
+      params: {
+        sessionId: "S1",
+        toolCall: { toolCallId: "call_s", title: "Run", kind: "execute", rawInput: { command: script } },
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    }));
+    await waitFor(() => events.some((e) => e.type === "tool.updated"), "tool.updated");
+    expect(events.find((e) => e.type === "tool.updated")).toMatchObject({ command: script });
+    reply(sentMethod("session/prompt")!.id, { stopReason: "end_turn" });
+    await turn;
+    await stopFxSession("t-script");
+  });
 });

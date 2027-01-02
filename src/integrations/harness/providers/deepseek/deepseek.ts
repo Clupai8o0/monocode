@@ -4,6 +4,7 @@ import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
 import { AcpSubagents } from "../../core/acpSubagents";
+import { permissionScript, shellEventFields } from "../../core/shellCommand";
 import {
   killChild,
   resolveDeepSeekBinary,
@@ -522,6 +523,11 @@ async function handlePermission(
       title: request.title,
       kind: request.kind,
       preview: request.preview,
+      ...shellEventFields(
+        request.kind,
+        request.title,
+        permissionScript(params),
+      ),
     });
   }
 

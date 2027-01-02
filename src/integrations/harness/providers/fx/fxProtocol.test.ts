@@ -313,6 +313,37 @@ describe("fx protocol", () => {
     });
   });
 
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const [started] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "shell-script-fx",
+        kind: "execute",
+        status: "in_progress",
+        command_result: { command: script },
+      },
+    });
+    const [completed] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "shell-script-fx",
+        kind: "execute",
+        status: "completed",
+      },
+    });
+    expect(started).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+    expect(completed).not.toHaveProperty("command");
+  });
+
   it("labels a shell call with the command from fx's command_result", () => {
     const [event] = eventsFromAcpUpdate({
       update: {
@@ -389,5 +420,42 @@ describe("fx protocol", () => {
       title: "Edit app.ts",
       preview: { kind: "write", path: "app.ts", fileName: "app.ts" },
     });
+  });
+
+  it.each([
+    { title: "Edit", rawInput: { command: "create", path: "a.ts" } },
+    { title: "redis: eval", rawInput: { command: "return 1" } },
+  ])("puts no command on $title when fx names no shell", (call) => {
+    const [event] = eventsFromAcpUpdate({
+      update: { sessionUpdate: "tool_call", toolCallId: "not-shell-fx", ...call },
+    });
+    expect(event).not.toHaveProperty("command");
+  });
+
+  it.each([
+    ["find", "Shell"],
+    ["bash: x", "x"],
+  ])("titles a reported %s as before", (command, title) => {
+    const [event] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "title-fx",
+        kind: "execute",
+        command_result: { command },
+      },
+    });
+    expect(event).toMatchObject({ title, command });
+  });
+
+  it("puts no command on a read", () => {
+    const [event] = eventsFromAcpUpdate({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "read-fx",
+        kind: "read",
+        rawInput: { path: "a.ts" },
+      },
+    });
+    expect(event).not.toHaveProperty("command");
   });
 });

@@ -4,6 +4,7 @@ import {
   formatShellIntent,
   inferShellIntent,
   rewriteReadableTitle,
+  shellCommandOf,
   unwrapShellCommand,
 } from "./shellIntent";
 
@@ -235,6 +236,22 @@ export function extractShellCommand(...values: unknown[]): string | undefined {
     for (const key of ["command", "cmd", "script"]) {
       const found = commandField(raw[key]);
       if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * `command` for a tool event, from the same fields as `extractShellCommand`.
+ * An argv is read as argv, not as words joined by spaces.
+ */
+export function extractShellScript(...values: unknown[]): string | undefined {
+  for (const raw of inputRecords(...values)) {
+    for (const key of ["command", "cmd", "script"]) {
+      const value = raw[key];
+      if (commandField(value)) {
+        return shellCommandOf(value as string | string[]);
+      }
     }
   }
   return undefined;

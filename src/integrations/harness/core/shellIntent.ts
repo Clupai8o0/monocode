@@ -53,6 +53,104 @@ export function inferShellIntent(command: string): ShellIntent | undefined {
   );
 }
 
+/** A longer script gets no command: a cut one could mean something else. */
+const MAX_EVENT_COMMAND_CHARS = 20_000;
+
+const POSIX_LAUNCHERS = new Set(["sh", "bash", "zsh", "dash"]);
+
+/** A launcher's flags are short ones, and the last one takes the script. */
+const LAUNCHER_FLAG = /^-[a-z]+$/;
+
+/*
+ * The pieces of one literal shell word. Each alternative starts differently, so
+ * a failed match stays linear. A `$` or backtick left live in double quotes
+ * would be expanded by the launcher's shell, so it matches nothing.
+ */
+const BARE_CHAR = `[^\\s'"\\\\;&|<>()\`$]`;
+const SINGLE_QUOTED = `'[^']*'`;
+const DOUBLE_QUOTED = `"(?:[^"\\\\$\`]|\\\\[\\s\\S])*"`;
+const ESCAPED_CHAR = `\\\\[^\\n]`;
+const WORD = `(?!#)(?:${BARE_CHAR}|${SINGLE_QUOTED}|${DOUBLE_QUOTED}|${ESCAPED_CHAR})+`;
+const STRICT_LAUNCHER = new RegExp(
+  `^(${WORD})((?:[ \\t]+-[a-z]+)+)[ \\t]+(${WORD})$`,
+);
+
+function isLauncher(executable: string, flags: readonly string[]): boolean {
+  return (
+    POSIX_LAUNCHERS.has(binName(executable)) &&
+    flags.every((flag) => LAUNCHER_FLAG.test(flag)) &&
+    !!flags[flags.length - 1]?.includes("c")
+  );
+}
+
+/** What the shell passes on for a word `WORD` matched. */
+function unquote(word: string): string {
+  return word.replace(
+    /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g,
+    (_, single?: string, double?: string, escaped?: string) =>
+      single ??
+      // In double quotes a backslash only escapes these.
+      double?.replace(/\\([$`"\\\n])/g, (_match, c) => (c === "\n" ? "" : c)) ??
+      escaped ??
+      "",
+  );
+}
+
+/**
+ * Unwraps a POSIX launcher only when the whole string is one: the shell, its
+ * flags and exactly one script. Anything else is returned unchanged, so a
+ * command is never replaced by a part of itself.
+ */
+export function strictUnwrapShell(command: string): string {
+  let current = command;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const match = STRICT_LAUNCHER.exec(current.trim());
+    if (!match) {
+      break;
+    }
+    const [, executable, flags, script] = match;
+    if (!isLauncher(unquote(executable), flags.trim().split(/[ \t]+/))) {
+      break;
+    }
+    current = unquote(script);
+  }
+  return current;
+}
+
+function quoteArg(arg: string): string {
+  return /^[A-Za-z0-9_\-./:=@%+,]+$/.test(arg)
+    ? arg
+    : `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function argvScript(argv: readonly string[]): string {
+  const script = argv[argv.length - 1];
+  if (argv.length >= 3 && isLauncher(argv[0], argv.slice(1, -1))) {
+    return strictUnwrapShell(script);
+  }
+  return argv.map(quoteArg).join(" ");
+}
+
+/**
+ * The shell script a live tool event should carry, from a command string or an
+ * argv. The whole script, or absent when it is empty or longer than 20,000
+ * characters.
+ */
+export function shellCommandOf(
+  raw: string | readonly string[] | undefined,
+): string | undefined {
+  if (raw == null || raw.length === 0) {
+    return undefined;
+  }
+  const script = (
+    typeof raw === "string" ? strictUnwrapShell(raw.trim()) : argvScript(raw)
+  ).trim();
+  if (!script || script.length > MAX_EVENT_COMMAND_CHARS) {
+    return undefined;
+  }
+  return script;
+}
+
 /**
  * Codex may expose a command through the argv used to launch the user's shell,
  * for example `/bin/zsh -lc "cat package.json"` or

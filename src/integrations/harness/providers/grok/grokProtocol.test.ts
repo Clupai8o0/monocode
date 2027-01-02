@@ -201,6 +201,34 @@ describe("grok protocol", () => {
     });
   });
 
+  it("puts the whole shell script on the call, and remembers nothing for its completion", () => {
+    const script = "git push\ngh pr view 5";
+    const started = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "shell-script-grok",
+      kind: "execute",
+      title: "Bash",
+      status: "in_progress",
+      rawInput: { command: script },
+    });
+    const completed = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "shell-script-grok",
+      kind: "execute",
+      status: "completed",
+    });
+    expect(started[0]).toMatchObject({
+      type: "tool.updated",
+      title: "git push",
+      command: script,
+    });
+    expect(completed[0]).toMatchObject({
+      type: "tool.updated",
+      status: "completed",
+    });
+    expect(completed[0]).not.toHaveProperty("command");
+  });
+
   it("maps turn_completed usage onto the context meter", () => {
     expect(
       eventsFromAcpUpdate({
@@ -354,5 +382,39 @@ describe("grok protocol", () => {
 
   it("extracts plan text from exit_plan_mode", () => {
     expect(planFromExitPlan({ planContent: "Ship it" })).toBe("Ship it");
+  });
+
+  it("quotes an argv command so its words keep their meaning", () => {
+    const [event] = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "argv-grok",
+      kind: "execute",
+      title: "Bash",
+      rawInput: { command: ["git", "commit", "-m", "then; gh pr create"] },
+    });
+    expect(event).toMatchObject({ command: "git commit -m 'then; gh pr create'" });
+  });
+
+  it("puts no command on a tool that is not a shell", () => {
+    const [event] = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "edit-grok",
+      kind: "edit",
+      title: "Edit",
+      rawInput: { command: "create", path: "a.ts" },
+    });
+    expect(event).not.toHaveProperty("command");
+  });
+
+  it("puts no command on a tool whose title only starts like a shell's", () => {
+    const [event] = eventsFromAcpUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "query-grok",
+      kind: "other",
+      title: "Run query",
+      rawInput: { command: "select 1" },
+    });
+    expect(event).toBeDefined();
+    expect(event).not.toHaveProperty("command");
   });
 });

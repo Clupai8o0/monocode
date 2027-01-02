@@ -9,8 +9,10 @@ import {
   extractShellCommand,
   extractSkillName,
   extractToolPreview,
+  extractShellScript,
 } from "../../core/preview";
 import { acpAgentInfo } from "../../core/acpSubagents";
+import { shellEventFields } from "../../core/shellCommand";
 
 export type AntigravityModeId = "default" | "auto_edit" | "yolo";
 
@@ -185,19 +187,21 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
     const status = stringField(update, "status") ?? stringField(tool, "status");
     const toolKind = stringField(update, "kind") ?? stringField(tool, "kind");
     const preview = extractToolPreview(update, tool);
+    const rawTitle = toolLabel(update) ?? toolLabel(tool);
+    const rawCommand = extractShellCommand(
+      update.rawInput,
+      tool.rawInput,
+      update.raw_input,
+      tool.raw_input,
+      update.input,
+      tool.input,
+      update,
+    );
     const title =
       composeToolTitle({
         kind: toolKind,
-        title: toolLabel(update) ?? toolLabel(tool),
-        command: extractShellCommand(
-          update.rawInput,
-          tool.rawInput,
-          update.raw_input,
-          tool.raw_input,
-          update.input,
-          tool.input,
-          update,
-        ),
+        title: rawTitle,
+        command: rawCommand,
         skill: extractSkillName(
           update.rawInput,
           tool.rawInput,
@@ -219,9 +223,8 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
               tool.input,
           ),
         previewKind: preview?.kind,
-      }) ||
-      toolLabel(update) ||
-      toolLabel(tool);
+      }) || rawTitle;
+    const agent = acpAgentInfo(update, tool, toolKind, title);
     return [
       {
         type: "tool.updated",
@@ -231,7 +234,20 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
         status,
         detail: toolDetail(update, tool),
         preview,
-        ...acpAgentInfo(update, tool, toolKind, title),
+        ...agent,
+        ...shellEventFields(
+          agent?.kind ?? toolKind,
+          rawTitle,
+          extractShellScript(
+            update.rawInput,
+            tool.rawInput,
+            update.raw_input,
+            tool.raw_input,
+            update.input,
+            tool.input,
+            update,
+          ),
+        ),
       },
     ];
   }

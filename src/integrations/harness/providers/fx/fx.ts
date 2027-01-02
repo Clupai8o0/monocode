@@ -1,6 +1,8 @@
 import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
+import { permissionScript, shellEventFields } from "../../core/shellCommand";
+import { shellCommandOf } from "../../core/shellIntent";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
 import {
@@ -10,6 +12,7 @@ import {
   watchChild,
 } from "../../core/child";
 import {
+  asRecord,
   autoPermissionOption,
   eventsFromAcpUpdate,
   extractModelConfigId,
@@ -18,6 +21,7 @@ import {
   permissionOptionId,
   permissionRequestFromAcp,
   readConfigOptions,
+  stringField,
   resolveSettingConfigId,
   sessionIdFromResult,
   type SessionConfigOption,
@@ -571,15 +575,30 @@ async function handleRequest(
  * us is answered immediately. We never park a turn on an approval — that is
  * what left sessions stuck on "Working…" with an empty transcript.
  */
+function fxPermissionScript(params: unknown): string | undefined {
+  const rec = asRecord(params);
+  const tool = asRecord(rec?.toolCall) ?? asRecord(rec?.tool_call) ?? rec;
+  const reported =
+    asRecord(tool?.command_result) ?? asRecord(tool?.commandResult);
+  return reported ? stringField(reported, "command") : undefined;
+}
+
 async function handlePermission(live: Live, id: number, params: unknown) {
   const request = permissionRequestFromAcp(params);
   if (request.callId) {
+    const reported = shellCommandOf(fxPermissionScript(params));
+    const script = reported ?? permissionScript(params);
+    const shellKind =
+      reported && (!request.kind || request.kind === "other")
+        ? "execute"
+        : request.kind;
     live.onEvent({
       type: "tool.updated",
       callId: request.callId,
       title: request.title,
       kind: request.kind,
       preview: request.preview,
+      ...shellEventFields(shellKind, request.title, script),
     });
   }
   const optionId = live.planning

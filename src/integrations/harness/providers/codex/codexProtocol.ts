@@ -20,7 +20,8 @@ import {
   extractToolPreview,
   formatAgentType,
 } from "../../core/preview";
-import { formatShellIntent, inferShellIntent } from "../../core/shellIntent";
+import { shellEventFields } from "../../core/shellCommand";
+import { formatShellIntent, inferShellIntent, shellCommandOf } from "../../core/shellIntent";
 import { streamTextDelta } from "../../core/streamText";
 import type { HarnessEvent } from "../../core/types";
 
@@ -794,11 +795,20 @@ function mapToolItem(
 
   if (itemType === "commandExecution") {
     const command = codexCommandText(item) ?? "Shell";
+    // Only the item's own command: a parsed action can be one part of a script.
+    const own = item.command;
+    const script = shellCommandOf(
+      typeof own === "string" ||
+        (Array.isArray(own) && own.every((part) => typeof part === "string"))
+        ? own
+        : undefined,
+    );
     const status = mapItemStatus(stringField(item, "status"), completed);
     const output =
       stringField(item, "aggregatedOutput") ?? stringField(item, "output");
     const presentation = codexCommandPresentation(item, command);
     const eventType = completed ? "tool.updated" : "tool.started";
+    const fields = shellEventFields("execute", command, script);
     if (eventType === "tool.started") {
       return {
         type: "tool.started",
@@ -807,6 +817,7 @@ function mapToolItem(
         kind: "execute",
         status,
         preview: presentation.preview,
+        ...fields,
       };
     }
     return {
@@ -817,6 +828,7 @@ function mapToolItem(
       status,
       ...(output ? { detail: output } : {}),
       preview: presentation.preview,
+      ...fields,
     };
   }
 

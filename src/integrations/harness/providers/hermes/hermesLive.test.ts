@@ -385,4 +385,105 @@ describe("Hermes live ACP sequence", () => {
     expect(settled).toBe(true);
     await stopHermesSession("hermes-live-background");
   });
+
+  async function promptedTurn(sessionId: string, events: HarnessEvent[]) {
+    const turn = sendHermesTurn({
+      sessionId,
+      cwd: "/repo",
+      model: "hermes:nous:hermes-4",
+      runtimeMode: "supervised",
+      text: "run git",
+      attachments: [],
+      onEvent: (event) => events.push(event),
+    });
+    await initialize();
+    await newSession();
+    await waitFor(
+      () => parse().some((message) => message.method === "session/set_mode"),
+      "session/set_mode",
+    );
+    reply(parse().find((message) => message.method === "session/set_mode")!.id, {});
+    await waitFor(
+      () => parse().some((message) => message.method === "session/prompt"),
+      "session/prompt",
+    );
+    const promptId = parse().find((message) => message.method === "session/prompt")!.id;
+    return { turn, promptId };
+  }
+
+  function update(value: object) {
+    onLine!(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "hermes-session-1", update: value },
+    }));
+  }
+
+  it("puts the whole shell script on the call, and remembers nothing for its completion", async () => {
+    const events: HarnessEvent[] = [];
+    const script = "git push\ngh pr view 5";
+    const { turn, promptId } = await promptedTurn("hermes-live-script", events);
+    update({
+      sessionUpdate: "tool_call",
+      toolCallId: "shell-script-hermes",
+      kind: "execute",
+      title: "Bash",
+      status: "in_progress",
+      rawInput: { command: script },
+    });
+    update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "shell-script-hermes",
+      kind: "execute",
+      status: "completed",
+    });
+    update({
+      sessionUpdate: "tool_call",
+      toolCallId: "edit-hermes",
+      kind: "edit",
+      title: "Edit",
+      rawInput: { command: "create", path: "a.ts" },
+    });
+    const of = (id: string) => events.filter((event) =>
+      (event.type === "tool.started" || event.type === "tool.updated") && event.callId === id);
+    await waitFor(() => of("edit-hermes").length > 0, "tool events");
+    expect(of("shell-script-hermes")[0]).toMatchObject({ title: "git push", command: script });
+    const completed = of("shell-script-hermes").at(-1);
+    expect(completed).toMatchObject({ status: "completed" });
+    expect(completed).not.toHaveProperty("command");
+    expect(of("edit-hermes")[0]).not.toHaveProperty("command");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+    await stopHermesSession("hermes-live-script");
+  });
+
+  it("puts the script of an approval request on its call", async () => {
+    const events: HarnessEvent[] = [];
+    const { turn, promptId } = await promptedTurn("hermes-live-approval-script", events);
+    onLine!(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 92,
+      method: "session/request_permission",
+      params: {
+        sessionId: "hermes-session-1",
+        toolCall: {
+          toolCallId: "tool-2",
+          title: "Run git",
+          kind: "execute",
+          rawInput: { command: "git push\ngh pr view 5" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    }));
+    await waitFor(() => events.some((event) => event.type === "approval.requested"), "approval.requested");
+    expect(events.find((event) => event.type === "tool.updated" && event.callId === "tool-2"))
+      .toMatchObject({ command: "git push\ngh pr view 5" });
+    respondHermesApproval("hermes-live-approval-script", 92, "allow");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+    await stopHermesSession("hermes-live-approval-script");
+  });
 });

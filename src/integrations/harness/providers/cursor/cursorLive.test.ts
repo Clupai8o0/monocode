@@ -947,3 +947,72 @@ describe("cursor turn metrics and usage_update", () => {
     ]);
   });
 });
+
+describe("cursor shell script", () => {
+  it("puts the whole shell script on the call, and remembers nothing for its completion", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    const script = "git push\ngh pr view 5";
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "shell-script-cursor",
+        title: "Bash",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: script },
+      },
+    });
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "shell-script-cursor",
+        kind: "execute",
+        status: "completed",
+      },
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        callId: "shell-script-cursor",
+        title: "git push",
+        command: script,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        callId: "shell-script-cursor",
+        status: "completed",
+      }),
+    );
+    const completed = events.findLast(
+      (event) => event.type === "tool.updated" && event.callId === "shell-script-cursor",
+    );
+    expect(completed).not.toHaveProperty("command");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+  });
+
+  it("puts no command on an edit", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-edit");
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-cursor",
+        title: "Edit",
+        kind: "edit",
+        rawInput: { command: "create", path: "a.ts" },
+      },
+    });
+    const edit = events.find(
+      (event) => event.type === "tool.updated" && event.callId === "edit-cursor",
+    );
+    expect(edit).toBeDefined();
+    expect(edit).not.toHaveProperty("command");
+    reply(promptId, { stopReason: "end_turn" });
+    await turn;
+  });
+});

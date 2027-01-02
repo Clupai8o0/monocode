@@ -60,6 +60,8 @@ import {
   type PiExtensionUiRequest,
   type PiTurnUsage,
 } from "./piProtocol";
+import { extractShellScript } from "../../core/preview";
+import { shellEventFields } from "../../core/shellCommand";
 import type {
   ApprovalDecision,
   CompactContextInput,
@@ -1011,6 +1013,7 @@ function handleFrame(
         kind: toolKindFromName(tool.name),
         status: "running",
         preview: previewFromTool(tool.name, tool.input),
+        ...shellFields(tool.name, tool.input),
       });
     }
   }
@@ -1033,6 +1036,7 @@ function handleFrame(
         status: "running",
         detail: execUpdate.detail,
         preview: previewFromTool(tool.name, tool.input, execUpdate.detail),
+        ...shellFields(tool.name, tool.input),
       });
       if (toolKindFromName(tool.name) === "agent") {
         for (const event of piSubagentEvents(
@@ -1051,14 +1055,16 @@ function handleFrame(
     const tool = live.toolsById.get(execEnd.id);
     if (tool) {
       tool.finished = true;
+      const toolStatus = execEnd.isError ? "failed" : "completed";
       live.onEvent({
         type: "tool.updated",
         callId: tool.id,
         title: tool.title,
         kind: toolKindFromName(tool.name),
-        status: execEnd.isError ? "failed" : "completed",
+        status: toolStatus,
         detail: execEnd.detail,
         preview: previewFromTool(tool.name, tool.input, execEnd.detail),
+        ...shellFields(tool.name, tool.input),
       });
       if (toolKindFromName(tool.name) === "agent") {
         for (const event of piSubagentEvents(
@@ -1353,6 +1359,14 @@ function bindState(
   }
 }
 
+function shellFields(name: string, input: Record<string, unknown>) {
+  // Pi's and OMP's own shell tool, not one that only sounds like it.
+  if (name !== "bash") {
+    return {};
+  }
+  return shellEventFields(toolKindFromName(name), name, extractShellScript(input));
+}
+
 function upsertTool(
   live: Live,
   id: string,
@@ -1377,6 +1391,7 @@ function upsertTool(
       kind: toolKindFromName(name),
       status: "pending",
       preview: previewFromTool(name, input),
+      ...shellFields(name, input),
     });
     emitTaskListIfNeeded(live, tool);
   } else if (Object.keys(input).length > 0) {
@@ -1400,6 +1415,7 @@ function updateTool(
     status: "pending",
     detail: summarizeToolRequest(tool.name, tool.input),
     preview: previewFromTool(tool.name, tool.input),
+    ...shellFields(tool.name, tool.input),
   });
   emitTaskListIfNeeded(live, tool);
 }

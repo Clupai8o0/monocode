@@ -421,6 +421,53 @@ it("renders a v2 turn streamed as session step, text, reasoning, and tool events
   expect(events).toContainEqual({ type: "message.completed" });
 });
 
+it("keeps the whole shell script on a v2 call and its completion", async () => {
+  openCodeVersion = "opencode v2.0.15";
+  const events: HarnessEvent[] = [];
+  const done = turn(events);
+  await waitFor(
+    () =>
+      harnessHttp.mock.calls.some(
+        ([input]) =>
+          new URL(input.url).pathname === "/api/session/session_1/prompt",
+      ),
+    "v2 prompt",
+  );
+  const script = "git push\ngh pr view 5";
+  const sessionID = "session_1";
+  const send = (type: string, data: Record<string, unknown>) =>
+    onSseEvent?.({ id: `evt_${type}`, type, data: { sessionID, ...data } });
+  send("session.tool.input.started", {
+    assistantMessageID: "msg_a",
+    id: "shell-script-opencode",
+    name: "shell",
+    input: { command: script },
+  });
+  send("session.tool.success", {
+    assistantMessageID: "msg_a",
+    id: "shell-script-opencode",
+    content: [{ type: "text", text: "ok\n" }],
+  });
+  send("session.execution.succeeded", {});
+  await done;
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "tool.started",
+      callId: "shell-script-opencode",
+      title: "git push",
+      command: script,
+    }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "tool.updated",
+      callId: "shell-script-opencode",
+      status: "completed",
+      command: script,
+    }),
+  );
+});
+
 it("surfaces a failed v2 execution as a session error", async () => {
   openCodeVersion = "opencode v2.0.15";
   const events: HarnessEvent[] = [];
@@ -1689,4 +1736,43 @@ it("still kills the child when closing an ended stream fails", async () => {
   await expect(stopOpenCodeSession("opencode-live")).resolves.toBeUndefined();
   expect(closeHarnessSse).toHaveBeenCalledExactlyOnceWith("opencode-live");
   expect(killChild).toHaveBeenCalledExactlyOnceWith("opencode-live");
+});
+
+describe("OpenCode command on tool events", () => {
+  async function ask(permission: string, metadata: Record<string, unknown>) {
+    const events: HarnessEvent[] = [];
+    const { done } = await startTurn(events);
+    onSseEvent?.({
+      type: "permission.asked",
+      properties: {
+        id: "permission_cmd",
+        sessionID: "session_1",
+        permission,
+        patterns: ["gh pr create *"],
+        metadata,
+        tool: { messageID: "message_cmd", callID: "call_cmd" },
+      },
+    });
+    await waitFor(() => events.some((e) => e.type === "approval.requested"), "approval");
+    const updated = events.find((e) => e.type === "tool.updated" && e.callId === "call_cmd");
+    idle();
+    await done;
+    return updated;
+  }
+
+  it("takes an approval's command from its input, never from its pattern", async () => {
+    const updated = await ask("bash", {});
+    expect(updated).toMatchObject({ title: expect.stringContaining("gh pr create") });
+    expect(updated).not.toHaveProperty("command");
+  });
+
+  it("keeps the command of a bash approval's input", async () => {
+    expect(await ask("bash", { input: { command: "git push" } })).toMatchObject({ command: "git push" });
+  });
+
+  it("puts no command on a tool that merely sounds like a shell", async () => {
+    const updated = await ask("mcp__redis__run_command", { input: { command: "git push" } });
+    expect(updated).toBeDefined();
+    expect(updated).not.toHaveProperty("command");
+  });
 });
