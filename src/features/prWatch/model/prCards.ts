@@ -1,5 +1,8 @@
 import type { PrCard } from "../data/prWatchApi";
 
+/** A card as the window shows it. `note` lasts until the next poll that succeeds. */
+export type PrCardRow = PrCard & { note?: string };
+
 const fields = [
   "sessionId",
   "repo",
@@ -15,7 +18,8 @@ const fields = [
   "polledAt",
 ] as const;
 
-let cards: readonly PrCard[] = [];
+let cards: readonly PrCardRow[] = [];
+const notes = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 export function subscribe(listener: () => void): () => void {
@@ -25,22 +29,61 @@ export function subscribe(listener: () => void): () => void {
   };
 }
 
-export function getSnapshot(): readonly PrCard[] {
+export function getSnapshot(): readonly PrCardRow[] {
   return cards;
 }
 
-export function prCardOf(sessionId: string): PrCard | undefined {
+export function prCardOf(sessionId: string): PrCardRow | undefined {
   return cards.find((card) => card.sessionId === sessionId);
 }
 
-export function publishPrCards(next: readonly PrCard[]) {
-  if (sameCards(cards, next)) {
+/** Shown on the card until the next poll that succeeds. */
+export function setPrCardNote(sessionId: string, note: string) {
+  const text = note.trim();
+  if (!text || notes.get(sessionId) === text) {
     return;
   }
-  cards = next.slice();
+  notes.set(sessionId, text);
+  publishPrCards(cards);
+}
+
+/** A successful poll drops every note. A failed poll leaves them. */
+export function clearPrCardNotes() {
+  if (notes.size === 0) {
+    return;
+  }
+  notes.clear();
+  publishPrCards(cards);
+}
+
+export function publishPrCards(next: readonly PrCard[]) {
+  const stamped = stampNotes(next);
+  if (sameCards(cards, stamped)) {
+    return;
+  }
+  cards = stamped;
   for (const listener of listeners) {
     listener();
   }
+}
+
+function stampNotes(next: readonly PrCard[]): PrCardRow[] {
+  return next.map((card) => {
+    const row = card as PrCardRow;
+    const note = notes.get(row.sessionId);
+    if (!note) {
+      if (row.note === undefined) {
+        return row;
+      }
+      const rest: PrCardRow = { ...row };
+      delete rest.note;
+      return rest;
+    }
+    if (row.note === note) {
+      return row;
+    }
+    return { ...row, note };
+  });
 }
 
 let started = 0;
@@ -82,11 +125,11 @@ function sameCards(left: readonly PrCard[], right: readonly PrCard[]): boolean {
   return true;
 }
 
-function sameCard(left: PrCard, right: PrCard): boolean {
+function sameCard(left: PrCardRow, right: PrCardRow): boolean {
   for (const field of fields) {
     if (left[field] !== right[field]) {
       return false;
     }
   }
-  return true;
+  return left.note === right.note;
 }

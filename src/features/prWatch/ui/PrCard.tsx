@@ -140,6 +140,11 @@ export function PrCard({ sessionId, linked, onOpen, canWatch = true }: Props) {
           {error}
         </p>
       ) : null}
+      {card?.note ? (
+        <p data-pr-note className="pb-1 text-[11px] text-content/55">
+          {card.note}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -818,6 +818,7 @@ import { hiddenApprovalNotices } from "../features/notifications/model/approvalT
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { pullRequestToAutoLink } from "../features/prWatch/model/prOpened";
 import { usePrCards } from "../features/prWatch/hooks/usePrCards";
+import { usePrWatch } from "../features/prWatch/hooks/usePrWatch";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { compareLiveAgents, liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
@@ -6411,6 +6412,14 @@ function Workspace({
     remindersFeatureOn,
   );
   usePrCards();
+  const prWatchSubmitRef = useRef<Submit | null>(null);
+  usePrWatch({
+    sessionsRef,
+    ensureOpenSession,
+    submitSession: (sessionId, text, attachments = []) =>
+      prWatchSubmitRef.current?.(sessionId, text, attachments) ?? false,
+    onSettled: () => {},
+  });
 
   const dismissNoticesForContinuedSession = useCallback(
     (sessionId: string) => {
@@ -10722,6 +10731,7 @@ options?.monoBubble;
   );
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
+  prWatchSubmitRef.current = submitSession;
   const submitUserMessage = useCallback<Submit>((...args) => {
     const result = submitSessionRef.current(...args);
     // Remote sends have their own acceptance receipt from the host.

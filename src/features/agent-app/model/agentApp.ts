@@ -1,4 +1,5 @@
 import { recordMessage, type MessageParty } from "../../messages/model/messageLog";
+import { prWatchClear, prWatchSet } from "../../prWatch/data/prWatchApi";
 import { isMcpSource, mcpCeiling } from "./mcpAccess";
 import { isPictureAction, RUNPOD_FIELDS } from "../../runpod/model/runpodActions";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
@@ -462,6 +463,8 @@ const FIELDS = new Map<string, readonly string[]>([
   ],
   ["progress", ["action", "goals", "to"]],
   ["runs.report", ["action", "id", "route", "task", "ttlSec"]],
+  ["prs.watch", ["sessionId"]],
+  ["prs.unwatch", ["sessionId"]],
   ["bugs.report", ["title", "happened", "expected", "steps"]],
   ["bugs.list", ["id"]],
   ["bugs.take", ["id"]],
@@ -1657,6 +1660,12 @@ const FRESH_READS = new Set([
 export const isFreshRead = (action: string, habitRun: boolean) =>
   FRESH_READS.has(action) || (habitRun && action === "projects.look");
 
+/** Rust rejects with a sentence. Keep that sentence, with nothing added. */
+function watchRejection(error: unknown): Error {
+  if (error instanceof Error) return error;
+  return new Error(typeof error === "string" ? error : String(error));
+}
+
 export async function handleAgentApp(
   source: Session,
   requestId: string,
@@ -1668,7 +1677,14 @@ export async function handleAgentApp(
   const host = withRequestPolicy(appHost);
   if (isChatAction(action)) return handleAgentAppChats(source, action, input, host);
   // A process may report its own session's status after its turn ends.
-  if (action !== "runs.report") await requireOperatorOn(source, host);
+  // Watching a pull request only changes the calling chat.
+  if (
+    action !== "runs.report" &&
+    action !== "prs.watch" &&
+    action !== "prs.unwatch"
+  ) {
+    await requireOperatorOn(source, host);
+  }
   if (action.startsWith("learn.")) {
     if (await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
       throw new Error("Learn is unavailable in a client project.");
@@ -2022,6 +2038,35 @@ export async function handleAgentApp(
       return {
         runs: runs.map(({ id, route, task, startedAt }) => ({ id, route, task, startedAt })),
       };
+    }
+    case "prs.watch": {
+      try {
+        const card = await prWatchSet(source.id, "agent");
+        const pr = `${card.repo}#${card.number}`;
+        if (card.news) {
+          return {
+            watching: true,
+            pr,
+            news: card.news,
+            note: "Deal with the news first: it will not be sent again. Then end your turn. The app will message this chat when a check fails or a review arrives. Do not poll.",
+          };
+        }
+        return {
+          watching: true,
+          pr,
+          note: "End your turn now. The app will message this chat when a check fails or a review arrives. Do not poll.",
+        };
+      } catch (error) {
+        throw watchRejection(error);
+      }
+    }
+    case "prs.unwatch": {
+      try {
+        await prWatchClear(source.id);
+      } catch (error) {
+        throw watchRejection(error);
+      }
+      return { watching: false };
     }
     case "checklist": {
       if (!host.checklist)

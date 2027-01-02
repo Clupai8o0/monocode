@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prWatchCards, prWatchClear, prWatchSet } from "../data/prWatchApi";
 import type { PrCard as PrCardData } from "../data/prWatchApi";
-import { getSnapshot, publishPrCards } from "../model/prCards";
+import { getSnapshot, publishPrCards, setPrCardNote } from "../model/prCards";
 import { PrCard } from "./PrCard";
 
 vi.mock("../data/prWatchApi", () => ({
@@ -84,6 +84,16 @@ it("shows the link before a card arrives", async () => {
   expect(text()).not.toContain("pending");
   expect(document.querySelector("[data-pr-card-state]")).toBeNull();
   expect(document.querySelector("[data-pr-watch]")?.getAttribute("data-pr-watch")).toBe("off");
+});
+
+it("shows a wake notice until the next cards replace it", async () => {
+  await render();
+  await act(async () => {
+    setPrCardNote("s1", "Could not wake this chat: the turn was refused");
+  });
+  expect(document.querySelector("[data-pr-note]")?.textContent).toBe(
+    "Could not wake this chat: the turn was refused",
+  );
 });
 
 it("shows the title, state and only the counts above zero", async () => {

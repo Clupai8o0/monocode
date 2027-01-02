@@ -38,6 +38,12 @@ vi.mock("../../../integrations/harness/core/availability", () => ({
   isHarnessAvailable: (id: string) => availableHarnesses.has(id),
 }));
 
+const prWatch = vi.hoisted(() => ({
+  prWatchSet: vi.fn(),
+  prWatchClear: vi.fn(),
+}));
+vi.mock("../../prWatch/data/prWatchApi", () => prWatch);
+
 const testPlatform = vi.hoisted(() => ({ windows: false }));
 vi.mock("../../../platform/tauri/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/tauri/platform")>()),
@@ -3272,5 +3278,104 @@ describe("slot 6b: sessions a session starts", () => {
     await expect(
       handleAgentApp(source, "seat-fallback", "sessions.start", { prompt: "x" }, host),
     ).rejects.toThrow("treated as a client seat");
+  });
+});
+
+const WATCH_NOTE =
+  "End your turn now. The app will message this chat when a check fails or a review arrives. Do not poll.";
+
+describe("pull request watch", () => {
+  const card = {
+    sessionId: "lead",
+    repo: "acme/widgets",
+    number: 7,
+    title: "Fix the latch",
+    url: "https://github.com/acme/widgets/pull/7",
+    state: "open" as const,
+    passed: 1,
+    failed: 0,
+    pending: 0,
+    watching: true,
+    wakes: 0,
+    polledAt: null,
+  };
+
+  beforeEach(() => {
+    prWatch.prWatchSet.mockReset();
+    prWatch.prWatchClear.mockReset();
+    prWatch.prWatchSet.mockResolvedValue(card);
+    prWatch.prWatchClear.mockResolvedValue(undefined);
+  });
+
+  it("watches the calling chat and ignores a sessionId in the request", async () => {
+    const { source, host } = fixture();
+    await expect(
+      handleAgentApp(source, "watch-1", "prs.watch", { sessionId: "other" }, host),
+    ).resolves.toEqual({
+      watching: true,
+      pr: "acme/widgets#7",
+      note: WATCH_NOTE,
+    });
+    expect(prWatch.prWatchSet).toHaveBeenCalledTimes(1);
+    expect(prWatch.prWatchSet).toHaveBeenCalledWith(source.id, "agent");
+  });
+
+  it("passes on news the agent has not been told, and says to deal with it first", async () => {
+    const { source, host } = fixture();
+    const news = "PR #7 (Fix the latch) already has news:\nFailed checks: CI / unit";
+    prWatch.prWatchSet.mockResolvedValue({ ...card, news });
+    await expect(
+      handleAgentApp(source, "watch-news", "prs.watch", {}, host),
+    ).resolves.toEqual({
+      watching: true,
+      pr: "acme/widgets#7",
+      news,
+      note: "Deal with the news first: it will not be sent again. Then end your turn. The app will message this chat when a check fails or a review arrives. Do not poll.",
+    });
+  });
+
+  it("returns a Rust rejection as the error text", async () => {
+    const { source, host } = fixture();
+    prWatch.prWatchSet.mockRejectedValue("This chat has no linked pull request.");
+    const error = await handleAgentApp(source, "watch-2", "prs.watch", {}, host).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("This chat has no linked pull request.");
+  });
+
+  it("stops watching the calling chat", async () => {
+    const { source, host } = fixture();
+    await expect(
+      handleAgentApp(source, "unwatch-1", "prs.unwatch", { sessionId: "other" }, host),
+    ).resolves.toEqual({ watching: false });
+    expect(prWatch.prWatchClear).toHaveBeenCalledTimes(1);
+    expect(prWatch.prWatchClear).toHaveBeenCalledWith(source.id);
+  });
+
+  it("works with Operator off while sessions.archive still refuses", async () => {
+    const { source, host } = fixture();
+    host.policy = async () => ({
+      version: 1,
+      clientFolders: [],
+      projects: { [source.cwd]: { operator: false } },
+    });
+    await expect(
+      handleAgentApp(source, "watch-off", "prs.watch", {}, host),
+    ).resolves.toMatchObject({ watching: true, pr: "acme/widgets#7" });
+    await expect(
+      handleAgentApp(source, "unwatch-off", "prs.unwatch", {}, host),
+    ).resolves.toEqual({ watching: false });
+    await expect(
+      handleAgentApp(
+        source,
+        "archive-off",
+        "sessions.archive",
+        { sessionId: "other" },
+        host,
+      ),
+    ).rejects.toThrow("Operator is off in project.");
+    expect(host.remove).not.toHaveBeenCalled();
   });
 });

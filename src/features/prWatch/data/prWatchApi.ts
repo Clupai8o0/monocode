@@ -13,6 +13,11 @@ export type PrCard = {
   watching: boolean;
   wakes: number;
   polledAt: number | null;
+  /**
+   * Only on the answer to an agent's `prWatchSet`: what this pull request
+   * already has that the agent was never told. It is not sent again.
+   */
+  news?: string;
 };
 
 /** Something that happened to a linked pull request, handed to one window once. */

@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 65] = [
+const APP_ACTIONS: [&str; 67] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -119,6 +119,8 @@ const APP_ACTIONS: [&str; 65] = [
     "checklist",
     "progress",
     "runs.report",
+    "prs.watch",
+    "prs.unwatch",
     "bugs.report",
     "bugs.list",
     "bugs.take",
@@ -358,6 +360,8 @@ Actions:
                   {"action":"end","id":"r1"}. Returns this session's live runs.
                   id is 1-128 characters, route 1-120. Optional task is review,
                   build or ask (default). ttlSec is 30-14400 (default 1800).
+  prs.watch      {}   wake this chat when its linked PR fails a check or gets a review, then end your turn
+  prs.unwatch    {}   stop watching
   bugs.report    {"title":"Sidebar jumps when a chat ends","happened":"...",
                   "expected":"...","steps":"..."}
                   Report a bug in Clupiler itself, from any project. It goes on
@@ -870,6 +874,8 @@ mod tests {
             "checklist",
             "progress",
             "runs.report",
+            "prs.watch",
+            "prs.unwatch",
             "bugs.report",
             "bugs.list",
             "bugs.take",
