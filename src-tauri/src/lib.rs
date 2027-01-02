@@ -71,6 +71,7 @@ mod pi_usage;
 mod power;
 mod project_logo;
 mod project_signs;
+mod pr_watch;
 mod provider_session_transfer;
 mod pty;
 #[cfg(target_os = "macos")]
@@ -568,6 +569,11 @@ pub fn run() {
             github::git_github_pr_diff,
             github::git_github_pr_checks,
             github::git_github_check_details,
+            pr_watch::pr_watch_set,
+            pr_watch::pr_watch_clear,
+            pr_watch::pr_watch_poll,
+            pr_watch::pr_watch_cards,
+            pr_watch::pr_watch_take,
             inbox_media::fetch_inbox_media,
             gitlab::gitlab_status,
             gitlab::gitlab_set_config,

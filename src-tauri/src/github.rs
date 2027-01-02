@@ -2021,6 +2021,30 @@ fn gh_checked(root: &Path, args: &[&str]) -> Result<String, String> {
     gh_run(root, args, false)
 }
 
+/// One `gh pr view` for a chat's linked pull request. Rate limits and other
+/// failures come back as `Err` so the caller can leave the old snapshot alone.
+pub(crate) fn github_pr_watch_view(root: &Path, repo: &str, number: u64) -> Result<String, String> {
+    if number == 0 {
+        return Err("GitHub pull request number must be positive".into());
+    }
+    let (owner, name) = split_github_repo(repo)?;
+    let repo = format!("{owner}/{name}");
+    let number = number.to_string();
+    gh_run(
+        root,
+        &[
+            "pr",
+            "view",
+            &number,
+            "--repo",
+            &repo,
+            "--json",
+            "number,title,url,state,headRefOid,mergedAt,statusCheckRollup,reviews",
+        ],
+        false,
+    )
+}
+
 struct GitHubRateLimitBackoff {
     until: SystemTime,
     error: String,
