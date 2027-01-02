@@ -515,9 +515,14 @@ async function run(turn) {
           await delay(secs, signal);
           toolResult(id, SHELL_OUTPUT);
         },
-        shellEdit: async (command, capture) => {
+        shellEdit: async (command, capture, run) => {
           signal.throwIfAborted();
           const id = tool("Bash", { command, description: "Fake shell edit" });
+          if (typeof run === "function") {
+            const done = run();
+            toolResult(id, done.output ?? "");
+            return done;
+          }
           if (capture) {
             const done = runShellCapture(command);
             toolResult(id, `${done.stdout}${done.stderr}`);

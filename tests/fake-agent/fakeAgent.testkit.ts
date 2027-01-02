@@ -32,6 +32,24 @@ export function residentMb(child: ChildProcessWithoutNullStreams) {
   return Number(rss.trim()) / 1024;
 }
 
+function agentEnv(
+  cwd: string,
+  log: string,
+  options: { home?: string; env?: Record<string, string>; unset?: string[] },
+) {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    FAKE_AGENT_HOME: options.home ?? join(cwd, "home"),
+    FAKE_AGENT_PEER_DIR: join(cwd, "peers"),
+    FAKE_AGENT_LOG: log,
+    FAKE_AGENT_SCENARIO: "reply",
+    FAKE_AGENT_SPEED: "0.05",
+    ...options.env,
+  };
+  for (const key of options.unset ?? []) delete env[key];
+  return env;
+}
+
 afterEach(async () => {
   await Promise.all(
     children.splice(0).map(async (child) => {
@@ -55,6 +73,7 @@ export async function launch(
     fullAccess?: boolean;
     args?: string[];
     env?: Record<string, string>;
+    unset?: string[];
     initialize?: boolean;
   } = {},
 ) {
@@ -75,15 +94,7 @@ export async function launch(
     [...args, ...(options.args ?? [])],
     {
       cwd,
-      env: {
-        ...process.env,
-        FAKE_AGENT_HOME: options.home ?? join(cwd, "home"),
-        FAKE_AGENT_PEER_DIR: join(cwd, "peers"),
-        FAKE_AGENT_LOG: log,
-        FAKE_AGENT_SCENARIO: "reply",
-        FAKE_AGENT_SPEED: "0.05",
-        ...options.env,
-      },
+      env: agentEnv(cwd, log, options),
       stdio: ["pipe", "pipe", "pipe"],
     },
   );

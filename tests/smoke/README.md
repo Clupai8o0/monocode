@@ -111,3 +111,9 @@ The wrapper sets `SMOKE_HUB_JSON` so any script string can use `{{hub.url}}`, `{
 ```
 
 With the same connection flags, `projects --expect-machine Mac` checks for both machines and `approve --load {{project}}/ask.json --decision allow` answers the saved request. Use `until` on reads only, since repeating an approval sends another command.
+
+## Fake gh
+Smoke runs `tests/fake-agent/bin/gh`. Set `FAKE_GH` in the script `env` to `{"prs":{"owner/repo#7":{"views":[PrJson,...]}},"create":{"repo":"owner/repo","number":7}}`, where `PrJson` is `{number,title,url,state,headRefOid,mergedAt,statusCheckRollup,reviews}` and `state` is `OPEN`, `MERGED` or `CLOSED`. A view may also carry `"at": <seconds>`.
+`gh pr view <n> --repo <owner/repo> --json <fields>` prints the next view for that pull request (asked fields only) and then repeats the last; without `--repo` it uses `create.repo`. When any view of a pull request has `at`, the call count is ignored and the command prints the last view whose `at` (0 when missing) is at most the seconds since the first `gh pr view` of that pull request. `at` is never printed.
+`gh pr create` prints `https://github.com/<create.repo>/pull/<create.number>`, `gh pr list --head <branch>` prints `[]`, and `--version` and `auth status` succeed with no script.
+View counts, and the first-view time for a timed pull request, stick per pull request in `$MONOCODE_SMOKE_OUT/fake-gh-calls.json` (the system temp folder when that is unset).

@@ -50,6 +50,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
 | `shell-write` | `path=x.txt text="hello" mode=755`: shown as a `Bash` / `commandExecution` tool (`printf ... > x.txt`) and really writes the file through a child `/bin/sh -c` in the agent cwd; no edit event. `text` defaults to `Written by shell.\n` (`\n` becomes a newline); `mode` (octal) is optional. |
 | `shell-rm`   | `path=x.txt`: shown as a shell tool and really runs `rm -f` on the path through `/bin/sh -c`. Paths are single-quote escaped. |
+| `pr-create`  | Shown as a `Bash` / `commandExecution` tool whose command is `gh pr create --fill`. Runs `$MONOCODE_FAKE_AGENTS/gh pr create --fill` by absolute path (no shell and no `PATH` lookup); the tool output is what that command printed, then the reply is `Opened the pull request.`. If `MONOCODE_FAKE_AGENTS` is unset or that folder has no `gh` file, nothing runs, the tool output is `fake gh not available`, and the reply is `No pull request opened.`. Skipped inside `Do not call tools.` prompts. |
 | `app`        | `action=sessions.list json='{}'`, optional `project=`, or `to=other prompt="..."`: finds ``Run `<cli> --help` `` in the received text (else replies `App CLI note missing.`), shows and runs `<cli> <action> --json '<json>'` through `/bin/sh -c` (20 s timeout, environment untouched, never printed). `to=other` lists sessions, picks the first not `MONOCODE_SESSION_ID` (or not busy), then sends; none: `No other session.`. Replies `App CLI <action> exit <code>` plus output in a fenced block. Skipped inside `Do not call tools.` prompts. `repeat=N` (max 10) runs the action N times in one turn, with `%n%` in the JSON replaced by 1..N; `<<fake:...>>` in the JSON becomes `[[fake:...]]` so a started session gets its own scenario. |
 | `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request unless `ask=always`.                                                                                          |
 | `question`   | Asks “Which color?” with Red/Blue options; quotes the selected or custom answer. Skipped answers become `"skipped"`.                                                                                   |
@@ -69,8 +70,9 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
 `edit` writes the selected file, including an absolute path if supplied.
-`shell-write` and `shell-rm` change files through a child shell. `app` and
-`control` run the CLI named in the prompt. Other tool commands are simulated.
+`shell-write` and `shell-rm` change files through a child shell. `pr-create`
+runs the fake `gh` by absolute path. `app` and `control` run the CLI named in
+the prompt. Other tool commands are simulated.
 
 ## Timing, persistence, and controls
 

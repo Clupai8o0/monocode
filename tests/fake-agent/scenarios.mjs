@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,6 +49,7 @@ const names = new Set([
   "edit",
   "shell-write",
   "shell-rm",
+  "pr-create",
   "approval",
   "question",
   "slow-start",
@@ -108,7 +110,15 @@ export function abortable(promise, signal) {
 // Title and branch-name prompts quote the user's message and say "Do not call
 // tools." A real agent obeys, so file-writing scenarios must not run there:
 // they would change the worktree before the turn's before snapshot.
-const WRITING = new Set(["edit", "shell-write", "shell-rm", "app", "control", "peer-send"]);
+const WRITING = new Set([
+  "edit",
+  "shell-write",
+  "shell-rm",
+  "pr-create",
+  "app",
+  "control",
+  "peer-send",
+]);
 const NO_TOOLS = "Do not call tools.";
 
 export function scenarioFor(text = "") {
@@ -487,6 +497,33 @@ export function runShell(command) {
   return done.stdout;
 }
 
+/** `<MONOCODE_FAKE_AGENTS>/gh`, or undefined when that file is not there. No PATH lookup. */
+function fakeGhBin() {
+  const dir = process.env.MONOCODE_FAKE_AGENTS;
+  if (typeof dir !== "string" || dir.trim() === "") return undefined;
+  const bin = join(dir, "gh");
+  try {
+    if (!statSync(bin).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
+  return bin;
+}
+
+/** Runs the fake `gh pr create --fill` with no shell. Never prints the environment. */
+function runPrCreate() {
+  const bin = fakeGhBin();
+  if (!bin) return { output: "fake gh not available", opened: false };
+  const done = spawnSync(bin, ["pr", "create", "--fill"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+  });
+  return {
+    output: `${done.stdout ?? ""}${done.stderr ?? ""}`,
+    opened: done.status === 0,
+  };
+}
+
 /** Like runShell, but reports a failing exit instead of throwing. */
 export function runShellCapture(command) {
   const done = spawnSync("/bin/sh", ["-c", command], {
@@ -721,6 +758,15 @@ export async function play(scenario, driver) {
         : shellWriteCommand(path, scenario.text, scenario.mode);
     await driver.shellEdit(command);
     await driver.say(`Ran shell on ${path}. ${driver.describe()}\n`);
+  } else if (name === "pr-create") {
+    const done = await driver.shellEdit(
+      "gh pr create --fill",
+      false,
+      runPrCreate,
+    );
+    await driver.say(
+      `${done?.opened ? "Opened the pull request." : "No pull request opened."}\n`,
+    );
   } else if (name === "app") {
     await driver.say(`${await playApp(scenario, driver)}\n`);
   } else if (name === "control") {

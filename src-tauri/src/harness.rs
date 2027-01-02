@@ -3517,8 +3517,24 @@ fn is_executable_file(path: &Path) -> bool {
 /// Resolve `name` the way a terminal would, then fall back to common install
 /// dirs. Finder-launched apps inherit launchd's PATH (`/usr/bin:/bin/…`), so
 /// Homebrew / mise / `~/.local/bin` tools look missing unless we search here.
+///
+/// Under a smoke run, `gh` is only the copy in the fake dir. The login PATH
+/// is searched first below, and a real `gh` there must not win.
 pub(crate) fn resolve_gui_binary(name: &str) -> Option<PathBuf> {
-    which_in_path(&gui_search_path(), name)
+    resolve_gui_binary_from(name, smoke_agent_dir(), gui_search_path)
+}
+
+fn resolve_gui_binary_from(
+    name: &str,
+    smoke: Option<Option<PathBuf>>,
+    search: impl FnOnce() -> String,
+) -> Option<PathBuf> {
+    if name == "gh" {
+        if let Some(dir) = smoke {
+            return smoke_pick(dir.as_deref(), &["gh"]);
+        }
+    }
+    which_in_path(&search(), name)
 }
 
 pub(crate) fn gui_search_path() -> String {
@@ -3890,6 +3906,55 @@ mod smoke_resolver_tests {
             Path::new("/opt/homebrew/bin/codex")
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smoke_resolves_gh_only_from_the_fake_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("mc-smoke-gh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fake_dir = root.join("fake");
+        let real_dir = root.join("real");
+        let empty_dir = root.join("empty");
+        std::fs::create_dir_all(&fake_dir).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let exe = |path: &Path| {
+            std::fs::write(path, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let fake = fake_dir.join("gh");
+        let real = real_dir.join("gh");
+        exe(&fake);
+        exe(&real);
+        exe(&real_dir.join("node"));
+        let search = real_dir.to_string_lossy().into_owned();
+
+        assert_eq!(
+            resolve_gui_binary_from("gh", Some(Some(fake_dir.clone())), || search.clone()),
+            Some(fake)
+        );
+        // A smoke run with no fake gh resolves to nothing, even when PATH has one.
+        assert_eq!(
+            resolve_gui_binary_from("gh", Some(Some(empty_dir)), || search.clone()),
+            None
+        );
+        assert_eq!(
+            resolve_gui_binary_from("gh", Some(None), || search.clone()),
+            None
+        );
+        // Outside smoke, gh still comes from the gui PATH.
+        assert_eq!(
+            resolve_gui_binary_from("gh", None, || search.clone()),
+            Some(real)
+        );
+        assert_eq!(
+            resolve_gui_binary_from("node", Some(Some(fake_dir)), || search.clone()),
+            Some(real_dir.join("node"))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
