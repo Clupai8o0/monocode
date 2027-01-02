@@ -18,6 +18,7 @@ export type FeatureId =
   | "integration.gitlab"
   | "integration.azureDevops"
   | "reminders"
+  | "prMergedSettles"
   | "automations"
   | "learn"
   | "games"
@@ -117,6 +118,15 @@ export const FEATURES: readonly FeatureDef[] = [
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
+  },
+  {
+    id: "prMergedSettles",
+    label: "Archive a chat when its pull request is merged",
+    description:
+      "The worktree folder is removed too when nothing in it is unsaved. Undo for 10 seconds.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: false,
   },
   {
     id: "automations",
