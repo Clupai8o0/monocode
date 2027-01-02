@@ -14,6 +14,7 @@ import {
 } from "../../../integrations/harness";
 import { notifyGitChanged } from "../../../platform/tauri/fs";
 import { nudgeWatchedFiles } from "../../files/model/fileWatch";
+import { endPrWatch } from "../../prWatch/hooks/usePrWatch";
 import { isMonoSession } from "../../monos/model/mono";
 import { orchestrator } from "../../orchestration/model/orchestration";
 import { finishSessionTurn, notifyReviewChanged } from "../model/checkpoint";
@@ -216,7 +217,19 @@ export function useTurnStop(args: UseTurnStopArgs) {
   );
   onStopRef.current = onStop;
 
-  return { onStop };
+  // The person's Stop also ends a pull request watch. The app's own stops
+  // (managed, or `stopTurn`) leave it.
+  const personStop = useCallback(
+    (sessionId: string, managed = false) => {
+      if (!managed) {
+        void endPrWatch(sessionId);
+      }
+      return onStop(sessionId, managed);
+    },
+    [onStop],
+  );
+
+  return { onStop: personStop, stopTurn: onStop };
 }
 
 type UseReleaseMovedRuntimeArgs = {

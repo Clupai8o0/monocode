@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { newSession, type Session } from "../../sessions/model/session";
 import type { PrEvent } from "../data/prWatchApi";
 import { prCardOf, publishPrCards, setPrCardNote } from "./prCards";
-import { deliverPrEvents, shouldWake, wakeNote } from "./prWake";
+import { deliverPrEvents, shouldWake, wakeNote, type ChatPlace } from "./prWake";
 
 function chat(patch: Partial<Session> = {}): Session {
   return { ...newSession("codex", "/tmp/project", "codex:test"), id: "s1", ...patch };
@@ -41,23 +41,45 @@ function card() {
 
 function harness(sessions: Session[] = [chat()]) {
   publishPrCards([card()]);
-  const take = vi.fn(async () => wake());
-  const ensureOpenSession = vi.fn(async (id: string) => sessions.find((row) => row.id === id) ?? chat({ id }));
+  const rows = [...sessions];
+  const take = vi.fn(async (): Promise<PrEvent | null> => wake());
+  const putBack = vi.fn(async () => true);
+  const ensureOpenSession = vi.fn(async (id: string): Promise<Session | null> => {
+    const found = rows.find((row) => row.id === id);
+    if (found) {
+      return found;
+    }
+    const made = chat({ id });
+    rows.push(made);
+    return made;
+  });
+  const release = vi.fn();
   const submitSession = vi.fn(async () => true);
-  const place = vi.fn(async () => "closed" as const);
+  const place = vi.fn(async (): Promise<ChatPlace> => "closed");
+  const viewed = vi.fn(() => false);
+  const elsewhere = vi.fn(async () => false);
+  const closing = vi.fn(() => false);
   const onSettled = vi.fn();
   const note = (sessionId: string, text: string) => setPrCardNote(sessionId, text);
-  const run = (events: PrEvent[], rows = sessions) =>
+  const run = (events: PrEvent[]) =>
     deliverPrEvents(events, {
-      sessions: rows,
+      sessions: () => rows,
       place,
+      viewed,
+      elsewhere,
+      closing,
       take,
+      putBack,
       ensureOpenSession,
+      release,
       submitSession,
       note,
       onSettled,
     });
-  return { take, ensureOpenSession, submitSession, place, onSettled, run };
+  return {
+    rows, take, putBack, ensureOpenSession, release, submitSession,
+    place, viewed, elsewhere, closing, onSettled, run,
+  };
 }
 
 it("leaves a busy chat's wake pending", async () => {
@@ -102,8 +124,6 @@ it("does not send when another window already took the wake", async () => {
 
 it("opens a closed chat in the background and submits the wake text once", async () => {
   const wakeRun = harness([]);
-  const opened = chat();
-  wakeRun.ensureOpenSession.mockResolvedValue(opened);
   await wakeRun.run([wake()]);
   expect(wakeRun.place).toHaveBeenCalledExactlyOnceWith("s1");
   expect(wakeRun.take).toHaveBeenCalledExactlyOnceWith("s1", "wake");
@@ -113,21 +133,117 @@ it("opens a closed chat in the background and submits the wake text once", async
     "PR #7 changed while you were waiting.",
     [],
   );
-  expect(wakeRun.take.mock.invocationCallOrder[0]).toBeLessThan(
-    wakeRun.ensureOpenSession.mock.invocationCallOrder[0]!,
+  expect(wakeRun.ensureOpenSession.mock.invocationCallOrder[0]).toBeLessThan(
+    wakeRun.take.mock.invocationCallOrder[0]!,
   );
+  expect(wakeRun.release).toHaveBeenCalledExactlyOnceWith("s1");
 });
 
-it("notes a failed send once and does not send again", async () => {
-  const wakeRun = harness();
-  wakeRun.submitSession.mockRejectedValueOnce(new Error("the turn was refused"));
-  await wakeRun.run([wake()]);
-  expect(wakeRun.submitSession).toHaveBeenCalledOnce();
+it("puts a refused or thrown send back and notes why", async () => {
+  const thrown = harness();
+  thrown.submitSession.mockRejectedValueOnce(new Error("the turn was refused"));
+  await thrown.run([wake()]);
+  expect(thrown.putBack).toHaveBeenCalledExactlyOnceWith(wake());
   expect(prCardOf("s1")?.note).toBe(wakeNote("the turn was refused"));
 
-  wakeRun.take.mockResolvedValue(null);
-  await wakeRun.run([wake()]);
-  expect(wakeRun.submitSession).toHaveBeenCalledOnce();
+  const refused = harness([]);
+  refused.submitSession.mockResolvedValueOnce(false);
+  await refused.run([wake()]);
+  expect(refused.putBack).toHaveBeenCalledExactlyOnceWith(wake());
+  expect(prCardOf("s1")?.note).toBe(wakeNote("the message was not sent"));
+  expect(refused.release).toHaveBeenCalledExactlyOnceWith("s1");
+});
+
+it("leaves the event when the chat is only shown here or runs in another window", async () => {
+  const shown = harness();
+  shown.viewed.mockReturnValue(true);
+  await shown.run([wake()]);
+  expect(shown.take).not.toHaveBeenCalled();
+
+  const away = harness([]);
+  away.elsewhere.mockResolvedValue(true);
+  await away.run([wake()]);
+  expect(away.ensureOpenSession).not.toHaveBeenCalled();
+  expect(away.take).not.toHaveBeenCalled();
+
+  const claimed = harness([]);
+  claimed.viewed.mockReturnValue(true);
+  await claimed.run([wake()]);
+  expect(claimed.take).not.toHaveBeenCalled();
+  expect(claimed.release).toHaveBeenCalledExactlyOnceWith("s1");
+});
+
+it("takes and drops the wake of a chat whose worktree was removed", async () => {
+  for (const run of [harness([chat({ worktreeRemoved: true })]), harness([])]) {
+    run.place.mockResolvedValue("removed");
+    await run.run([wake()]);
+    expect(run.take).toHaveBeenCalledOnce();
+    expect(run.ensureOpenSession).not.toHaveBeenCalled();
+    expect(run.submitSession).not.toHaveBeenCalled();
+  }
+});
+
+it("takes nothing when the background open is refused or throws", async () => {
+  const refused = harness([]);
+  refused.ensureOpenSession.mockResolvedValue(null);
+  await refused.run([wake()]);
+  const thrown = harness([]);
+  thrown.ensureOpenSession.mockRejectedValue(new Error("no"));
+  await thrown.run([wake()]);
+  for (const run of [refused, thrown]) {
+    expect(run.take).not.toHaveBeenCalled();
+    expect(run.putBack).not.toHaveBeenCalled();
+    expect(run.release).toHaveBeenCalledExactlyOnceWith("s1");
+  }
+});
+
+it("asks the opened chat before taking: a saved paused queue or question waits", async () => {
+  for (const patch of [
+    { queuedMessages: [{ id: "q", text: "later", attachments: [] }], queueStatus: "paused" as const },
+    { pendingQuestion: { requestId: 3, questions: [] } },
+  ]) {
+    const run = harness([]);
+    run.ensureOpenSession.mockResolvedValue(chat(patch));
+    await run.run([wake()]);
+    expect(run.take).not.toHaveBeenCalled();
+    expect(run.release).toHaveBeenCalledExactlyOnceWith("s1");
+  }
+});
+
+it("reads the chat again before the send and puts the wake back if it got busy", async () => {
+  const run = harness();
+  run.take.mockImplementation(async () => {
+    run.rows[0] = chat({ busy: true });
+    return wake();
+  });
+  await run.run([wake()]);
+  expect(run.submitSession).not.toHaveBeenCalled();
+  expect(run.putBack).toHaveBeenCalledExactlyOnceWith(wake());
+});
+
+it("does not wake a chat at its usage limit", async () => {
+  const run = harness([chat({ usageLimit: { resetsAt: null } as unknown as Session["usageLimit"] })]);
+  await run.run([wake()]);
+  expect(run.take).not.toHaveBeenCalled();
+});
+
+it("takes nothing while closing", async () => {
+  const live = harness();
+  live.closing.mockReturnValue(true);
+  await live.run([wake()]);
+  const gone = harness([]);
+  gone.place.mockResolvedValue("deleted");
+  gone.closing.mockReturnValue(true);
+  await gone.run([wake()]);
+  expect(live.take).not.toHaveBeenCalled();
+  expect(gone.take).not.toHaveBeenCalled();
+});
+
+it("goes on with the batch when one event fails", async () => {
+  const run = harness([chat(), chat({ id: "s2" })]);
+  run.take.mockRejectedValueOnce("offline");
+  await expect(run.run([wake(), wake({ sessionId: "s2" })])).resolves.toBeUndefined();
+  expect(run.submitSession).toHaveBeenCalledExactlyOnceWith("s2", wake().text, []);
 });
 
 it("takes an archived or deleted chat's wake and does not send it", async () => {

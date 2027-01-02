@@ -6,11 +6,16 @@ import type { Session } from "../../sessions/model/session";
 import type { PrCard, PrEvent } from "../data/prWatchApi";
 import { getSnapshot, prCardOf, publishPrCards, setPrCardNote } from "../model/prCards";
 import { SMOKE_PR_POLL_KEY } from "../model/prWatchRun";
-import { usePrWatch } from "./usePrWatch";
+import { endPrWatch, usePrWatch } from "./usePrWatch";
 
 const api = vi.hoisted(() => ({
   prWatchPoll: vi.fn(),
   prWatchTake: vi.fn(),
+  prWatchPutBack: vi.fn(),
+  prWatchClear: vi.fn(),
+  readPrCards: vi.fn(),
+  usePrCards: vi.fn(),
+  offerPrSettle: vi.fn(),
   peekSession: vi.fn(),
   listSessionsByProject: vi.fn(),
 }));
@@ -18,6 +23,17 @@ const api = vi.hoisted(() => ({
 vi.mock("../data/prWatchApi", () => ({
   prWatchPoll: api.prWatchPoll,
   prWatchTake: api.prWatchTake,
+  prWatchPutBack: api.prWatchPutBack,
+  prWatchClear: api.prWatchClear,
+}));
+
+vi.mock("./usePrCards", () => ({
+  usePrCards: api.usePrCards,
+  readPrCards: api.readPrCards,
+}));
+
+vi.mock("../model/prSettleQueue", () => ({
+  offerPrSettle: api.offerPrSettle,
 }));
 
 vi.mock("../../sessions/data/sessionStore", () => ({
@@ -44,7 +60,8 @@ let root: Root;
 let sessions: Session[];
 let submitSession: ReturnType<typeof vi.fn>;
 let ensureOpenSession: ReturnType<typeof vi.fn>;
-let onSettled: ReturnType<typeof vi.fn>;
+let openingSessionIds: Set<string>;
+let windowClosing: { current: boolean };
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -54,7 +71,9 @@ beforeEach(() => {
   sessions = [];
   submitSession = vi.fn(async () => true);
   ensureOpenSession = vi.fn(async () => null);
-  onSettled = vi.fn();
+  openingSessionIds = new Set();
+  windowClosing = { current: false };
+  api.offerPrSettle.mockReset();
   api.prWatchPoll.mockReset();
   api.prWatchTake.mockReset();
   api.peekSession.mockReset();
@@ -77,8 +96,9 @@ function Probe({ sessionsRef }: { sessionsRef: RefObject<Session[]> }) {
   usePrWatch({
     sessionsRef,
     ensureOpenSession,
-    submitSession,
-    onSettled,
+    submitSessionRef: { current: submitSession },
+    openingSessionIds: { current: openingSessionIds },
+    windowClosing,
   });
   return null;
 }
@@ -176,7 +196,7 @@ it("wakes an idle chat from a poll", async () => {
   });
   expect(api.prWatchTake).toHaveBeenCalledExactlyOnceWith("s1", "wake");
   expect(submitSession).toHaveBeenCalledExactlyOnceWith("s1", event.text, []);
-  expect(onSettled).not.toHaveBeenCalled();
+  expect(api.offerPrSettle).not.toHaveBeenCalled();
 });
 
 it("drops a card note on the next successful poll", async () => {
@@ -187,4 +207,56 @@ it("drops a card note on the next successful poll", async () => {
     await vi.advanceTimersByTimeAsync(2_000);
   });
   expect(prCardOf("s1")?.note).toBeUndefined();
+});
+
+const wakeEvent: PrEvent = {
+  sessionId: "s1",
+  kind: "wake",
+  repo: card.repo,
+  number: card.number,
+  title: card.title,
+  url: card.url,
+  head: "abc",
+  text: "changed",
+};
+
+it("lets go of a chat it opened in the background and offers a merged one to settle", async () => {
+  const merged: PrEvent = { ...wakeEvent, kind: "merged", sessionId: "s2" };
+  const opened = { id: "s1", busy: false, blocks: [], cwd: "/tmp/project" } as unknown as Session;
+  api.prWatchPoll.mockResolvedValue({ cards: [card], events: [merged, wakeEvent] });
+  api.prWatchTake.mockResolvedValue(wakeEvent);
+  api.peekSession.mockResolvedValue(opened);
+  api.listSessionsByProject.mockResolvedValue([{ id: "s1" }]);
+  ensureOpenSession.mockImplementation(async () => {
+    openingSessionIds.add("s1");
+    return opened;
+  });
+  await mount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(submitSession).toHaveBeenCalledOnce();
+  expect(openingSessionIds.size).toBe(0);
+  expect(api.offerPrSettle).toHaveBeenCalledExactlyOnceWith(merged);
+});
+
+it("takes nothing while the window is closing", async () => {
+  api.prWatchPoll.mockResolvedValue({ cards: [card], events: [wakeEvent] });
+  sessions = [{ id: "s1", busy: false, blocks: [], cwd: "/tmp/project" } as unknown as Session];
+  windowClosing.current = true;
+  await mount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(api.prWatchTake).not.toHaveBeenCalled();
+});
+
+it("ends a watch and reads the cards again, ignoring errors", async () => {
+  api.prWatchClear.mockRejectedValueOnce("no watch");
+  await expect(endPrWatch("s1")).resolves.toBeUndefined();
+  api.prWatchClear.mockResolvedValue(undefined);
+  api.readPrCards.mockClear();
+  await endPrWatch("s1");
+  expect(api.prWatchClear).toHaveBeenLastCalledWith("s1");
+  expect(api.readPrCards).toHaveBeenCalledOnce();
 });

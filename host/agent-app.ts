@@ -12,7 +12,6 @@ import { listAccounts, accountEnv } from "./accounts";
 const ACTIONS = new Set([
   "models.list", "sessions.list", "sessions.read", "sessions.send", "sessions.draft",
   "sessions.start", "sessions.stop", "sessions.archive", "runs.report",
-  "prs.watch", "prs.unwatch",
 ]);
 const unavailable = (action: string): never => {
   throw new Error(`${action} is not available in background sessions yet`);

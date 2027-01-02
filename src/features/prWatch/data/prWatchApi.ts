@@ -43,6 +43,11 @@ export function prWatchTake(sessionId: string, kind: PrEvent["kind"]): Promise<P
   return invoke<PrEvent | null>("pr_watch_take", { sessionId, kind });
 }
 
+/** Undoes a take of a wake. False: it could not (re-linked, or a newer event waits). */
+export function prWatchPutBack(event: PrEvent): Promise<boolean> {
+  return invoke<boolean>("pr_watch_put_back", { event });
+}
+
 export function prWatchCards(): Promise<PrCard[]> {
   return invoke<PrCard[]>("pr_watch_cards");
 }

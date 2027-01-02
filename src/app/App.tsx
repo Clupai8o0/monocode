@@ -817,7 +817,6 @@ import { useInFlightList } from "../features/sessions/hooks/useInFlightList";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { pullRequestToAutoLink } from "../features/prWatch/model/prOpened";
-import { usePrCards } from "../features/prWatch/hooks/usePrCards";
 import { usePrWatch } from "../features/prWatch/hooks/usePrWatch";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
@@ -6411,16 +6410,6 @@ function Workspace({
       .map((session) => session.id),
     remindersFeatureOn,
   );
-  usePrCards();
-  const prWatchSubmitRef = useRef<Submit | null>(null);
-  usePrWatch({
-    sessionsRef,
-    ensureOpenSession,
-    submitSession: (sessionId, text, attachments = []) =>
-      prWatchSubmitRef.current?.(sessionId, text, attachments) ?? false,
-    onSettled: () => {},
-  });
-
   const dismissNoticesForContinuedSession = useCallback(
     (sessionId: string) => {
       void sessionReminders.dismissDue(sessionId);
@@ -6802,7 +6791,7 @@ function Workspace({
           noteArchiveRefusal(sessionId, `${NEEDS_ANSWER}its folder and branch ${status.branch} are gone`);
           return false;
         }
-        if (status && hasUnmergedWork(status)) {
+        if (status && hasUnmergedWork(status) && !(quiet?.mergedByPr && !status.dirty)) {
           if (quiet || !open) {
             removingSessionIds.current.delete(sessionId);
             noteArchiveRefusal(sessionId, `${NEEDS_ANSWER}unmerged work on ${status.branch}`);
@@ -10731,7 +10720,7 @@ options?.monoBubble;
   );
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
-  prWatchSubmitRef.current = submitSession;
+  usePrWatch({ sessionsRef, ensureOpenSession, submitSessionRef, openingSessionIds, windowClosing });
   const submitUserMessage = useCallback<Submit>((...args) => {
     const result = submitSessionRef.current(...args);
     // Remote sends have their own acceptance receipt from the host.
@@ -12424,7 +12413,7 @@ options?.monoBubble;
     },
   );
 
-  const { onStop } = useTurnStop({
+  const { onStop, stopTurn } = useTurnStop({
     sessionsRef,
     movingChats,
     moveHolds,
@@ -12433,7 +12422,7 @@ options?.monoBubble;
     cancelLocalTurn,
     onStopRef,
   });
-  const sleep = useSleepChatDeps(sessionsRef, engineChatsRef, onStop);
+  const sleep = useSleepChatDeps(sessionsRef, engineChatsRef, stopTurn);
 
   useEffect(() => {
     if (playDockOpen) return;
@@ -12498,7 +12487,7 @@ options?.monoBubble;
     enqueueHarnessEvent,
     flushHarnessEvents,
     onFreshHandoff,
-    onStop,
+    onStop: stopTurn,
   });
 
   const { onApproval, onQuestionReply } = useChatAnswers({ sessionsRef, decideMonoBlockRef });
@@ -13047,8 +13036,8 @@ options?.monoBubble;
     orchestrator.sync();
   }, [sessions]);
 
-  const stopSessionRef = useRef(onStop);
-  stopSessionRef.current = onStop;
+  const stopSessionRef = useRef(stopTurn);
+  stopSessionRef.current = stopTurn;
   const removeSessionRef = useRef(onRemoveHistorySession);
   removeSessionRef.current = onRemoveHistorySession;
 

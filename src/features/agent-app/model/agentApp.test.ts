@@ -3307,10 +3307,14 @@ describe("pull request watch", () => {
     prWatch.prWatchClear.mockResolvedValue(undefined);
   });
 
-  it("watches the calling chat and ignores a sessionId in the request", async () => {
+  it("watches the calling chat and refuses a sessionId in the request", async () => {
     const { source, host } = fixture();
     await expect(
-      handleAgentApp(source, "watch-1", "prs.watch", { sessionId: "other" }, host),
+      handleAgentApp(source, "watch-other", "prs.watch", { sessionId: "other" }, host),
+    ).rejects.toThrow("Unknown prs.watch fields: sessionId");
+    expect(prWatch.prWatchSet).not.toHaveBeenCalled();
+    await expect(
+      handleAgentApp(source, "watch-1", "prs.watch", {}, host),
     ).resolves.toEqual({
       watching: true,
       pr: "acme/widgets#7",
@@ -3348,7 +3352,10 @@ describe("pull request watch", () => {
   it("stops watching the calling chat", async () => {
     const { source, host } = fixture();
     await expect(
-      handleAgentApp(source, "unwatch-1", "prs.unwatch", { sessionId: "other" }, host),
+      handleAgentApp(source, "unwatch-other", "prs.unwatch", { sessionId: "other" }, host),
+    ).rejects.toThrow("Unknown prs.unwatch fields: sessionId");
+    await expect(
+      handleAgentApp(source, "unwatch-1", "prs.unwatch", {}, host),
     ).resolves.toEqual({ watching: false });
     expect(prWatch.prWatchClear).toHaveBeenCalledTimes(1);
     expect(prWatch.prWatchClear).toHaveBeenCalledWith(source.id);

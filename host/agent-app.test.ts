@@ -17,6 +17,20 @@ afterEach(async () => {
 });
 
 describe("background Operator", () => {
+  it("does not offer the pull request watch", async () => {
+    const f = await orchestrationFixture(true);
+    cleanups.push(() => f.close());
+    const id = f.create();
+    f.send(id, "[[fake:hang]]");
+    await f.running(id);
+    const { MONOCODE_APP_ENDPOINT: endpoint, MONOCODE_APP_TOKEN: token } = f.envs()[0].env;
+    for (const action of ["prs.watch", "prs.unwatch"]) {
+      expect(await request(endpoint, { token, namespace: "app", requestId: action, action, input: {} }))
+        .toMatchObject({ ok: false, error: `${action} is not available in background sessions yet` });
+    }
+    await f.engine.stopSession(id);
+  });
+
   it("lets the child's app token report only its own runs, even after provider shutdown", async () => {
     const f = await orchestrationFixture(true);
     cleanups.push(() => f.close());

@@ -140,7 +140,7 @@ describe("useTurnStop", () => {
     app.moveHolds.current.add(id);
     const stopping = Promise.resolve();
     vi.spyOn(orchestrator, "stopForSession").mockReturnValue(stopping);
-    expect(app.onStopRef.current).toBe(app.onStop);
+    expect(app.onStopRef.current).toBe(app.stopTurn);
     expect(app.onStopRef.current?.(id)).toBe(stopping);
     expect(app.noteEffortStop).toHaveBeenCalledWith(id);
     expect(app.movingChats.current.has(id)).toBe(false);
