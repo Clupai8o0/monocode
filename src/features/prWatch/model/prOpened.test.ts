@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { HarnessEvent } from "../../../integrations/harness";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 import {
+  forgetPrCommands,
   openedPr,
   pullRequestToAutoLink,
   shouldAutoLink,
@@ -75,10 +76,11 @@ describe("openedPr", () => {
 });
 
 describe("openedPr on whole scripts", () => {
-  it("unwraps the shell a command was launched through", () => {
-    expect(openedPr("/bin/zsh -lc 'gh pr create --fill'", output)).toEqual(pr);
-    expect(openedPr('bash -lc "cd repo && gh pr create --fill"', output)).toEqual(pr);
-    expect(openedPr("/bin/zsh -lc 'gh pr view 12'", output)).toBeNull();
+  it("never unwraps a launcher itself: the tool event's command is already the script", () => {
+    expect(openedPr("/bin/zsh -lc 'gh pr create --fill'", output)).toBeNull();
+    expect(openedPr('bash -lc "cd repo && gh pr create --fill"', output)).toBeNull();
+    // The loose unwrapper took the text after -c without reading the quotes.
+    expect(openedPr("sh -c 'echo gh pr create --fill'", output)).toBeNull();
   });
 
   it("reads past a heredoc body and never takes commands from inside one", () => {
@@ -207,35 +209,94 @@ describe("shouldAutoLink", () => {
   });
 });
 
+function started(command: string | undefined, callId = "call-1"): HarnessEvent {
+  return { type: "tool.started", callId, title: "Shell", command };
+}
+
 function updated(
   status: string,
-  command: string,
   detail: string | undefined,
-  where: "preview" | "title",
+  more: { command?: string; callId?: string; title?: string; preview?: string } = {},
 ): HarnessEvent {
   return {
     type: "tool.updated",
-    callId: "call-1",
+    callId: more.callId ?? "call-1",
     status,
-    title: where === "title" ? command : "Shell",
+    title: more.title ?? "Shell",
     detail,
-    preview:
-      where === "preview" ? { kind: "shell", title: command } : undefined,
+    command: more.command,
+    preview: more.preview ? { kind: "shell", title: more.preview } : undefined,
   };
 }
 
 describe("pullRequestToAutoLink", () => {
-  it("links a completed shell whose command is in the preview or the title", () => {
-    expect(pullRequestToAutoLink(updated("completed", "gh pr create --fill", output, "preview"), undefined)).toEqual(pr);
-    expect(pullRequestToAutoLink(updated("success", "gh pr create --fill", output, "title"), undefined)).toEqual(pr);
-    expect(pullRequestToAutoLink(updated("completed", "gh pr create --fill", output, "preview"), pr)).toBeNull();
-    expect(pullRequestToAutoLink(updated("failed", "gh pr create --fill", output, "preview"), undefined)).toBeNull();
-    expect(pullRequestToAutoLink(updated("completed", "gh pr view", output, "preview"), undefined)).toBeNull();
+  beforeEach(() => {
+    forgetPrCommands();
+  });
+
+  it("links a finished shell call by the command on its own event", () => {
+    const create = { command: "gh pr create --fill" };
+    expect(pullRequestToAutoLink("chat", updated("completed", output, create), undefined)).toEqual(pr);
+    expect(pullRequestToAutoLink("chat", updated("success", output, create), undefined)).toEqual(pr);
+    expect(pullRequestToAutoLink("chat", updated("completed", output, create), pr)).toBeNull();
+    expect(pullRequestToAutoLink("chat", updated("failed", output, create), undefined)).toBeNull();
+    expect(
+      pullRequestToAutoLink("chat", updated("completed", output, { command: "gh pr view" }), undefined),
+    ).toBeNull();
+    expect(pullRequestToAutoLink("chat", started("gh pr create --fill"), undefined)).toBeNull();
+  });
+
+  it("remembers the command from the call's first event", () => {
+    expect(pullRequestToAutoLink("chat", started("gh pr create --fill"), undefined)).toBeNull();
+    expect(pullRequestToAutoLink("chat", updated("running", undefined), undefined)).toBeNull();
+    expect(pullRequestToAutoLink("chat", updated("completed", output), undefined)).toEqual(pr);
+    // A finished call is forgotten: a second end with the same id links nothing.
+    expect(pullRequestToAutoLink("chat", updated("completed", output), undefined)).toBeNull();
+  });
+
+  it("keeps each chat's and each call's command apart", () => {
+    pullRequestToAutoLink("one", started("gh pr create --fill"), undefined);
+    pullRequestToAutoLink("two", started("gh pr view 12"), undefined);
+    pullRequestToAutoLink("one", started("git status", "call-2"), undefined);
+    expect(pullRequestToAutoLink("two", updated("completed", output), undefined)).toBeNull();
+    expect(
+      pullRequestToAutoLink("one", updated("completed", output, { callId: "call-2" }), undefined),
+    ).toBeNull();
+    expect(pullRequestToAutoLink("one", updated("completed", output), undefined)).toEqual(pr);
+  });
+
+  it("forgets a call that failed, and remembers a command even while the chat has a link", () => {
+    pullRequestToAutoLink("chat", started("gh pr create --fill"), pr);
+    expect(pullRequestToAutoLink("chat", updated("completed", output), undefined)).toEqual(pr);
+    pullRequestToAutoLink("chat", started("gh pr create --fill"), undefined);
+    expect(pullRequestToAutoLink("chat", updated("failed", output), undefined)).toBeNull();
+    expect(pullRequestToAutoLink("chat", updated("completed", output), undefined)).toBeNull();
+  });
+
+  it("never reads the title or the preview: they are shortened, and not only shells have them", () => {
     expect(
       pullRequestToAutoLink(
-        { type: "tool.started", callId: "call-1", title: "gh pr create --fill" },
+        "chat",
+        updated("completed", output, { title: "gh pr create --fill" }),
         undefined,
       ),
+    ).toBeNull();
+    expect(
+      pullRequestToAutoLink(
+        "chat",
+        updated("completed", output, { preview: "gh pr create --fill" }),
+        undefined,
+      ),
+    ).toBeNull();
+  });
+
+  it("holds a bounded number of unfinished calls", () => {
+    pullRequestToAutoLink("chat", started("gh pr create --fill", "first"), undefined);
+    for (let index = 0; index < 200; index += 1) {
+      pullRequestToAutoLink("chat", started("git status", `call-${index}`), undefined);
+    }
+    expect(
+      pullRequestToAutoLink("chat", updated("completed", output, { callId: "first" }), undefined),
     ).toBeNull();
   });
 
@@ -246,6 +307,7 @@ describe("pullRequestToAutoLink", () => {
       "utf8",
     );
     expect(app).toContain("linkOpenedPrRef.current(sessionId, event)");
+    expect(app).toContain("pullRequestToAutoLink(sessionId, event, current)");
     expect(app).toContain("onSetHistorySessionLinkedWorkItem(sessionId, opened)");
     expect(watched).toContain("late().linkOpenedPr?.(sessionId, event)");
   });

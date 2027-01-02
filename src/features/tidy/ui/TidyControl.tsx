@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { orchestrator } from "../../orchestration/model/orchestration";
+import { usePrSettle } from "../../prWatch/hooks/usePrSettle";
 import { powerTimer } from "../../power/model/powerTimers";
 import { pathKey, projectName } from "../../../shared/lib/paths";
 import {
@@ -20,6 +21,7 @@ import {
   subscribeArchiveUndo,
   undoArchive,
 } from "../model/archiveUndo";
+import { queuedNow } from "../model/settled";
 import { useFolderInfo } from "./useFolderInfo";
 import {
   cachedCleanupRows,
@@ -146,6 +148,14 @@ export const TidyControl = memo(function TidyControl({
   // user or be opened while earlier ones are being archived.
   const guard = useRef({ ...held, openSessionIds });
   guard.current = { ...held, openSessionIds };
+  usePrSettle({
+    held: (id) => isHeld(id, guard.current) || queuedNow(id),
+    archive: async (id, mode) => {
+      const done = await onArchive(id, true, mode);
+      if (done) forgetCleanupRows([id]);
+      return done;
+    },
+  });
 
   // Summaries of what this panel archived, so Undo can put the rows back.
   const [batch, setBatch] = useState<TidyResult | null>(null);

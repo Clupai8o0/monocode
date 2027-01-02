@@ -7297,7 +7297,7 @@ function Workspace({
     const current = sessionsRef.current.find(
       (session) => session.id === sessionId,
     )?.linkedWorkItem;
-    const opened = pullRequestToAutoLink(event, current);
+    const opened = pullRequestToAutoLink(sessionId, event, current);
     if (opened) {
       void onSetHistorySessionLinkedWorkItem(sessionId, opened);
     }

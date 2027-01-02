@@ -1,5 +1,4 @@
 import type { HarnessEvent } from "../../../integrations/harness";
-import { unwrapShellCommand } from "../../../integrations/harness/core/shellIntent";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 import { parseGithubWorkItemUrl } from "../../sessions/model/sessionWorkItem";
 import { shellCommands } from "./shellScript";
@@ -32,27 +31,75 @@ export function shouldAutoLink(
   return true;
 }
 
+/** Scripts of shell calls that have not finished, by chat and call. Oldest out first. */
+const MAX_CALLS = 200;
+const running = new Map<string, string>();
+
+/** Drops every remembered script. */
+export function forgetPrCommands(): void {
+  running.clear();
+}
+
 /**
- * The PR to attach after this tool event, or null.
- * The command is the shell preview title, or the tool title when that is absent.
- * The output is the tool detail. Only a finished call with no existing link counts.
+ * The script of this shell call. Adapters send it on the call's first event and
+ * not always on its last, so it is kept until the call ends.
+ */
+function commandOfCall(
+  sessionId: string,
+  event: Extract<HarnessEvent, { type: "tool.started" | "tool.updated" }>,
+): string | undefined {
+  const key = `${sessionId}\n${event.callId}`;
+  const command = event.command ?? running.get(key);
+  if (event.type === "tool.updated" && hasEnded(event.status)) {
+    running.delete(key);
+    return command;
+  }
+  if (event.command !== undefined) {
+    running.delete(key);
+    running.set(key, event.command);
+    if (running.size > MAX_CALLS) {
+      const oldest = running.keys().next().value;
+      if (oldest !== undefined) {
+        running.delete(oldest);
+      }
+    }
+  }
+  return command;
+}
+
+function hasEnded(status: string | undefined): boolean {
+  return (
+    status === "completed" ||
+    status === "success" ||
+    status === "failed" ||
+    status === "error" ||
+    status === "cancelled"
+  );
+}
+
+/**
+ * The PR to attach after this tool event, or null. Call it with every event of
+ * the chat. Only the event's `command` is read, which is the whole script and is
+ * set on real shell calls alone: a title or preview is shortened and other tools
+ * have them too. The output is the tool detail. Only a finished call with no
+ * existing link counts.
  */
 export function pullRequestToAutoLink(
+  sessionId: string,
   event: HarnessEvent,
   current: LinkedWorkItem | undefined,
 ): LinkedWorkItem | null {
+  if (event.type !== "tool.started" && event.type !== "tool.updated") {
+    return null;
+  }
+  const command = commandOfCall(sessionId, event);
   if (event.type !== "tool.updated") {
     return null;
   }
   if (event.status !== "completed" && event.status !== "success") {
     return null;
   }
-  const fromPreview = openedPr(event.preview?.title, event.detail);
-  const opened =
-    fromPreview ??
-    (event.title && event.title !== event.preview?.title
-      ? openedPr(event.title, event.detail)
-      : null);
+  const opened = openedPr(command, event.detail);
   if (!opened || !shouldAutoLink(current, opened)) {
     return null;
   }
@@ -64,7 +111,8 @@ export function pullRequestToAutoLink(
  * other gh command whose output could be taken for the create's.
  */
 function commandOpensPullRequest(command: string): boolean {
-  const commands = shellCommands(unwrapShellCommand(command));
+  // No unwrapping here: the adapter already took the launcher off, strictly.
+  const commands = shellCommands(command);
   if (!commands) {
     return false;
   }
