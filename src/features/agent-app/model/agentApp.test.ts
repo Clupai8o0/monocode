@@ -3361,6 +3361,18 @@ describe("pull request watch", () => {
     expect(prWatch.prWatchClear).toHaveBeenCalledWith(source.id);
   });
 
+  it("says the watch is off when it was turned off during the call", async () => {
+    const { source, host } = fixture();
+    prWatch.prWatchSet.mockResolvedValue({ ...card, watching: false });
+    await expect(
+      handleAgentApp(source, "watch-cancelled", "prs.watch", {}, host),
+    ).resolves.toEqual({
+      watching: false,
+      pr: "acme/widgets#7",
+      note: "The watch was turned off. Do not wait for a message.",
+    });
+  });
+
   it("works with Operator off while sessions.archive still refuses", async () => {
     const { source, host } = fixture();
     host.policy = async () => ({

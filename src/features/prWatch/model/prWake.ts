@@ -1,6 +1,7 @@
 import { needsItems } from "../../needsYou/model/needsYou";
 import type { Session } from "../../sessions/model/session";
 import type { PrEvent } from "../data/prWatchApi";
+import type { PrNoteUntil } from "./prCards";
 
 /** Where a chat that is not in this window's open list stands. */
 export type ChatPlace = "closed" | "archived" | "deleted" | "removed" | "unread";
@@ -26,7 +27,7 @@ export type WakeDeps = {
     text: string,
     attachments: [],
   ) => boolean | Promise<boolean>;
-  note: (sessionId: string, text: string) => void;
+  note: (sessionId: string, text: string, until: PrNoteUntil) => void;
   onSettled: (event: PrEvent) => void;
   now: () => number;
 };
@@ -54,14 +55,15 @@ export function resetRefusedWakes(): void {
 /**
  * True when this chat can take a wake now. A running turn, a queued message,
  * a usage limit, or an approval or question (from the needs-you model) waits
- * for the next tick.
+ * for the next tick. A limit the app will continue by itself at its reset
+ * waits until that is done: the automatic resume clears or disarms it.
  */
 export function shouldWake(chat: Session, now: number = Date.now()): boolean {
   if (chat.busy || chat.runtimeBusy) {
     return false;
   }
   const limit = chat.usageLimit;
-  if (limit && (limit.resetsAt == null || limit.resetsAt > now)) {
+  if (limit && (limit.resumeAtReset || limit.resetsAt == null || limit.resetsAt > now)) {
     return false;
   }
   if ((chat.queuedMessages?.length ?? 0) > 0) {
@@ -123,7 +125,7 @@ async function drop(sessionId: string, deps: WakeDeps): Promise<void> {
 /** Takes the wake of a chat whose folder is gone and says so on its card. */
 async function dropRemoved(sessionId: string, deps: WakeDeps): Promise<void> {
   if (!deps.closing() && (await deps.take(sessionId, "wake"))) {
-    deps.note(sessionId, "Not woken: this chat's folder was removed.");
+    deps.note(sessionId, "Not woken: this chat's folder was removed.", "watch");
   }
 }
 
@@ -198,6 +200,6 @@ async function takeAndSend(
     failure = reasonOf(error);
   }
   refusedWakes.set(refusedKey(taken), deps.now());
-  deps.note(sessionId, wakeNote(failure));
+  deps.note(sessionId, wakeNote(failure), "wake");
   await deps.putBack(taken);
 }

@@ -123,11 +123,10 @@ it("leaves the event while the chat is held, and when it cannot be read", async 
   expect(unread.archive).not.toHaveBeenCalled();
 });
 
-it("takes and drops the event when the setting is off, or the chat is gone, archived or pinned", async () => {
+it("takes and drops the event when the setting is off, or the chat is gone or pinned", async () => {
   for (const used of [
     deps({ setting: false }),
     deps({ read: vi.fn(async () => null) }),
-    deps({ read: vi.fn(async () => chat({ archived: true })) }),
     deps({ read: vi.fn(async () => chat({ pinned: true })) }),
   ]) {
     await settleMergedPr(event(), used);
@@ -272,4 +271,29 @@ it("turns archive-on-merge on by default, beside Snooze", async () => {
   const used = deps({ setting: undefined });
   await settleMergedPr(event(), used);
   expect(used.archive).toHaveBeenCalledOnce();
+});
+
+it("leaves an archived chat's event for one poll, so the window that archived it can take it", async () => {
+  const used = deps({ read: vi.fn(async () => chat({ archived: true })) });
+  await settleMergedPr(event(), used);
+  expect(used.take).not.toHaveBeenCalled();
+  await settleMergedPr(event(), used);
+  expect(used.take).toHaveBeenCalledExactlyOnceWith("s", "merged");
+  expect(used.archive).not.toHaveBeenCalled();
+});
+
+it("still offers the Undo when the take fails, and does not archive the chat again", async () => {
+  const used = deps({
+    take: vi.fn(async (): Promise<PrEvent | null> => {
+      throw new Error("offline");
+    }),
+  });
+  await settleMergedPr(event(), used);
+  expect(archiveUndoSnapshot()?.label).toBe("PR #7 merged: chat archived");
+
+  // The person pressed Undo: the event comes again and is only taken.
+  used.take.mockResolvedValue(event());
+  await settleMergedPr(event(), used);
+  expect(used.archive).toHaveBeenCalledTimes(1);
+  expect(used.take).toHaveBeenCalledTimes(2);
 });

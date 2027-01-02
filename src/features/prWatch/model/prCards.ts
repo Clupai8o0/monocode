@@ -1,7 +1,13 @@
 import type { PrCard } from "../data/prWatchApi";
 
-/** A card as the window shows it. `note` lasts until the next poll that succeeds. */
+/** A card as the window shows it. How long `note` lasts is its `PrNoteUntil`. */
 export type PrCardRow = PrCard & { note?: string };
+
+/**
+ * When a note leaves its card: at the next poll that succeeds, when the
+ * chat's wake no longer waits, or when the card is watched again or gone.
+ */
+export type PrNoteUntil = "poll" | "wake" | "watch";
 
 const fields = [
   "sessionId",
@@ -19,7 +25,7 @@ const fields = [
 ] as const;
 
 let cards: readonly PrCardRow[] = [];
-const notes = new Map<string, string>();
+const notes = new Map<string, { text: string; until: PrNoteUntil }>();
 const listeners = new Set<() => void>();
 
 export function subscribe(listener: () => void): () => void {
@@ -37,17 +43,35 @@ export function prCardOf(sessionId: string): PrCardRow | undefined {
   return cards.find((card) => card.sessionId === sessionId);
 }
 
-/** Shown on the card until the next poll that succeeds. */
-export function setPrCardNote(sessionId: string, note: string) {
+/** Shown on the card until `until` says it goes. */
+export function setPrCardNote(sessionId: string, note: string, until: PrNoteUntil = "poll") {
   const text = note.trim();
-  if (!text || notes.get(sessionId) === text) {
+  const old = notes.get(sessionId);
+  if (!text || (old?.text === text && old.until === until)) {
     return;
   }
-  notes.set(sessionId, text);
+  notes.set(sessionId, { text, until });
   publishPrCards(cards);
 }
 
-/** A successful poll drops every note. A failed poll leaves them. */
+/**
+ * The cards of a poll that succeeded. `waking` holds the chats whose wake
+ * still waits. Notes whose time is over go; a failed poll leaves them all.
+ */
+export function publishPolledPrCards(next: readonly PrCard[], waking: ReadonlySet<string>) {
+  for (const [sessionId, note] of notes) {
+    const card = next.find((row) => row.sessionId === sessionId);
+    const stays =
+      (note.until === "wake" && waking.has(sessionId)) ||
+      (note.until === "watch" && card !== undefined && !card.watching);
+    if (!stays) {
+      notes.delete(sessionId);
+    }
+  }
+  publishPrCards(next);
+}
+
+/** Drops every note. */
 export function clearPrCardNotes() {
   if (notes.size === 0) {
     return;
@@ -70,7 +94,7 @@ export function publishPrCards(next: readonly PrCard[]) {
 function stampNotes(next: readonly PrCard[]): PrCardRow[] {
   return next.map((card) => {
     const row = card as PrCardRow;
-    const note = notes.get(row.sessionId);
+    const note = notes.get(row.sessionId)?.text;
     if (!note) {
       if (row.note === undefined) {
         return row;

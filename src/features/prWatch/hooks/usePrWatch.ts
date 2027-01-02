@@ -14,7 +14,7 @@ import {
   prWatchPutBack,
   prWatchTake,
 } from "../data/prWatchApi";
-import { clearPrCardNotes, publishPrCards, setPrCardNote } from "../model/prCards";
+import { publishPolledPrCards, setPrCardNote } from "../model/prCards";
 import { offerPrSettle } from "../model/prSettleQueue";
 import { deliverPrEvents, type ChatPlace } from "../model/prWake";
 import { beginTick, PR_BOOT_MS, pollIntervalMs, readSmokePollSeconds } from "../model/prWatchRun";
@@ -90,8 +90,14 @@ export function usePrWatch(args: Args) {
           if (stopped) {
             return;
           }
-          clearPrCardNotes();
-          publishPrCards(result.cards);
+          publishPolledPrCards(
+            result.cards,
+            new Set(
+              result.events
+                .filter((event) => event.kind === "wake")
+                .map((event) => event.sessionId),
+            ),
+          );
           await deliverPrEvents(result.events, {
             sessions: () => current.sessionsRef.current ?? [],
             place: placeOf,

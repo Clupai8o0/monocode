@@ -260,3 +260,20 @@ it("ends a watch and reads the cards again, ignoring errors", async () => {
   expect(api.prWatchClear).toHaveBeenLastCalledWith("s1");
   expect(api.readPrCards).toHaveBeenCalledOnce();
 });
+
+it("keeps a refused wake's note while that wake still waits", async () => {
+  sessions = [{ id: "s1", busy: true, blocks: [], cwd: "/tmp/project" } as unknown as Session];
+  publishPrCards([card]);
+  setPrCardNote("s1", "Could not wake this chat: earlier", "wake");
+  api.prWatchPoll.mockResolvedValueOnce({ cards: [card], events: [wakeEvent] });
+  await mount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(prCardOf("s1")?.note).toBe("Could not wake this chat: earlier");
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(prCardOf("s1")?.note).toBeUndefined();
+});

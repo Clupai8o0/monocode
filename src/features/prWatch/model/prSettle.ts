@@ -35,10 +35,20 @@ const TRIES = 3;
 
 const refused = new Map<string, number>();
 const running = new Set<string>();
+/** Events whose chat was found archived on the last poll. */
+const seenArchived = new Set<string>();
+/** Events this window archived the chat for, whose take failed. */
+const untaken = new Set<string>();
+
+function eventKey(event: PrEvent): string {
+  return JSON.stringify([event.sessionId, event.repo, event.number]);
+}
 
 export function resetPrSettle() {
   refused.clear();
   running.clear();
+  seenArchived.clear();
+  untaken.clear();
 }
 
 export function settleChoice(now: {
@@ -92,6 +102,14 @@ export async function settleMergedPr(event: PrEvent, deps: SettleDeps): Promise<
 
 async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
   const id = event.sessionId;
+  const key = eventKey(event);
+  if (untaken.has(key)) {
+    // Archived here already. The chat may be back by Undo: only take.
+    if (await deps.take(id, "merged")) {
+      untaken.delete(key);
+    }
+    return;
+  }
   const setting = settingOn(deps);
   if (settleChoice({ setting, held: deps.held(id), chat: null }) === "wait") {
     return;
@@ -110,9 +128,17 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
   }
   if (choice === "drop" || !chat) {
     refused.delete(id);
+    // Another window may have archived the chat a moment ago and be about
+    // to take the event for its Undo: it gets one poll to do so.
+    if (setting && chat?.row.archived && !seenArchived.has(key)) {
+      seenArchived.add(key);
+      return;
+    }
+    seenArchived.delete(key);
     await deps.take(id, "merged");
     return;
   }
+  seenArchived.delete(key);
   try {
     if (await deps.elsewhere?.(id)) {
       return;
@@ -154,8 +180,17 @@ async function settle(event: PrEvent, deps: SettleDeps): Promise<void> {
   }
   refused.delete(id);
   // Two windows can archive a chat open in neither. Only the one that gets
-  // the event offers the Undo and later removes the folder.
-  if (!(await deps.take(id, "merged"))) {
+  // the event offers the Undo and later removes the folder. A take that
+  // fails leaves the event: it is taken on a later poll, without a second
+  // archive, so an Undo used in between holds.
+  let taken: PrEvent | null;
+  try {
+    taken = await deps.take(id, "merged");
+  } catch {
+    untaken.add(key);
+    taken = event;
+  }
+  if (!taken) {
     return;
   }
   offerArchiveUndo([

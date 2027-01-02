@@ -1,10 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PrCard } from "../data/prWatchApi";
 import {
+  clearPrCardNotes,
   getSnapshot,
   prCardOf,
+  publishPolledPrCards,
   publishPrCards,
   savePrCards,
+  setPrCardNote,
   startPrCardsRead,
   subscribe,
 } from "./prCards";
@@ -67,4 +70,40 @@ it("drops a read's answer only when a newer answer or a save has landed", () => 
 
   startPrCardsRead()([row("After")]);
   expect(prCardOf("s1")?.title).toBe("After");
+});
+
+it("keeps each note after a good poll for as long as its kind says", () => {
+  clearPrCardNotes();
+  const rows = [
+    row("One"),
+    { ...row("Two"), sessionId: "s2" },
+    { ...row("Three"), sessionId: "s3" },
+  ];
+  publishPrCards(rows);
+  setPrCardNote("s1", "until the next poll");
+  setPrCardNote("s2", "the send was refused", "wake");
+  setPrCardNote("s3", "the folder was removed", "watch");
+
+  publishPolledPrCards(rows, new Set(["s2"]));
+  expect(prCardOf("s1")?.note).toBeUndefined();
+  expect(prCardOf("s2")?.note).toBe("the send was refused");
+  expect(prCardOf("s3")?.note).toBe("the folder was removed");
+
+  // The wake was sent or dropped: its note goes. The removed folder's stays.
+  publishPolledPrCards(rows, new Set());
+  expect(prCardOf("s2")?.note).toBeUndefined();
+  expect(prCardOf("s3")?.note).toBe("the folder was removed");
+
+  // Watched again: the note goes, and does not come back.
+  const watched = rows.map((card) => (card.sessionId === "s3" ? { ...card, watching: true } : card));
+  publishPolledPrCards(watched, new Set());
+  expect(prCardOf("s3")?.note).toBeUndefined();
+  publishPolledPrCards(rows, new Set());
+  expect(prCardOf("s3")?.note).toBeUndefined();
+
+  // A card that is gone takes its note with it.
+  setPrCardNote("s3", "the folder was removed", "watch");
+  publishPolledPrCards(rows.slice(0, 2), new Set());
+  publishPolledPrCards(rows, new Set());
+  expect(prCardOf("s3")?.note).toBeUndefined();
 });

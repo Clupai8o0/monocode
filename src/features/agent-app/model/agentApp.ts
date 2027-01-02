@@ -2043,6 +2043,14 @@ export async function handleAgentApp(
       try {
         const card = await prWatchSet(source.id, "agent");
         const pr = `${card.repo}#${card.number}`;
+        if (!card.watching) {
+          // The person's Stop, or another clear, came while GitHub was read.
+          return {
+            watching: false,
+            pr,
+            note: "The watch was turned off. Do not wait for a message.",
+          };
+        }
         if (card.news) {
           return {
             watching: true,

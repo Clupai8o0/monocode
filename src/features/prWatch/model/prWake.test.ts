@@ -6,6 +6,7 @@ import {
   prCardOf,
   publishPrCards,
   setPrCardNote,
+  type PrNoteUntil,
 } from "./prCards";
 import {
   deliverPrEvents,
@@ -76,7 +77,9 @@ function harness(sessions: Session[] = [chat()]) {
   const closing = vi.fn(() => false);
   const onSettled = vi.fn();
   const clock = { at: 1_000_000 };
-  const note = (sessionId: string, text: string) => setPrCardNote(sessionId, text);
+  const note = vi.fn((sessionId: string, text: string, until: PrNoteUntil) =>
+    setPrCardNote(sessionId, text, until),
+  );
   const run = (events: PrEvent[]) =>
     deliverPrEvents(events, {
       sessions: () => rows,
@@ -96,7 +99,7 @@ function harness(sessions: Session[] = [chat()]) {
   return {
     clock,
     rows, take, putBack, ensureOpenSession, release, submitSession,
-    place, viewed, elsewhere, closing, onSettled, run,
+    place, viewed, elsewhere, closing, onSettled, note, run,
   };
 }
 
@@ -368,4 +371,34 @@ it("wakes an idle chat and holds one that still needs the user", () => {
   expect(shouldWake(chat())).toBe(true);
   expect(shouldWake(chat({ busy: true }))).toBe(false);
   expect(shouldWake(chat({ runtimeBusy: true }))).toBe(false);
+});
+
+it("leaves the wake to the automatic resume while one is set for the limit", async () => {
+  const armed = harness([chat({ usageLimit: { resetsAt: 1, resumeAtReset: true } })]);
+  await armed.run([wake()]);
+  expect(armed.take).not.toHaveBeenCalled();
+  expect(armed.submitSession).not.toHaveBeenCalled();
+
+  const manual = harness([chat({ usageLimit: { resetsAt: 1, resumeAtReset: false } })]);
+  await manual.run([wake()]);
+  expect(manual.submitSession).toHaveBeenCalledOnce();
+});
+
+it("says how long each note stays on the card", async () => {
+  const refused = harness();
+  refused.submitSession.mockResolvedValueOnce(false);
+  await refused.run([wake()]);
+  expect(refused.note).toHaveBeenCalledExactlyOnceWith(
+    "s1",
+    wakeNote("the message was not sent"),
+    "wake",
+  );
+
+  const removed = harness([chat({ worktreeRemoved: true })]);
+  await removed.run([wake()]);
+  expect(removed.note).toHaveBeenCalledExactlyOnceWith(
+    "s1",
+    "Not woken: this chat's folder was removed.",
+    "watch",
+  );
 });
