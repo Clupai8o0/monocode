@@ -601,12 +601,10 @@ import {
   beginSessionTurn,
   finishSessionTurn,
   applySessionCheckpoint,
-  captureSessionCheckpoint,
   forgetSessionCheckpoint,
   flushSessionCheckpoint,
   keepSessionChanges,
   notifyReviewChanged,
-  prepareSessionCheckpoint,
   sessionCheckpointCleanupSafe,
   sessionCheckpointFileDiff,
   sessionCheckpointStatus,
@@ -818,6 +816,8 @@ import type { ModelRunOp } from "../features/sessions/model/modelRuns";
 import { useInFlightList } from "../features/sessions/hooks/useInFlightList";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
+import { pullRequestToAutoLink } from "../features/prWatch/model/prOpened";
+import { usePrCards } from "../features/prWatch/hooks/usePrCards";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { compareLiveAgents, liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
@@ -1151,6 +1151,7 @@ import {
   useQuestionInteraction,
 } from "../features/sessions/hooks/useChatAnswers";
 import { useTurnHooks } from "../features/sessions/runtime/useTurnHooks";
+import { trackSessionEdits } from "../features/sessions/runtime/trackSessionEdits";
 
 const SearchView = lazySurface(
   async () => {
@@ -6409,6 +6410,7 @@ function Workspace({
       .map((session) => session.id),
     remindersFeatureOn,
   );
+  usePrCards();
 
   const dismissNoticesForContinuedSession = useCallback(
     (sessionId: string) => {
@@ -7289,6 +7291,19 @@ function Workspace({
     },
     [history, invalidateLoadedSession, refreshHistory, sidebarCwd],
   );
+
+  const linkOpenedPrRef = useRef<
+    (sessionId: string, event: HarnessEvent) => void
+  >(() => undefined);
+  linkOpenedPrRef.current = (sessionId, event) => {
+    const current = sessionsRef.current.find(
+      (session) => session.id === sessionId,
+    )?.linkedWorkItem;
+    const opened = pullRequestToAutoLink(event, current);
+    if (opened) {
+      void onSetHistorySessionLinkedWorkItem(sessionId, opened);
+    }
+  };
 
   const onArchiveHistorySessions = useCallback(
     async (sessionIds: readonly string[], archived: boolean) => {
@@ -9691,6 +9706,7 @@ options?.monoBubble;
           nudgeOpenEditors(event, workCwd);
           if (!orchestrator.forSession(sessionId))
             trackSessionEdits(sessionId, workCwd, event);
+          linkOpenedPrRef.current(sessionId, event);
           const routed = routePlanEvent(event);
           if (routed) enqueueTurnEvent(current, routed);
           // A proposal repair sends again from this turn's own snapshot.
@@ -12516,7 +12532,13 @@ options?.monoBubble;
     releaseMovedRuntime,
     applyLiveSettings,
     enqueueHarnessEvent,
-    late: () => ({ nudgeWorkspace, nudgeOpenEditors, trackSessionEdits }),
+    late: () => ({
+      nudgeWorkspace,
+      nudgeOpenEditors,
+      trackSessionEdits,
+      linkOpenedPr: (sessionId, event) =>
+        linkOpenedPrRef.current(sessionId, event),
+    }),
   });
 
   const { onQuestionInteraction } = useQuestionInteraction({ sessionsRef });
@@ -17496,30 +17518,6 @@ function dropOpenFiles(
     });
   }
   return { ...tab, layout, focusedId, editorPanes };
-}
-
-function trackSessionEdits(
-  sessionId: string,
-  cwd: string,
-  event: HarnessEvent,
-) {
-  if (event.type !== "tool.started" && event.type !== "tool.updated") return;
-  if (!isEditTool(event.kind, event.title, event.preview)) return;
-  const paths = [
-    ...(event.paths ?? []),
-    ...(event.preview?.path ? [event.preview.path] : []),
-  ].filter((path, index, all) => all.indexOf(path) === index);
-  if (paths.length === 0 || cwd === "~") return;
-  const completed =
-    event.type === "tool.updated" &&
-    (event.status === "completed" || event.status === "success");
-  if (!completed) {
-    void prepareSessionCheckpoint(sessionId, cwd, paths).catch(() => undefined);
-    return;
-  }
-  void captureSessionCheckpoint(sessionId, cwd, paths)
-    .catch(() => undefined)
-    .then(() => notifyReviewChanged(sessionId));
 }
 
 function nudgeWorkspace(cwd?: string) {

@@ -96,6 +96,7 @@ type UseTurnHooksArgs = {
     nudgeWorkspace: (cwd?: string) => void;
     nudgeOpenEditors: (event: HarnessEvent, cwd: string) => void;
     trackSessionEdits: (sessionId: string, cwd: string, event: HarnessEvent) => void;
+    linkOpenedPr?: (sessionId: string, event: HarnessEvent) => void;
   };
 };
 
@@ -478,6 +479,7 @@ export function useTurnHooks(args: UseTurnHooksArgs) {
             late().nudgeOpenEditors(event, cwd);
             if (!orchestrator.forSession(sessionId))
               late().trackSessionEdits(sessionId, cwd, event);
+            late().linkOpenedPr?.(sessionId, event);
             enqueueHarnessEvent(sessionId, event);
             sink.event(event);
           };
