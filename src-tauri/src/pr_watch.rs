@@ -29,6 +29,8 @@ struct PrSnapshot {
 struct PrCheckLine {
     name: String,
     state: String,
+    #[serde(default)]
+    started_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,10 +45,22 @@ struct PrReviewLine {
     trusted: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct PrWake {
     failed: Vec<String>,
     reviews: Vec<PrReviewLine>,
+}
+
+/// What the agent has been told, kept in `baseline_json`. Only a wake and a
+/// `set` add to it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Delivered {
+    reviews: BTreeSet<String>,
+    /// Failed check name to the start time of the run that was told.
+    failed: BTreeMap<String, Option<String>>,
+    /// The items of the last wake, for a `set` that finds it still pending.
+    wake: PrWake,
 }
 
 struct PrWakeTarget<'a> {
@@ -90,6 +104,9 @@ pub struct PrCard {
     watching: bool,
     wakes: u32,
     polled_at: i64,
+    /// What the agent has not been told yet; only `set` by the agent fills it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    news: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -143,6 +160,8 @@ struct PollItem {
     session_ids: Vec<String>,
     repo: String,
     number: u64,
+    /// The `tried_at` this claim wrote.
+    claimed_at: i64,
 }
 
 enum RowAction {
@@ -161,7 +180,7 @@ pub(crate) fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
            watching INTEGER NOT NULL CHECK (watching IN (0, 1)),
            set_at INTEGER NOT NULL,
            wakes INTEGER NOT NULL CHECK (wakes >= 0),
-           baseline_json TEXT, -- names of the failed checks the agent knows of
+           baseline_json TEXT, -- what the agent has been told
            last_json TEXT,
            polled_at INTEGER NOT NULL,
            event_json TEXT,
@@ -172,7 +191,8 @@ pub(crate) fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
     if !has_column(conn, "tried_at")? {
         conn.execute_batch(
             "ALTER TABLE pr_watches ADD COLUMN tried_at INTEGER NOT NULL DEFAULT 0;
-             UPDATE pr_watches SET tried_at = polled_at;",
+             -- Rows from before hold a whole snapshot in `baseline_json`.
+             UPDATE pr_watches SET tried_at = polled_at, baseline_json = NULL, watching = 0;",
         )?;
     }
     if !has_column(conn, "dropped_at")? {
@@ -208,43 +228,90 @@ fn failed_now(snapshot: &PrSnapshot) -> bool {
     summary.pending == 0 && summary.failed > 0
 }
 
-/// A failed-check wake needs every check finished and a failure the agent does
-/// not already know. Reviews are compared with the snapshot stored before.
-fn wake_reason(
-    known: &BTreeSet<String>,
-    previous: &PrSnapshot,
-    now: &PrSnapshot,
-) -> Option<PrWake> {
-    if now.state != "open" {
-        return None;
+impl Delivered {
+    fn load(json: &Option<String>) -> Self {
+        json.as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default()
     }
-    let names = failed_name_list(now);
-    let failed = if failed_now(now) && names.iter().any(|name| !known.contains(name)) {
-        names
-    } else {
-        Vec::new()
-    };
-    let reviews = now
-        .reviews
-        .iter()
-        .filter(|review| review.trusted)
-        .filter(|review| !previous.reviews.iter().any(|old| old.id == review.id))
-        .cloned()
-        .collect::<Vec<_>>();
-    if failed.is_empty() && reviews.is_empty() {
-        None
-    } else {
-        Some(PrWake { failed, reviews })
+
+    /// A failure seen pending or passed is forgotten, and so is every one from
+    /// another head. A check merely missing from an answer is not.
+    fn forget(&mut self, previous: Option<&PrSnapshot>, now: &PrSnapshot) {
+        if previous.is_none_or(|previous| previous.head != now.head) {
+            self.failed.clear();
+            return;
+        }
+        self.failed.retain(|name, _| {
+            !now.checks.iter().any(|check| {
+                check.name == *name && matches!(check.state.as_str(), "pending" | "passed")
+            })
+        });
+    }
+
+    /// Another start time is another run, even if it was never seen pending.
+    fn knows(&self, check: &PrCheckLine) -> bool {
+        self.failed.get(&check.name).is_some_and(|at| {
+            !matches!((at, &check.started_at), (Some(told), Some(now)) if told != now)
+        })
+    }
+
+    /// Failed checks and trusted reviews in `now` that the agent was not told.
+    fn undelivered(&self, now: &PrSnapshot) -> PrWake {
+        PrWake {
+            failed: now
+                .checks
+                .iter()
+                .filter(|check| check.state == "failed" && !self.knows(check))
+                .map(|check| check.name.clone())
+                .collect(),
+            reviews: now
+                .reviews
+                .iter()
+                .filter(|review| review.trusted && !self.reviews.contains(&review.id))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    fn add(&mut self, told: &PrWake, now: &PrSnapshot) {
+        for check in &now.checks {
+            if check.state == "failed" && told.failed.contains(&check.name) {
+                self.failed
+                    .insert(check.name.clone(), check.started_at.clone());
+            }
+        }
+        self.reviews
+            .extend(told.reviews.iter().map(|review| review.id.clone()));
+    }
+
+    /// An untrusted review stays unheard even if its author is trusted later.
+    fn mute_untrusted(&mut self, now: &PrSnapshot) {
+        let untrusted = now.reviews.iter().filter(|review| !review.trusted);
+        self.reviews
+            .extend(untrusted.map(|review| review.id.clone()));
     }
 }
 
-/// `gh` can leave a review out of one answer. Keeping every id ever seen stops
-/// it counting as new when it comes back.
-fn remember_reviews(snapshot: &mut PrSnapshot, previous: Option<&PrSnapshot>) {
-    for old in previous.map(|previous| &previous.reviews).into_iter().flatten() {
-        if !snapshot.reviews.iter().any(|review| review.id == old.id) {
-            snapshot.reviews.push(old.clone());
-        }
+/// A failed-check wake needs every check finished and a failure the agent has
+/// not been told. It then names every failed check.
+fn wake_reason(delivered: &Delivered, now: &PrSnapshot) -> Option<PrWake> {
+    if now.state != "open" {
+        return None;
+    }
+    let new = delivered.undelivered(now);
+    let failed = if failed_now(now) && !new.failed.is_empty() {
+        failed_name_list(now)
+    } else {
+        Vec::new()
+    };
+    if failed.is_empty() && new.reviews.is_empty() {
+        None
+    } else {
+        Some(PrWake {
+            failed,
+            reviews: new.reviews,
+        })
     }
 }
 
@@ -257,31 +324,18 @@ fn failed_name_list(snapshot: &PrSnapshot) -> Vec<String> {
         .collect()
 }
 
-/// The failures the agent knows of that still stand in `now`. One seen
-/// pending, passed or gone is forgotten, and so is every one from another head.
-fn still_known(
-    mut known: BTreeSet<String>,
-    previous: &PrSnapshot,
-    now: &PrSnapshot,
-) -> BTreeSet<String> {
-    if previous.head != now.head {
-        return BTreeSet::new();
-    }
-    let failed = failed_name_list(now);
-    known.retain(|name| failed.contains(name));
-    known
-}
-
-fn known_failed_json(names: impl IntoIterator<Item = String>) -> Result<String, String> {
-    let names = names.into_iter().collect::<BTreeSet<_>>();
-    serde_json::to_string(&names).map_err(|error| error.to_string())
-}
-
 fn wake_text(pr: &PrWakeTarget<'_>, wake: &PrWake) -> String {
     let mut lines = vec![format!(
         "PR #{} ({}) changed while you were waiting.",
         pr.number, pr.title
     )];
+    lines.extend(wake_sections(wake));
+    lines.push("You asked to be woken for this PR. Carry on with it.".into());
+    lines.join("\n")
+}
+
+fn wake_sections(wake: &PrWake) -> Vec<String> {
+    let mut lines = Vec::new();
     if !wake.failed.is_empty() {
         lines.push("Failed checks:".into());
         for name in &wake.failed {
@@ -298,7 +352,15 @@ fn wake_text(pr: &PrWakeTarget<'_>, wake: &PrWake) -> String {
             lines.push(line.trim_end().to_string());
         }
     }
-    lines.push("You asked to be woken for this PR. Carry on with it.".into());
+    lines
+}
+
+fn news_text(pr: &PrWakeTarget<'_>, news: &PrWake) -> String {
+    let mut lines = vec![format!(
+        "PR #{} ({}) already has news:",
+        pr.number, pr.title
+    )];
+    lines.extend(wake_sections(news));
     lines.join("\n")
 }
 
@@ -313,7 +375,8 @@ fn due_ids(candidates: &[DueCandidate], now: i64, interval_ms: u64) -> Vec<Strin
             } else {
                 interval.saturating_mul(5)
             };
-            age >= need
+            // A time in the future means the clock moved back.
+            age >= need || row.tried_at > now
         })
         .collect();
     due.sort_by(|left, right| {
@@ -445,7 +508,6 @@ fn conclusion_state(value: &str) -> &'static str {
 /// started last wins; without both start times, the one listed later.
 fn check_lines(rows: Vec<StatusCheckJson>) -> Vec<PrCheckLine> {
     let mut keys: Vec<(bool, String, String)> = Vec::new();
-    let mut started: Vec<Option<String>> = Vec::new();
     let mut lines: Vec<PrCheckLine> = Vec::new();
     for row in rows {
         let context = is_status_context(&row.typename, &row.context);
@@ -473,19 +535,25 @@ fn check_lines(rows: Vec<StatusCheckJson>) -> Vec<PrCheckLine> {
                 format!("{workflow} / {name}")
             },
             state: state.to_string(),
+            started_at: at.clone(),
         };
         let key = (context, workflow, name);
         match keys.iter().position(|old| *old == key) {
             Some(index) => {
-                let older = matches!((&at, &started[index]), (Some(new), Some(old)) if new < old);
-                if !older {
+                // A queued run has no start time yet and is the newest there is.
+                let queued = |line: &PrCheckLine| {
+                    line.state == "pending" && line.started_at.is_none()
+                };
+                let older = matches!(
+                    (&line.started_at, &lines[index].started_at),
+                    (Some(new), Some(old)) if new < old
+                );
+                if queued(&line) || (!queued(&lines[index]) && !older) {
                     lines[index] = line;
-                    started[index] = at;
                 }
             }
             None => {
                 keys.push(key);
-                started.push(at);
                 lines.push(line);
             }
         }
@@ -694,6 +762,16 @@ fn prior_wakes(conn: &Connection, session_id: &str, link: &PrLink) -> Result<i64
     })
 }
 
+/// The chat's link, refused for a chat the next round would drop.
+fn watchable_link(conn: &Connection, session_id: &str) -> Result<PrLink, String> {
+    let link = session_pr_link(conn, session_id)?;
+    let sessions = load_sessions(conn).map_err(|error| error.to_string())?;
+    if sessions.get(session_id).is_none_or(|session| session.archived) {
+        return Err("This chat cannot watch a pull request.".into());
+    }
+    Ok(link)
+}
+
 fn set_watch_at(
     store: &SessionStore,
     session_id: &str,
@@ -704,7 +782,7 @@ fn set_watch_at(
     validate_id(session_id, "session")?;
     let link = {
         let conn = store.lock_conn()?;
-        session_pr_link(&conn, session_id)?
+        watchable_link(&conn, session_id)?
     };
     let prior = {
         let conn = store.lock_conn()?;
@@ -737,7 +815,7 @@ fn write_set(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
-    let current = session_pr_link(&tx, session_id)?;
+    let current = watchable_link(&tx, session_id)?;
     if !same_pr(&link.repo, link.number, &current) {
         return Err("This chat's pull request changed. Try again.".into());
     }
@@ -749,17 +827,57 @@ fn write_set(
         0
     };
     let wakes = wakes_after_set(by, prior)?;
-    let mut snapshot = snapshot.clone();
-    if same {
-        let previous = existing.and_then(|row| stored_snapshot(&row.last_json));
-        remember_reviews(&mut snapshot, previous.as_ref());
+    let row = existing.filter(|_| same);
+    let previous = row.as_ref().and_then(|row| stored_snapshot(&row.last_json));
+    if previous.as_ref().is_some_and(|old| old.state == "merged") {
+        return Err("That pull request is already merged.".into());
     }
-    let snapshot_json = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
+    let mut delivered = row
+        .as_ref()
+        .map(|row| Delivered::load(&row.baseline_json))
+        .unwrap_or_default();
+    delivered.forget(previous.as_ref(), snapshot);
+    let pending = row
+        .and_then(|row| row.event_json)
+        .filter(|json| event_kind(json).as_deref() == Some("wake"));
+    let (event_json, news) = if by == "agent" {
+        let mut news = pending
+            .map(|_| delivered.wake.clone())
+            .unwrap_or_default();
+        let fresh = delivered.undelivered(snapshot);
+        delivered.add(&fresh, snapshot);
+        for name in fresh.failed {
+            if !news.failed.contains(&name) {
+                news.failed.push(name);
+            }
+        }
+        for review in fresh.reviews {
+            if !news.reviews.iter().any(|old| old.id == review.id) {
+                news.reviews.push(review);
+            }
+        }
+        let news = (news != PrWake::default()).then(|| {
+            let pr = PrWakeTarget {
+                number: link.number,
+                title: &snapshot.title,
+            };
+            news_text(&pr, &news)
+        });
+        (None, news)
+    } else {
+        // The person sees the card, so all of it counts as told.
+        let all = Delivered::default().undelivered(snapshot);
+        delivered.add(&all, snapshot);
+        (pending, None)
+    };
+    delivered.mute_untrusted(snapshot);
+    let delivered_json = serde_json::to_string(&delivered).map_err(|error| error.to_string())?;
+    let snapshot_json = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
     tx.execute(
         "INSERT INTO pr_watches (
             session_id, repo, number, watching, set_at, wakes,
             baseline_json, last_json, polled_at, event_json, tried_at
-         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?4, NULL, ?4)
+         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?4, ?8, ?4)
          ON CONFLICT(session_id) DO UPDATE SET
             repo = excluded.repo,
             number = excluded.number,
@@ -769,7 +887,7 @@ fn write_set(
             baseline_json = excluded.baseline_json,
             last_json = excluded.last_json,
             polled_at = excluded.polled_at,
-            event_json = NULL,
+            event_json = excluded.event_json,
             tried_at = excluded.tried_at,
             dropped_at = NULL",
         params![
@@ -778,15 +896,19 @@ fn write_set(
             link.number as i64,
             now,
             wakes,
-            known_failed_json(failed_name_list(&snapshot))?,
-            snapshot_json
+            delivered_json,
+            snapshot_json,
+            event_json
         ],
     )
     .map_err(|error| error.to_string())?;
     let row = load_watch(&tx, session_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Pull request watch was not saved.".to_string())?;
-    let card = card_from(&row, now);
+    let card = PrCard {
+        news,
+        ..card_from(&row, now)
+    };
     tx.commit().map_err(|error| error.to_string())?;
     Ok(card)
 }
@@ -813,23 +935,39 @@ fn event_kind(json: &str) -> Option<String> {
         .map(|event| event.kind)
 }
 
-/// The database is locked to claim the round and again to apply each answer,
-/// never while `gh` runs.
+#[cfg(test)]
 fn poll_at(
     store: &SessionStore,
     interval_ms: u64,
     now: i64,
     fetch: &dyn Fn(&str, u64) -> Result<String, String>,
 ) -> Result<PollOutcome, String> {
+    poll_with(store, interval_ms, &|| now, fetch)
+}
+
+/// The database is locked to claim each pull request and again to apply its
+/// answer, never while `gh` runs. `clock` is read at each claim, so a stamp
+/// from another round is never ahead of it.
+fn poll_with(
+    store: &SessionStore,
+    interval_ms: u64,
+    clock: &dyn Fn() -> i64,
+    fetch: &dyn Fn(&str, u64) -> Result<String, String>,
+) -> Result<PollOutcome, String> {
     let mut changed = {
         let mut conn = store.lock_conn()?;
-        reconcile(&mut conn, now)?
+        reconcile(&mut conn, clock())?
     };
-    let plan = {
-        let mut conn = store.lock_conn()?;
-        claim_due(&mut conn, now, interval_ms)?
-    };
-    for item in plan {
+    let mut done = HashSet::new();
+    for _ in 0..MAX_PER_ROUND {
+        let claimed = {
+            let mut conn = store.lock_conn()?;
+            claim_next(&mut conn, clock(), interval_ms, &done)?
+        };
+        let Some(item) = claimed else {
+            break;
+        };
+        done.insert((item.repo.to_ascii_lowercase(), item.number));
         let json = match fetch(&item.repo, item.number) {
             Ok(json) => json,
             Err(_) => continue,
@@ -842,13 +980,15 @@ fn poll_at(
             Err(_) => continue,
         };
         let mut conn = store.lock_conn()?;
-        if apply_snapshot(&mut conn, &item, &snapshot, now)? {
+        if apply_snapshot(&mut conn, &item, &snapshot)? {
             changed = true;
         }
     }
-    let conn = store.lock_conn()?;
+    let mut conn = store.lock_conn()?;
+    // A chat may have been relinked or archived while `gh` ran.
+    changed |= reconcile(&mut conn, clock())?;
     Ok(PollOutcome {
-        result: read_result(&conn, now)?,
+        result: read_result(&conn, clock())?,
         changed,
     })
 }
@@ -857,14 +997,13 @@ fn apply_snapshot(
     conn: &mut Connection,
     item: &PollItem,
     snapshot: &PrSnapshot,
-    now: i64,
 ) -> Result<bool, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
     let mut wrote = false;
     for session_id in &item.session_ids {
-        wrote |= apply_in(&tx, session_id, item.number, &mut snapshot.clone(), now)?;
+        wrote |= apply_in(&tx, session_id, item.number, &mut snapshot.clone(), item.claimed_at)?;
     }
     tx.commit().map_err(|error| error.to_string())?;
     Ok(wrote)
@@ -900,19 +1039,11 @@ fn apply_in(
         snapshot.url = link.url.clone();
     }
     let previous = stored_snapshot(&row.last_json);
-    let known = row
-        .baseline_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str(json).ok())
-        .unwrap_or_default();
-    let known = previous
-        .as_ref()
-        .map(|previous| still_known(known, previous, snapshot))
-        .unwrap_or_default();
+    let mut delivered = Delivered::load(&row.baseline_json);
+    delivered.forget(previous.as_ref(), snapshot);
     let mut watching = row.watching && !watch_expired(row.set_at, now);
     let mut wakes = row.wakes;
     let mut event_json = row.event_json.clone();
-    remember_reviews(snapshot, previous.as_ref());
     if snapshot.state == "open"
         && event_json.as_deref().and_then(event_kind).as_deref() == Some("closed")
     {
@@ -928,20 +1059,16 @@ fn apply_in(
         }
         watching = false;
     } else if watching {
-        if let Some(previous) = previous.as_ref() {
-            if let Some(wake) = wake_reason(&known, previous, snapshot) {
-                event_json = Some(event_json_text(&wake_event(session_id, &link, snapshot, &wake))?);
-                wakes = wakes.saturating_add(1);
-                watching = false;
-            }
+        if let Some(wake) = wake_reason(&delivered, snapshot) {
+            event_json = Some(event_json_text(&wake_event(session_id, &link, snapshot, &wake))?);
+            wakes = wakes.saturating_add(1);
+            watching = false;
+            delivered.add(&wake, snapshot);
+            delivered.wake = wake;
         }
+        delivered.mute_untrusted(snapshot);
     }
-    let settled = checks_summary(snapshot).pending == 0;
-    let known_json = if settled {
-        known_failed_json(failed_name_list(snapshot))?
-    } else {
-        known_failed_json(known)?
-    };
+    let delivered_json = serde_json::to_string(&delivered).map_err(|error| error.to_string())?;
     let snapshot_json = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
     let updated = tx
         .execute(
@@ -955,7 +1082,7 @@ fn apply_in(
                 if watching { 1 } else { 0 },
                 wakes,
                 event_json,
-                known_json,
+                delivered_json,
                 session_id
             ],
         )
@@ -1092,9 +1219,15 @@ fn should_poll(row: &WatchRow, session: Option<&SessionFlag>) -> bool {
     row_matches(row, link) && snapshot_state(&row.last_json).as_deref() != Some("merged")
 }
 
-/// Picks the due pull requests and stamps `tried_at` on their rows in one
-/// transaction, so no other poll picks them and a failing one waits its turn.
-fn claim_due(conn: &mut Connection, now: i64, interval_ms: u64) -> Result<Vec<PollItem>, String> {
+/// Picks the next due pull request not yet in `done` and stamps `tried_at` on
+/// its rows in one transaction, so no other poll picks it and a failing one
+/// waits its turn.
+fn claim_next(
+    conn: &mut Connection,
+    now: i64,
+    interval_ms: u64,
+    done: &HashSet<(String, u64)>,
+) -> Result<Option<PollItem>, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
@@ -1108,17 +1241,20 @@ fn claim_due(conn: &mut Connection, now: i64, interval_ms: u64) -> Result<Vec<Po
         let Ok(number) = u64::try_from(row.number) else {
             continue;
         };
+        let key = (row.repo.to_ascii_lowercase(), number);
+        if done.contains(&key) {
+            continue;
+        }
         let watching = row.watching && !watch_expired(row.set_at, now);
-        let group = groups
-            .entry((row.repo.to_ascii_lowercase(), number))
-            .or_insert_with(|| {
-                let item = PollItem {
-                    session_ids: Vec::new(),
-                    repo: row.repo.clone(),
-                    number,
-                };
-                (item, false, row.tried_at)
-            });
+        let group = groups.entry(key).or_insert_with(|| {
+            let item = PollItem {
+                session_ids: Vec::new(),
+                repo: row.repo.clone(),
+                number,
+                claimed_at: now,
+            };
+            (item, false, row.tried_at)
+        });
         group.0.session_ids.push(row.session_id.clone());
         group.1 |= watching;
         group.2 = group.2.min(row.tried_at);
@@ -1132,15 +1268,14 @@ fn claim_due(conn: &mut Connection, now: i64, interval_ms: u64) -> Result<Vec<Po
             tried_at: *tried_at,
         })
         .collect::<Vec<_>>();
-    let mut items = groups
-        .into_values()
-        .map(|(item, _, _)| (item.session_ids[0].clone(), item))
-        .collect::<HashMap<_, _>>();
-    let plan = due_ids(&candidates, now, interval_ms)
-        .iter()
-        .filter_map(|id| items.remove(id))
-        .collect::<Vec<_>>();
-    for session_id in plan.iter().flat_map(|item| &item.session_ids) {
+    let next = due_ids(&candidates, now, interval_ms).into_iter().next();
+    let item = next.and_then(|id| {
+        groups
+            .into_values()
+            .map(|(item, _, _)| item)
+            .find(|item| item.session_ids[0] == id)
+    });
+    for session_id in item.iter().flat_map(|item| &item.session_ids) {
         tx.execute(
             "UPDATE pr_watches SET tried_at = ?1 WHERE session_id = ?2",
             params![now, session_id],
@@ -1148,7 +1283,7 @@ fn claim_due(conn: &mut Connection, now: i64, interval_ms: u64) -> Result<Vec<Po
         .map_err(|error| error.to_string())?;
     }
     tx.commit().map_err(|error| error.to_string())?;
-    Ok(plan)
+    Ok(item)
 }
 
 fn insert_fresh(conn: &Connection, session_id: &str, link: &PrLink) -> rusqlite::Result<()> {
@@ -1216,6 +1351,7 @@ fn card_from(row: &WatchRow, now: i64) -> PrCard {
         watching: row.watching && !watch_expired(row.set_at, now),
         wakes: u32::try_from(row.wakes).unwrap_or(0),
         polled_at: row.polled_at,
+        news: None,
     }
 }
 
@@ -1379,7 +1515,7 @@ pub async fn pr_watch_clear(app: AppHandle, session_id: String) -> Result<(), St
 pub async fn pr_watch_poll(app: AppHandle, interval_ms: u64) -> Result<PrPollResult, String> {
     blocking(move || {
         let store = app.state::<SessionStore>();
-        let outcome = poll_at(store.inner(), interval_ms, now_millis(), &gh_fetch)?;
+        let outcome = poll_with(store.inner(), interval_ms, &now_millis, &gh_fetch)?;
         if outcome.changed {
             let _ = app.emit(UPDATED, ());
         }
@@ -1432,16 +1568,19 @@ mod tests {
                 .map(|(name, state)| PrCheckLine {
                     name: (*name).into(),
                     state: (*state).into(),
+                    started_at: None,
                 })
                 .collect(),
             reviews: reviews.to_vec(),
         }
     }
 
-    /// `wake_reason` as a poll calls it, the agent knowing what `previous` failed.
+    /// `wake_reason` as a poll calls it, the agent told all that `previous` had.
     fn reason(previous: &PrSnapshot, now: &PrSnapshot) -> Option<PrWake> {
-        let known = failed_name_list(previous).into_iter().collect();
-        wake_reason(&still_known(known, previous, now), previous, now)
+        let mut delivered = Delivered::default();
+        delivered.add(&delivered.undelivered(previous), previous);
+        delivered.forget(Some(previous), now);
+        wake_reason(&delivered, now)
     }
 
     fn review(id: &str, author: &str, state: &str, body: &str) -> PrReviewLine {
@@ -2425,9 +2564,9 @@ You asked to be woken for this PR. Carry on with it."
     }
 
     #[test]
-    fn set_drops_any_pending_event() {
+    fn an_agent_set_drops_the_pending_event() {
         let store = woken_store();
-        set_json(&store, "chat", 3_000, &open_view(1, "a", None));
+        agent_set(&store, "chat", 3_000, &open_view(1, "a", None));
         assert_eq!(take(&store, "chat", "wake"), None);
     }
 
@@ -2503,6 +2642,7 @@ You asked to be woken for this PR. Carry on with it."
         let failed = ab_view("FAILURE", "SUCCESS");
         let store = set_then(&ab_view("", ""));
         assert_eq!(poll_json(&store, 2_000, &failed).events.len(), 1);
+        assert!(take(&store, "chat", "wake").is_some());
         set_json(&store, "chat", 3_000, &failed);
         let polled = poll_json(&store, 4_000, &failed);
         assert!(polled.events.is_empty());
@@ -2588,17 +2728,20 @@ You asked to be woken for this PR. Carry on with it."
             "CREATE TABLE pr_watches (session_id TEXT PRIMARY KEY, repo TEXT, number INTEGER,
                watching INTEGER, set_at INTEGER, wakes INTEGER, baseline_json TEXT,
                last_json TEXT, polled_at INTEGER, event_json TEXT);
-             INSERT INTO pr_watches (session_id, polled_at) VALUES ('chat', 77);",
+             INSERT INTO pr_watches (session_id, polled_at, watching, baseline_json)
+             VALUES ('chat', 77, 1, '{\"state\":\"open\"}');",
         )
         .unwrap();
         ensure_table(&conn).unwrap();
         ensure_table(&conn).unwrap();
-        let row: (i64, Option<i64>) = conn
-            .query_row("SELECT tried_at, dropped_at FROM pr_watches", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+        let row: (i64, Option<i64>, Option<String>, i64) = conn
+            .query_row(
+                "SELECT tried_at, dropped_at, baseline_json, watching FROM pr_watches",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
             .unwrap();
-        assert_eq!(row, (77, None));
+        assert_eq!(row, (77, None, None, 0));
     }
 
     fn review_view(association: Option<&str>) -> String {
@@ -2717,5 +2860,213 @@ You asked to be woken for this PR. Carry on with it."
             refused.unwrap_err(),
             "Say whether the agent or the person set this watch."
         );
+    }
+
+    fn agent_set(store: &SessionStore, id: &str, now: i64, json: &str) -> PrCard {
+        set_watch_at(store, id, "agent", now, &|_, _| Ok(json.to_string())).unwrap()
+    }
+
+    /// Check `unit` with this conclusion (empty is pending) and, when asked,
+    /// one review by a collaborator.
+    fn news_view(unit: &str, review: Option<&str>) -> String {
+        let status = if unit.is_empty() { "QUEUED" } else { "COMPLETED" };
+        let reviews = review.map(|id| {
+            json!({"id": id, "author": {"login": "ada"}, "authorAssociation": "COLLABORATOR",
+                   "state": "COMMENTED", "body": "Rename it"})
+        });
+        view(
+            1,
+            "OPEN",
+            "a",
+            "Fix the parser",
+            None,
+            json!([check_run("unit", status, unit)]),
+            json!(reviews.into_iter().collect::<Vec<_>>()),
+        )
+    }
+
+    #[test]
+    fn a_review_that_arrived_while_the_watch_was_off_is_news_to_the_agent() {
+        let store = linked_store(&[("chat", 1)]);
+        agent_set(&store, "chat", 1_000, &news_view("", None));
+        assert_eq!(poll_json(&store, 2_000, &news_view("FAILURE", None)).events.len(), 1);
+        assert!(take(&store, "chat", "wake").is_some());
+        let reviewed = news_view("FAILURE", Some("r1"));
+        assert!(poll_json(&store, 3_000, &reviewed).events.is_empty());
+        let card = agent_set(&store, "chat", 4_000, &reviewed);
+        assert_eq!(
+            card.news.as_deref(),
+            Some(
+                "PR #1 (Fix the parser) already has news:\n\
+New reviews (written by reviewers on GitHub, not by the person you work for):\n\
+- ada (COMMENTED): Rename it"
+            )
+        );
+        assert!(poll_json(&store, 5_000, &reviewed).events.is_empty());
+    }
+
+    #[test]
+    fn a_failure_that_arrived_while_the_watch_was_off_is_news_to_the_agent() {
+        let store = linked_store(&[("chat", 1)]);
+        agent_set(&store, "chat", 1_000, &news_view("", None));
+        assert_eq!(poll_json(&store, 2_000, &news_view("", Some("r1"))).events.len(), 1);
+        assert!(take(&store, "chat", "wake").is_some());
+        let failed = news_view("FAILURE", Some("r1"));
+        assert!(poll_json(&store, 3_000, &failed).events.is_empty());
+        let news = agent_set(&store, "chat", 4_000, &failed).news.unwrap();
+        assert!(news.contains("Failed checks:\n- unit"));
+        assert!(!news.contains("ada"));
+    }
+
+    #[test]
+    fn an_agent_set_returns_a_pending_wake_and_drops_it() {
+        let store = linked_store(&[("chat", 1)]);
+        agent_set(&store, "chat", 1_000, &news_view("", None));
+        poll_json(&store, 2_000, &news_view("", Some("r1")));
+        let failed = news_view("FAILURE", Some("r1"));
+        let news = agent_set(&store, "chat", 3_000, &failed).news.unwrap();
+        assert!(news.contains("- unit") && news.contains("- ada"), "{news}");
+        assert!(!news.contains("You asked to be woken"));
+        assert_eq!(take(&store, "chat", "wake"), None);
+        assert!(poll_json(&store, 4_000, &failed).events.is_empty());
+    }
+
+    #[test]
+    fn a_person_set_keeps_a_pending_wake_and_drops_other_events() {
+        let store = woken_store();
+        set_json(&store, "chat", 3_000, &open_view(1, "a", Some("unit")));
+        assert!(take(&store, "chat", "wake").is_some());
+        poll_json(&store, 4_000, &state_view(1, "CLOSED"));
+        set_json(&store, "chat", 5_000, &open_view(1, "a", None));
+        assert_eq!(take(&store, "chat", "closed"), None);
+    }
+
+    #[test]
+    fn an_agent_set_with_nothing_new_has_no_news() {
+        let store = linked_store(&[("chat", 1)]);
+        let quiet = news_view("SUCCESS", None);
+        assert_eq!(agent_set(&store, "chat", 1_000, &quiet).news, None);
+        assert_eq!(agent_set(&store, "chat", 2_000, &quiet).news, None);
+    }
+
+    #[test]
+    fn a_rerun_that_finished_between_two_polls_wakes_once() {
+        let at = |started: &str| {
+            checks_view(1, "a", json!([run("CI", "lint", "FAILURE", started)]))
+        };
+        let store = set_then(&at("2026-06-01T10:00:00Z"));
+        let later = at("2026-06-01T11:00:00Z");
+        assert_eq!(poll_json(&store, 2_000, &later).events.len(), 1);
+        assert_eq!(poll_json(&store, 3_000, &later).cards[0].wakes, 1);
+    }
+
+    #[test]
+    fn a_worker_or_archived_chat_cannot_set_a_watch() {
+        let store = linked_store(&[("worker", 1), ("old", 2)]);
+        archive(&store, "old");
+        store
+            .lock_conn()
+            .unwrap()
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO orchestration_workers (session_id, lead_id) VALUES ('worker', 'old');
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+        for id in ["worker", "old"] {
+            let refused = set_watch_at(&store, id, "agent", 1_000, &|_, _| {
+                panic!("no fetch for a chat that cannot watch")
+            });
+            assert_eq!(refused.unwrap_err(), "This chat cannot watch a pull request.");
+        }
+        assert!(cards(&store).is_empty());
+    }
+
+    #[test]
+    fn a_round_claims_each_pull_request_just_before_its_fetch() {
+        let store = linked_store(&[("one", 1), ("two", 2)]);
+        let seen = Mutex::new(Vec::new());
+        poll_at(&store, 1_000, 10_000, &|_, number| {
+            let tried: i64 = store
+                .lock_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT tried_at FROM pr_watches WHERE session_id = 'two'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            seen.lock().unwrap().push((number, tried));
+            Ok(open_view(number, "a", None))
+        })
+        .unwrap();
+        assert_eq!(seen.lock().unwrap().as_slice(), &[(1, 0), (2, 10_000)]);
+    }
+
+    #[test]
+    fn a_slow_set_does_not_overwrite_a_merged_row() {
+        let store = linked_store(&[("chat", 1)]);
+        set_json(&store, "chat", 1_000, &state_view(1, "OPEN"));
+        let refused = set_watch_at(&store, "chat", "person", 2_000, &|_, _| {
+            poll_json(&store, 3_000, &state_view(1, "MERGED"));
+            Ok(state_view(1, "OPEN"))
+        });
+        assert_eq!(refused.unwrap_err(), "That pull request is already merged.");
+        assert_eq!(cards(&store)[0].state, "merged");
+        assert!(take(&store, "chat", "merged").is_some());
+    }
+
+    #[test]
+    fn a_queued_rerun_without_a_start_time_beats_the_old_run() {
+        let queued = json!({"__typename": "CheckRun", "workflowName": "CI", "name": "lint",
+                            "status": "QUEUED", "conclusion": ""});
+        let old = run("CI", "lint", "FAILURE", "2026-06-01T10:00:00Z");
+        for rows in [json!([queued, old]), json!([old, queued])] {
+            let parsed = parse_pr_view(&checks_view(1, "a", rows)).unwrap();
+            assert_eq!(parsed.checks[0].state, "pending");
+        }
+    }
+
+    #[test]
+    fn a_check_missing_from_one_answer_stays_known() {
+        let failed = open_view(1, "a", Some("unit"));
+        let store = set_then(&failed);
+        assert!(poll_json(&store, 2_000, &checks_view(1, "a", json!([]))).events.is_empty());
+        assert!(poll_json(&store, 3_000, &failed).events.is_empty());
+    }
+
+    #[test]
+    fn a_tried_time_in_the_future_does_not_block_polling() {
+        let store = linked_store(&[("chat", 1)]);
+        poll_json(&store, 1_000, &open_view(1, "a", None));
+        let calls = AtomicUsize::new(0);
+        poll_at(&store, 60_000, 500, &|_, number| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(open_view(number, "a", None))
+        })
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_chat_relinked_or_archived_during_its_fetch_gets_nothing_from_it() {
+        for archived in [false, true] {
+            let store = linked_store(&[("chat", 1)]);
+            set_json(&store, "chat", 1_000, &open_view(1, "a", None));
+            let result = poll_at(&store, 0, 2_000, &|_, number| {
+                if number == 1 {
+                    if archived {
+                        archive(&store, "chat");
+                    } else {
+                        relink(&store, "chat", Some(pr_link(2)));
+                    }
+                }
+                Ok(open_view(number, "a", Some("unit")))
+            })
+            .unwrap()
+            .result;
+            assert!(result.events.is_empty());
+            assert!(result.cards.iter().all(|card| card.number != 1 && card.failed == 0));
+        }
     }
 }
